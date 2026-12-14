@@ -19,6 +19,7 @@ export interface Card {
   timerStarted: number | null; blockedBy: number; labelIds: number[]; memberIds: number[];
   cover: string; isTemplate: boolean; remindAt: number | null; snoozedUntil: number | null; remindRepeat: string;
 }
+export interface DigestConfig { enabled: boolean; url: string; frequency: "daily" | "weekly"; hour: number; workspaceId: number; lastSent: string }
 export interface KeyResult {
   id: number; goalId: number; title: string; kind: "number" | "cards"; startValue: number; target: number; current: number;
   unit: string; cardIds: number[]; cardsDone: number; progress: number;
@@ -88,7 +89,10 @@ export type Condition =
   | { type: "has_due_date" }
   | { type: "no_due_date" }
   | { type: "overdue" }
-  | { type: "is_complete"; value: boolean };
+  | { type: "is_complete"; value: boolean }
+  | { type: "due_within_days"; days: number }
+  | { type: "checklist_done" }
+  | { type: "description_contains"; value: string };
 export type Action =
   | { type: "move_to_list"; listId: number }
   | { type: "set_priority"; value: number }
@@ -104,7 +108,17 @@ export type Action =
   | { type: "restore" }
   | { type: "add_comment"; text: string }
   | { type: "add_checklist_item"; text: string }
-  | { type: "notify"; text: string };
+  | { type: "notify"; text: string }
+  | { type: "set_cover"; cover: string }
+  | { type: "move_to_top" }
+  | { type: "move_to_bottom" }
+  | { type: "copy_to_list"; listId: number }
+  | { type: "set_start_in_days"; days: number }
+  | { type: "remind_in_hours"; hours: number }
+  | { type: "clear_assignees" }
+  | { type: "clear_labels" }
+  | { type: "create_card"; listId: number; title: string }
+  | { type: "post_webhook"; url: string; text: string };
 export interface Rule { trigger: Trigger; conditions: Condition[]; actions: Action[] }
 export interface Automation { id: number; boardId: number; name: string; enabled: boolean; rule: Rule; runCount: number; lastRunAt: number | null }
 export interface AutomationRun {
@@ -172,6 +186,10 @@ export const api = {
   setCardTemplate: (cardId: number, isTemplate: boolean) => call<void>("set_card_template", { cardId, isTemplate }),
   createFromTemplate: (templateId: number, listId: number, top: boolean) => call<number>("create_from_template", { templateId, listId, top }),
   attachmentImage: (id: number) => call<string>("attachment_image", { id }),
+  getDigest: () => call<DigestConfig>("get_digest"),
+  saveDigest: (config: DigestConfig) => call<void>("save_digest", { config }),
+  sendDigestNow: (url: string, frequency: string, workspaceId: number) => call<string>("send_digest_now", { url, frequency, workspaceId }),
+  previewDigest: (frequency: string, workspaceId: number) => call<string>("preview_digest", { frequency, workspaceId }),
   setCardReminder: (cardId: number, remindAt: number | null, repeat: string) => call<void>("set_card_reminder", { cardId, remindAt, repeat }),
   snoozeCard: (cardId: number, until: number | null, notificationId?: number) => call<void>("snooze_card", { cardId, until, notificationId: notificationId ?? null }),
   exportIcs: (boardId: number | null, path: string) => call<void>("export_ics", { boardId, path }),

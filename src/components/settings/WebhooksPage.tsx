@@ -1,6 +1,6 @@
 import { ArrowLeft, ArrowRight, Braces, Check, ChevronDown, Copy, Hash, Loader2, MessageSquare, Pencil, Plug, Plus, RefreshCw, Send, Trash2, Webhook as WebhookIcon, X, Zap } from "lucide-react";
 import { useEffect, useState } from "react";
-import { api, type ApiStatus, type DeliveryResult, type Webhook, type WebhookDelivery, type WebhookFormat } from "../../lib/api";
+import { api, type ApiStatus, type DeliveryResult, type DigestConfig, type Webhook, type WebhookDelivery, type WebhookFormat } from "../../lib/api";
 import { useStore } from "../../lib/store";
 import { cn, timeAgo } from "../../lib/utils";
 import { Button, IconButton, Input, Modal, Toggle } from "../ui";
@@ -364,6 +364,64 @@ Header: Authorization: Bearer <token>`}
   );
 }
 
+function DigestCard() {
+  const s = useStore();
+  const [cfg, setCfg] = useState<DigestConfig | null>(null);
+  const [preview, setPreview] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  useEffect(() => {
+    api.getDigest().then(setCfg).catch(() => {});
+  }, []);
+  if (!cfg) return null;
+  const save = async (next: DigestConfig) => {
+    setCfg(next);
+    if (next.enabled && !/^https?:\/\//.test(next.url)) return;
+    await s.run(() => api.saveDigest(next));
+  };
+  const test = async () => {
+    setBusy(true);
+    try {
+      const text = await api.sendDigestNow(cfg.url, cfg.frequency, cfg.workspaceId);
+      setPreview(text);
+      s.notify("Digest sent");
+    } catch (e) {
+      s.notify(String(e));
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <Card title="Digest" description="A summary of what's overdue, due soon and recently finished, posted to a Discord or Slack channel on a schedule. Sent from this computer while Tallystone is running.">
+      <div className="space-y-3 pb-4">
+        <label className="flex items-center gap-3">
+          <Toggle checked={cfg.enabled} onChange={(v) => save({ ...cfg, enabled: v })} />
+          <span className="text-[13px]">Send a digest</span>
+        </label>
+        <Input value={cfg.url} onChange={(e) => setCfg({ ...cfg, url: e.target.value })} onBlur={() => save(cfg)} placeholder="https://discord.com/api/webhooks/… or https://hooks.slack.com/…" />
+        <div className="flex flex-wrap items-center gap-2 text-[13px]">
+          <select value={cfg.frequency} onChange={(e) => save({ ...cfg, frequency: e.target.value as "daily" | "weekly" })} className="h-8 rounded-md border border-line-strong bg-card px-2">
+            <option value="daily">Every day</option>
+            <option value="weekly">Every Monday</option>
+          </select>
+          <span className="text-muted">at</span>
+          <select value={cfg.hour} onChange={(e) => save({ ...cfg, hour: Number(e.target.value) })} className="h-8 rounded-md border border-line-strong bg-card px-2">
+            {Array.from({ length: 24 }, (_, h) => <option key={h} value={h}>{new Date(2000, 0, 1, h).toLocaleTimeString([], { hour: "numeric" })}</option>)}
+          </select>
+          <span className="text-muted">for</span>
+          <select value={cfg.workspaceId} onChange={(e) => save({ ...cfg, workspaceId: Number(e.target.value) })} className="h-8 rounded-md border border-line-strong bg-card px-2">
+            <option value={0}>All workspaces</option>
+            {s.workspaces.map((w) => <option key={w.id} value={w.id}>{w.name}</option>)}
+          </select>
+          <span className="flex-1" />
+          <Button size="sm" variant="ghost" onClick={async () => setPreview(await api.previewDigest(cfg.frequency, cfg.workspaceId))}>Preview</Button>
+          <Button size="sm" icon={busy ? Loader2 : Send} disabled={busy || !/^https?:\/\//.test(cfg.url)} onClick={test}>Send now</Button>
+        </div>
+        {preview && <pre className="anim-drop max-h-64 overflow-auto whitespace-pre-wrap rounded-lg border border-line bg-card p-3 text-xs text-muted">{preview}</pre>}
+      </div>
+    </Card>
+  );
+}
+
 export function WebhooksPage() {
   const [hooks, setHooks] = useState<Webhook[] | null>(null);
   const [editing, setEditing] = useState<Webhook | "new" | null>(null);
@@ -378,6 +436,7 @@ export function WebhooksPage() {
       description="Send board updates to Discord, Slack or your own tools, and script Tallystone locally."
       actions={<Button variant="primary" icon={Plus} className="press" onClick={() => setEditing("new")}>Add webhook</Button>}
     >
+      <DigestCard />
       <Card title="Webhooks" description="A webhook is a web address another app gives you. Tallystone posts a message to it whenever something you choose happens.">
         <HowItWorks />
         <div className="space-y-2 pb-4">

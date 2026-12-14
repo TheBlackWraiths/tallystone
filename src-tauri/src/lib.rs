@@ -3,6 +3,7 @@ mod automation;
 mod blobs;
 mod commands;
 mod db;
+mod digest;
 mod error;
 mod models;
 mod ops;
@@ -78,6 +79,7 @@ pub fn run() {
                 let (old, new) = (old.to_string_lossy().to_string(), dir.to_string_lossy().to_string());
                 let _ = conn.execute("UPDATE attachments SET path = replace(path, ?1, ?2)", [&old, &new]);
             }
+            digest::start(path.clone());
             let _ = webhooks::DB_PATH.set(path);
             if let Err(e) = commands::data::auto_backup(app.handle(), &conn) {
                 eprintln!("auto backup failed: {e}");
@@ -97,6 +99,7 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             // board look, covers, templates
             set_board_wallpaper, get_blob, update_board_display, set_card_cover, set_card_template, create_from_template, attachment_image,
+            digest::get_digest, digest::save_digest, digest::send_digest_now, digest::preview_digest,
             set_card_reminder, snooze_card, export_ics, tray::set_quick_add_shortcut, tray::get_quick_add_shortcut,
             list_goals, save_goal, delete_goal, save_key_result, set_key_result_value, delete_key_result, toggle_key_result_card,
             // workspaces & boards

@@ -45,6 +45,9 @@ pub enum Condition {
     NoDueDate,
     Overdue,
     IsComplete { value: bool },
+    DueWithinDays { days: i64 },
+    ChecklistDone,
+    DescriptionContains { value: String },
 }
 
 #[derive(Serialize, Deserialize, Clone)]
@@ -65,6 +68,23 @@ pub enum Action {
     AddComment { text: String },
     AddChecklistItem { text: String },
     Notify { text: String },
+    SetCover { cover: String },
+    MoveToTop,
+    MoveToBottom,
+    CopyToList { list_id: i64 },
+    SetStartInDays { days: i64 },
+    RemindInHours { hours: i64 },
+    ClearAssignees,
+    ClearLabels,
+    CreateCard { list_id: i64, title: String },
+    PostWebhook { url: String, text: String },
+}
+
+/// Fill {card}, {board}, {list} and {due} placeholders.
+fn fill(conn: &Connection, text: &str, card: &crate::models::Card) -> String {
+    let board: String = conn.query_row("SELECT name FROM boards WHERE id = ?1", [card.board_id], |r| r.get(0)).unwrap_or_default();
+    let list: String = conn.query_row("SELECT name FROM lists WHERE id = ?1", [card.list_id], |r| r.get(0)).unwrap_or_default();
+    text.replace("{card}", &card.title).replace("{board}", &board).replace("{list}", &list).replace("{due}", card.due_date.as_deref().unwrap_or("no due date"))
 }
 
 pub enum Event {
@@ -112,6 +132,12 @@ fn condition_holds(conn: &Connection, c: &Condition, card: &Card) -> AppResult<b
             !card.completed && card.due_date.as_deref().is_some_and(|d| d < today.as_str())
         }
         Condition::IsComplete { value } => card.completed == *value,
+        Condition::DueWithinDays { days } => {
+            let limit: String = conn.query_row("SELECT date('now', 'localtime', ?1)", [format!("{days:+} days")], |r| r.get(0))?;
+            !card.completed && card.due_date.as_deref().is_some_and(|d| d <= limit.as_str())
+        }
+        Condition::ChecklistDone => card.checklist_total > 0 && card.checklist_done == card.checklist_total,
+        Condition::DescriptionContains { value } => card.description.to_lowercase().contains(&value.to_lowercase()),
     })
 }
 
@@ -178,10 +204,62 @@ pub fn apply_action(conn: &Connection, card_id: i64, a: &Action) -> AppResult<St
             format!("added checklist item \"{text}\"")
         }
         Action::Notify { text } => {
+            let text = fill(conn, text, &card);
             for m in ops::recipients(&card) {
-                db::notify(conn, "automation", text, &card.title, Some(card.board_id), Some(card_id), m, None)?;
+                db::notify(conn, "automation", &text, &card.title, Some(card.board_id), Some(card_id), m, None)?;
             }
             "sent notification".into()
+        }
+        Action::SetCover { cover } => {
+            conn.execute("UPDATE cards SET cover = ?1, updated_at = ?2 WHERE id = ?3", params![cover, db::now(), card_id])?;
+            if cover.is_empty() { "removed cover".into() } else { format!("cover {cover}") }
+        }
+        Action::MoveToTop => {
+            ops::move_card(conn, card_id, card.list_id, Some(0))?;
+            "moved to top".into()
+        }
+        Action::MoveToBottom => {
+            ops::move_card(conn, card_id, card.list_id, None)?;
+            "moved to bottom".into()
+        }
+        Action::CopyToList { list_id } => {
+            let name: String = conn.query_row("SELECT name FROM lists WHERE id = ?1", [list_id], |r| r.get(0))?;
+            let copy = ops::create_card(conn, *list_id, &card.title, false)?;
+            conn.execute(
+                "UPDATE cards SET description = ?1, priority = ?2, due_date = ?3, start_date = ?4, estimate = ?5, cover = ?6 WHERE id = ?7",
+                params![card.description, card.priority, card.due_date, card.start_date, card.estimate, if card.cover.starts_with("image:") { "" } else { card.cover.as_str() }, copy.id],
+            )?;
+            ops::copy_card_relations(conn, card_id, copy.id, true)?;
+            format!("copied to {name}")
+        }
+        Action::SetStartInDays { days } => {
+            let d: String = conn.query_row("SELECT date('now', 'localtime', ?1)", [format!("{days:+} days")], |r| r.get(0))?;
+            ops::update_card(conn, card_id, ops::CardPatch { start_date: Some(d.clone()), ..Default::default() })?;
+            format!("start {d}")
+        }
+        Action::RemindInHours { hours } => {
+            conn.execute("UPDATE cards SET remind_at = ?1 WHERE id = ?2", params![db::now() + hours * 3_600_000, card_id])?;
+            format!("reminder in {hours}h")
+        }
+        Action::ClearAssignees => {
+            conn.execute("DELETE FROM card_members WHERE card_id = ?1", [card_id])?;
+            "cleared assignees".into()
+        }
+        Action::ClearLabels => {
+            conn.execute("DELETE FROM card_labels WHERE card_id = ?1", [card_id])?;
+            "cleared labels".into()
+        }
+        Action::CreateCard { list_id, title } => {
+            let t = fill(conn, title, &card);
+            ops::create_card(conn, *list_id, &t, false)?;
+            format!("created \"{t}\"")
+        }
+        Action::PostWebhook { url, text } => {
+            if !crate::webhooks::valid_url(url) {
+                return Err(crate::error::bad("Webhook URL must start with https://"));
+            }
+            crate::webhooks::post_text(url.clone(), fill(conn, text, &card));
+            "posted to webhook".into()
         }
     })
 }

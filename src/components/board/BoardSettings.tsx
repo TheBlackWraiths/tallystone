@@ -6,7 +6,7 @@ import {
   type Milestone, type Rule, type Trigger,
 } from "../../lib/api";
 import { useStore } from "../../lib/store";
-import { BOARD_BACKGROUNDS, cn, errMsg, PRIORITIES, timeAgo } from "../../lib/utils";
+import { BOARD_BACKGROUNDS, cn, errMsg, PRIORITIES, SWATCH_NAMES, timeAgo } from "../../lib/utils";
 import { Button, EmptyState, Field, IconButton, Input, Modal, Select, Tabs, Textarea, Toggle } from "../ui";
 
 type Tab = "general" | "fields" | "milestones" | "automations" | "history";
@@ -339,6 +339,9 @@ const CONDITIONS: [Condition["type"], string][] = [
   ["no_due_date", "Card has no due date"],
   ["overdue", "Card is overdue"],
   ["is_complete", "Card completion is"],
+  ["due_within_days", "Due within N days"],
+  ["checklist_done", "Checklist is finished"],
+  ["description_contains", "Description contains"],
 ];
 const ACTIONS: [Action["type"], string][] = [
   ["move_to_list", "Move to list"],
@@ -355,6 +358,16 @@ const ACTIONS: [Action["type"], string][] = [
   ["add_comment", "Add comment"],
   ["add_checklist_item", "Add checklist item"],
   ["notify", "Send notification"],
+  ["set_cover", "Set cover color"],
+  ["move_to_top", "Move to top of list"],
+  ["move_to_bottom", "Move to bottom of list"],
+  ["copy_to_list", "Copy card to list"],
+  ["set_start_in_days", "Set start date in N days"],
+  ["remind_in_hours", "Remind assignees in N hours"],
+  ["clear_assignees", "Remove all assignees"],
+  ["clear_labels", "Remove all labels"],
+  ["create_card", "Create another card"],
+  ["post_webhook", "Post to Discord / Slack / webhook"],
 ];
 
 /** Default params for a rule part of a given type, using the first list/label/member as a starting value. */
@@ -364,7 +377,13 @@ function defaults(type: string, data: BoardData): Record<string, unknown> {
   const member = data.members[0]?.member.id ?? 0;
   const milestone = data.milestones[0]?.id ?? 0;
   switch (type) {
-    case "in_list": case "move_to_list": return { listId: list };
+    case "in_list": case "move_to_list": case "copy_to_list": return { listId: list };
+    case "create_card": return { listId: list, title: "Follow up on {card}" };
+    case "post_webhook": return { url: "", text: "**{card}** moved to {list} on {board}" };
+    case "set_cover": return { cover: "violet" };
+    case "due_within_days": case "set_start_in_days": return { days: 2 };
+    case "remind_in_hours": return { hours: 24 };
+    case "description_contains": return { value: "" };
     case "has_label": case "lacks_label": case "add_label": case "remove_label": return { labelId: label };
     case "has_member": case "assign_member": case "unassign_member": return { memberId: member };
     case "priority_at_least": case "set_priority": return { value: 3 };
@@ -404,9 +423,25 @@ function Params({ part, data, onChange, optional }: { part: Record<string, unkno
         <option value="false">Incomplete</option>
       </Select>,
     );
+  if (part.type === "set_cover")
+    els.push(
+      <Select key="cv" value={part.cover as string} onChange={(e) => set("cover", e.target.value)}>
+        <option value="">No cover</option>
+        {SWATCH_NAMES.map((c) => <option key={c} value={c}>{c[0].toUpperCase() + c.slice(1)}</option>)}
+      </Select>,
+    );
+  if (part.type === "due_within_days" || part.type === "set_start_in_days")
+    els.push(<Input key="dd" type="number" className="w-24" value={part.days as number} onChange={(e) => set("days", Number(e.target.value))} />);
+  if (part.type === "remind_in_hours") els.push(<Input key="h" type="number" className="w-24" value={part.hours as number} onChange={(e) => set("hours", Number(e.target.value))} />);
+  if (part.type === "description_contains") els.push(<Input key="dc" className="w-48" value={part.value as string} onChange={(e) => set("value", e.target.value)} placeholder="text" />);
+  if (part.type === "create_card") els.push(<Input key="ct" className="min-w-56 flex-1" value={part.title as string} onChange={(e) => set("title", e.target.value)} placeholder="Card title ({card}, {list}, {board})" />);
+  if (part.type === "post_webhook")
+    els.push(
+      <Input key="u" className="min-w-56 flex-1" value={part.url as string} onChange={(e) => set("url", e.target.value)} placeholder="https://discord.com/api/webhooks/…" />,
+    );
   if (part.type === "title_contains") els.push(<Input key="t" className="w-48" value={part.value as string} onChange={(e) => set("value", e.target.value)} placeholder="text" />);
   if (part.type === "set_due_in_days") els.push(<Input key="d" type="number" className="w-24" value={part.days as number} onChange={(e) => set("days", Number(e.target.value))} />);
-  if ("text" in part) els.push(<Input key="x" className="min-w-56 flex-1" value={part.text as string} onChange={(e) => set("text", e.target.value)} placeholder={part.type === "notify" ? "Notification text" : "Text"} />);
+  if ("text" in part) els.push(<Input key="x" className="min-w-56 flex-1" value={part.text as string} onChange={(e) => set("text", e.target.value)} placeholder={part.type === "notify" ? "Notification text ({card}, {list}, {board})" : part.type === "post_webhook" ? "Message ({card}, {list}, {board}, {due})" : "Text"} />);
   return <>{els}</>;
 }
 
