@@ -1,0 +1,359 @@
+use crate::db::{self, clean, Db};
+use crate::error::{bad, AppResult};
+use crate::models::*;
+use crate::ops::{self, CardPatch};
+use rusqlite::params;
+use tauri::{AppHandle, Manager, State};
+use tauri_plugin_opener::OpenerExt;
+
+// ---------- Lists ----------
+
+#[tauri::command]
+pub fn create_list(db: State<'_, Db>, board_id: i64, name: String) -> AppResult<i64> {
+    let name = clean(&name)?;
+    let conn = db.conn()?;
+    let pos = db::next_position(&conn, "lists", "board_id", board_id)?;
+    conn.execute("INSERT INTO lists (board_id, name, position) VALUES (?1, ?2, ?3)", params![board_id, name, pos])?;
+    let id = conn.last_insert_rowid();
+    db::log(&conn, board_id, None, &format!("added list \"{name}\""))?;
+    Ok(id)
+}
+
+#[tauri::command]
+pub fn rename_list(db: State<'_, Db>, id: i64, name: String) -> AppResult<()> {
+    let name = clean(&name)?;
+    let conn = db.conn()?;
+    let (board_id, old): (i64, String) =
+        conn.query_row("SELECT board_id, name FROM lists WHERE id = ?1", [id], |r| Ok((r.get(0)?, r.get(1)?)))?;
+    if old == name {
+        return Ok(());
+    }
+    conn.execute("UPDATE lists SET name = ?1 WHERE id = ?2", params![name, id])?;
+    db::log(&conn, board_id, None, &format!("renamed list \"{old}\" to \"{name}\""))?;
+    Ok(())
+}
+
+#[tauri::command]
+pub fn update_list(db: State<'_, Db>, id: i64, wip_limit: i64, color: String, is_done: bool) -> AppResult<()> {
+    db.conn()?.execute(
+        "UPDATE lists SET wip_limit = ?1, color = ?2, is_done = ?3 WHERE id = ?4",
+        params![wip_limit.max(0), color, is_done, id],
+    )?;
+    Ok(())
+}
+
+#[tauri::command]
+pub fn move_list(db: State<'_, Db>, id: i64, index: usize) -> AppResult<()> {
+    let mut conn = db.conn()?;
+    let tx = conn.transaction()?;
+    let board_id = db::board_of_list(&tx, id)?;
+    let mut ids = db::ids(&tx, "SELECT id FROM lists WHERE board_id = ?1 AND id != ?2 AND archived = 0 ORDER BY position", params![board_id, id])?;
+    ids.insert(index.min(ids.len()), id);
+    db::reindex(&tx, "lists", &ids)?;
+    tx.commit()?;
+    Ok(())
+}
+
+#[tauri::command]
+pub fn archive_list(db: State<'_, Db>, id: i64, archived: bool) -> AppResult<()> {
+    let conn = db.conn()?;
+    let (board_id, name): (i64, String) =
+        conn.query_row("SELECT board_id, name FROM lists WHERE id = ?1", [id], |r| Ok((r.get(0)?, r.get(1)?)))?;
+    let pos = if archived { 0 } else { db::next_position(&conn, "lists", "board_id", board_id)? };
+    conn.execute(
+        "UPDATE lists SET archived = ?1, position = CASE WHEN ?1 THEN position ELSE ?2 END WHERE id = ?3",
+        params![archived, pos, id],
+    )?;
+    db::log(&conn, board_id, None, &format!("{} list \"{name}\"", if archived { "archived" } else { "restored" }))?;
+    Ok(())
+}
+
+#[tauri::command]
+pub fn list_archived_lists(db: State<'_, Db>, board_id: i64) -> AppResult<Vec<List>> {
+    crate::commands::workspace::board_lists(&*db.conn()?, board_id, true)
+}
+
+/// Sort a list's cards permanently.
+#[tauri::command]
+pub fn sort_list(db: State<'_, Db>, id: i64, by: String) -> AppResult<()> {
+    let order = match by.as_str() {
+        "priority" => "priority DESC, position",
+        "due" => "due_date IS NULL, due_date, position",
+        "title" => "title COLLATE NOCASE, position",
+        "created" => "created_at DESC",
+        "oldest" => "created_at",
+        _ => return Err(bad("Unknown sort")),
+    };
+    let mut conn = db.conn()?;
+    let tx = conn.transaction()?;
+    let ids = db::ids(&tx, &format!("SELECT id FROM cards WHERE list_id = ?1 AND archived = 0 ORDER BY {order}"), [id])?;
+    db::reindex(&tx, "cards", &ids)?;
+    tx.commit()?;
+    Ok(())
+}
+
+/// Move every open card of a list to another list.
+#[tauri::command]
+pub fn move_all_cards(db: State<'_, Db>, from: i64, to: i64) -> AppResult<()> {
+    let mut conn = db.conn()?;
+    let tx = conn.transaction()?;
+    for id in db::ids(&tx, "SELECT id FROM cards WHERE list_id = ?1 AND archived = 0 ORDER BY position", [from])? {
+        ops::move_card(&tx, id, to, None)?;
+    }
+    tx.commit()?;
+    Ok(())
+}
+
+#[tauri::command]
+pub fn delete_list(db: State<'_, Db>, id: i64) -> AppResult<()> {
+    let conn = db.conn()?;
+    let (board_id, name): (i64, String) =
+        conn.query_row("SELECT board_id, name FROM lists WHERE id = ?1", [id], |r| Ok((r.get(0)?, r.get(1)?)))?;
+    db::remove_attachment_files(&conn, "a.card_id IN (SELECT id FROM cards WHERE list_id = ?1)", [id])?;
+    conn.execute("DELETE FROM lists WHERE id = ?1", [id])?;
+    db::log(&conn, board_id, None, &format!("deleted list \"{name}\""))?;
+    Ok(())
+}
+
+// ---------- Cards ----------
+
+#[tauri::command]
+pub fn create_card(db: State<'_, Db>, list_id: i64, title: String, top: Option<bool>, patch: Option<CardPatch>) -> AppResult<Card> {
+    let mut conn = db.conn()?;
+    let tx = conn.transaction()?;
+    let mut card = ops::create_card(&tx, list_id, &title, top.unwrap_or(false))?;
+    if let Some(p) = patch {
+        card = ops::update_card(&tx, card.id, p)?;
+    }
+    tx.commit()?;
+    Ok(card)
+}
+
+#[tauri::command]
+pub fn update_card(db: State<'_, Db>, id: i64, patch: CardPatch) -> AppResult<Card> {
+    let mut conn = db.conn()?;
+    let tx = conn.transaction()?;
+    let card = ops::update_card(&tx, id, patch)?;
+    tx.commit()?;
+    Ok(card)
+}
+
+#[tauri::command]
+pub fn move_card(db: State<'_, Db>, id: i64, list_id: i64, index: usize) -> AppResult<()> {
+    let mut conn = db.conn()?;
+    let tx = conn.transaction()?;
+    ops::move_card(&tx, id, list_id, Some(index))?;
+    tx.commit()?;
+    Ok(())
+}
+
+#[tauri::command]
+pub fn duplicate_card(db: State<'_, Db>, id: i64) -> AppResult<i64> {
+    let mut conn = db.conn()?;
+    let tx = conn.transaction()?;
+    let src = db::get_card(&tx, id)?;
+    let t = db::now();
+    let title = format!("{} (copy)", src.title);
+    tx.execute(
+        "INSERT INTO cards (list_id, title, description, priority, due_date, start_date, completed, completed_at, estimate, recurrence, milestone_id, position, created_at, updated_at) \
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?13)",
+        params![src.list_id, title, src.description, src.priority, src.due_date, src.start_date, src.completed, src.completed_at, src.estimate, src.recurrence, src.milestone_id, src.position, t],
+    )?;
+    let new_id = tx.last_insert_rowid();
+    ops::copy_card_relations(&tx, id, new_id, true)?;
+    let mut ids = db::ids(
+        &tx,
+        "SELECT id FROM cards WHERE list_id = ?1 AND id != ?2 AND archived = 0 ORDER BY position",
+        params![src.list_id, new_id],
+    )?;
+    let at = ids.iter().position(|x| *x == id).map(|p| p + 1).unwrap_or(ids.len());
+    ids.insert(at, new_id);
+    db::reindex(&tx, "cards", &ids)?;
+    db::log(&tx, src.board_id, Some(new_id), &format!("duplicated \"{}\"", src.title))?;
+    tx.commit()?;
+    Ok(new_id)
+}
+
+#[tauri::command]
+pub fn archive_card(db: State<'_, Db>, id: i64, archived: bool) -> AppResult<()> {
+    ops::archive_card(&*db.conn()?, id, archived)
+}
+
+#[tauri::command]
+pub fn list_archived_cards(db: State<'_, Db>, board_id: i64) -> AppResult<Vec<Card>> {
+    db::query_cards(&*db.conn()?, "l.board_id = ?1 AND c.archived = 1", [board_id])
+}
+
+#[tauri::command]
+pub fn delete_card(db: State<'_, Db>, id: i64) -> AppResult<()> {
+    ops::delete_card(&*db.conn()?, id)
+}
+
+#[tauri::command]
+pub fn get_card(db: State<'_, Db>, id: i64) -> AppResult<Card> {
+    db::get_card(&*db.conn()?, id)
+}
+
+#[tauri::command]
+pub fn get_card_detail(db: State<'_, Db>, id: i64) -> AppResult<CardDetail> {
+    let conn = db.conn()?;
+    let card = db::get_card(&conn, id)?;
+    let list_name: String = conn.query_row("SELECT name FROM lists WHERE id = ?1", [card.list_id], |r| r.get(0))?;
+    let mut stmt = conn.prepare("SELECT id, card_id, parent_id, text, done, position FROM checklist_items WHERE card_id = ?1 ORDER BY position, id")?;
+    let checklist = stmt
+        .query_map([id], |r| {
+            Ok(ChecklistItem { id: r.get(0)?, card_id: r.get(1)?, parent_id: r.get(2)?, text: r.get(3)?, done: r.get(4)?, position: r.get(5)? })
+        })?
+        .collect::<Result<Vec<_>, _>>()?;
+    let mut stmt = conn.prepare("SELECT id, card_id, name, path, size, created_at FROM attachments WHERE card_id = ?1 ORDER BY created_at")?;
+    let attachments = stmt
+        .query_map([id], |r| {
+            Ok(Attachment { id: r.get(0)?, card_id: r.get(1)?, name: r.get(2)?, path: r.get(3)?, size: r.get(4)?, created_at: r.get(5)? })
+        })?
+        .collect::<Result<Vec<_>, _>>()?;
+    let mut stmt = conn.prepare(&format!(
+        "SELECT {} FROM activity WHERE card_id = ?1 ORDER BY created_at DESC, id DESC LIMIT 50",
+        Activity::COLS
+    ))?;
+    let activity = stmt.query_map([id], Activity::from_row)?.collect::<Result<Vec<_>, _>>()?;
+    let mut stmt = conn.prepare("SELECT id, card_id, member_id, body, created_at, updated_at FROM comments WHERE card_id = ?1 ORDER BY created_at DESC")?;
+    let comments = stmt
+        .query_map([id], |r| {
+            Ok(Comment { id: r.get(0)?, card_id: r.get(1)?, member_id: r.get(2)?, body: r.get(3)?, created_at: r.get(4)?, updated_at: r.get(5)? })
+        })?
+        .collect::<Result<Vec<_>, _>>()?;
+    let mut stmt = conn.prepare("SELECT id, card_id, member_id, started_at, ended_at, note FROM time_entries WHERE card_id = ?1 ORDER BY started_at DESC")?;
+    let time_entries = stmt
+        .query_map([id], |r| {
+            Ok(TimeEntry { id: r.get(0)?, card_id: r.get(1)?, member_id: r.get(2)?, started_at: r.get(3)?, ended_at: r.get(4)?, note: r.get(5)? })
+        })?
+        .collect::<Result<Vec<_>, _>>()?;
+    let blocked_by = db::card_refs(&conn, "SELECT depends_on_id FROM card_dependencies WHERE card_id = ?1", [id])?;
+    let blocking = db::card_refs(&conn, "SELECT card_id FROM card_dependencies WHERE depends_on_id = ?1", [id])?;
+    let links = db::card_refs(&conn, "SELECT b_id FROM card_links WHERE a_id = ?1 UNION SELECT a_id FROM card_links WHERE b_id = ?1", [id])?;
+    Ok(CardDetail { card, list_name, checklist, attachments, activity, comments, time_entries, blocked_by, blocking, links })
+}
+
+// ---------- Labels ----------
+
+#[tauri::command]
+pub fn create_label(db: State<'_, Db>, board_id: i64, name: String, color: String) -> AppResult<Label> {
+    let conn = db.conn()?;
+    let name = name.trim().to_string();
+    conn.execute("INSERT INTO labels (board_id, name, color) VALUES (?1, ?2, ?3)", params![board_id, name, color])?;
+    Ok(Label { id: conn.last_insert_rowid(), board_id, name, color })
+}
+
+#[tauri::command]
+pub fn update_label(db: State<'_, Db>, id: i64, name: String, color: String) -> AppResult<()> {
+    db.conn()?.execute("UPDATE labels SET name = ?1, color = ?2 WHERE id = ?3", params![name.trim(), color, id])?;
+    Ok(())
+}
+
+#[tauri::command]
+pub fn delete_label(db: State<'_, Db>, id: i64) -> AppResult<()> {
+    db.conn()?.execute("DELETE FROM labels WHERE id = ?1", [id])?;
+    Ok(())
+}
+
+#[tauri::command]
+pub fn toggle_card_label(db: State<'_, Db>, card_id: i64, label_id: i64) -> AppResult<()> {
+    let mut conn = db.conn()?;
+    let tx = conn.transaction()?;
+    let has: bool = tx.query_row("SELECT EXISTS(SELECT 1 FROM card_labels WHERE card_id = ?1 AND label_id = ?2)", params![card_id, label_id], |r| r.get(0))?;
+    ops::set_label(&tx, card_id, label_id, !has)?;
+    tx.commit()?;
+    Ok(())
+}
+
+// ---------- Checklist / subtasks ----------
+
+#[tauri::command]
+pub fn add_checklist_item(db: State<'_, Db>, card_id: i64, text: String, parent_id: Option<i64>) -> AppResult<i64> {
+    ops::add_checklist_item(&*db.conn()?, card_id, parent_id, &text)
+}
+
+#[tauri::command]
+pub fn update_checklist_item(db: State<'_, Db>, id: i64, text: Option<String>, done: Option<bool>) -> AppResult<()> {
+    let conn = db.conn()?;
+    if let Some(t) = text {
+        conn.execute("UPDATE checklist_items SET text = ?1 WHERE id = ?2", params![clean(&t)?, id])?;
+    }
+    if let Some(d) = done {
+        // Completing a parent completes its subtasks too.
+        conn.execute(
+            "WITH RECURSIVE tree(id) AS (SELECT ?1 UNION ALL SELECT c.id FROM checklist_items c JOIN tree t ON c.parent_id = t.id) \
+             UPDATE checklist_items SET done = ?2 WHERE id IN tree AND (?2 = 1 OR id = ?1)",
+            params![id, d],
+        )?;
+        if d {
+            let (card_id, text): (i64, String) =
+                conn.query_row("SELECT card_id, text FROM checklist_items WHERE id = ?1", [id], |r| Ok((r.get(0)?, r.get(1)?)))?;
+            let board_id = db::board_of_card(&conn, card_id)?;
+            db::log(&conn, board_id, Some(card_id), &format!("completed \"{text}\""))?;
+        }
+    }
+    Ok(())
+}
+
+#[tauri::command]
+pub fn delete_checklist_item(db: State<'_, Db>, id: i64) -> AppResult<()> {
+    db.conn()?.execute("DELETE FROM checklist_items WHERE id = ?1", [id])?;
+    Ok(())
+}
+
+/// Turn a checklist item into a standalone card in the same list, linked to the original.
+#[tauri::command]
+pub fn convert_checklist_item(db: State<'_, Db>, id: i64) -> AppResult<i64> {
+    let mut conn = db.conn()?;
+    let tx = conn.transaction()?;
+    let (card_id, text): (i64, String) = tx.query_row("SELECT card_id, text FROM checklist_items WHERE id = ?1", [id], |r| Ok((r.get(0)?, r.get(1)?)))?;
+    let list_id: i64 = tx.query_row("SELECT list_id FROM cards WHERE id = ?1", [card_id], |r| r.get(0))?;
+    let card = ops::create_card(&tx, list_id, &text, false)?;
+    tx.execute("INSERT OR IGNORE INTO card_links (a_id, b_id) VALUES (?1, ?2)", params![card_id, card.id])?;
+    tx.execute("DELETE FROM checklist_items WHERE id = ?1", [id])?;
+    tx.commit()?;
+    Ok(card.id)
+}
+
+// ---------- Attachments ----------
+
+#[tauri::command]
+pub fn add_attachment(app: AppHandle, db: State<'_, Db>, card_id: i64, source: String) -> AppResult<()> {
+    let src = std::path::PathBuf::from(&source);
+    let meta = std::fs::metadata(&src)?;
+    if !meta.is_file() {
+        return Err(bad("Only files can be attached"));
+    }
+    let name = src.file_name().map(|n| n.to_string_lossy().to_string()).ok_or_else(|| bad("Invalid file name"))?;
+    let dir = app.path().app_data_dir()?.join("attachments").join(card_id.to_string());
+    std::fs::create_dir_all(&dir)?;
+    let t = db::now();
+    let dest = dir.join(format!("{t}_{name}"));
+    std::fs::copy(&src, &dest)?;
+    let conn = db.conn()?;
+    let board_id = db::board_of_card(&conn, card_id)?;
+    conn.execute(
+        "INSERT INTO attachments (card_id, name, path, size, created_at) VALUES (?1, ?2, ?3, ?4, ?5)",
+        params![card_id, name, dest.to_string_lossy(), meta.len() as i64, t],
+    )?;
+    db::log(&conn, board_id, Some(card_id), &format!("attached {name}"))?;
+    Ok(())
+}
+
+#[tauri::command]
+pub fn open_attachment(app: AppHandle, db: State<'_, Db>, id: i64) -> AppResult<()> {
+    let path: String = db.conn()?.query_row("SELECT path FROM attachments WHERE id = ?1", [id], |r| r.get(0))?;
+    if !std::path::Path::new(&path).exists() {
+        return Err(bad("Attachment file is missing"));
+    }
+    app.opener().open_path(path, None::<&str>).map_err(|e| bad(e.to_string()))
+}
+
+#[tauri::command]
+pub fn delete_attachment(db: State<'_, Db>, id: i64) -> AppResult<()> {
+    let conn = db.conn()?;
+    db::remove_attachment_files(&conn, "a.id = ?1", [id])?;
+    conn.execute("DELETE FROM attachments WHERE id = ?1", [id])?;
+    Ok(())
+}

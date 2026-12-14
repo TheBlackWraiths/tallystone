@@ -1,0 +1,243 @@
+import { listen } from "@tauri-apps/api/event";
+import { isPermissionGranted, sendNotification } from "@tauri-apps/plugin-notification";
+import { X } from "lucide-react";
+import { useEffect, useRef, useState } from "react";
+import { BoardView } from "./components/board/BoardView";
+import { CardModal } from "./components/CardModal";
+import { AnalyticsView, InboxView, MyTasksView, PlannerView, SearchView, WorkspaceView } from "./components/Pages";
+import { FocusMode, QuickCapture, usePomodoroTicker } from "./components/Productivity";
+import { SearchPalette } from "./components/SearchPalette";
+import { SettingsView } from "./components/SettingsView";
+import { Sidebar } from "./components/Sidebar";
+import { TopBar } from "./components/TopBar";
+import { ContextMenuHost, IconButton } from "./components/ui";
+import { ConfirmDialog, HomeView, NewBoardDialog, ShortcutsModal, TemplatesView } from "./components/Views";
+import { api, type BoardViewKind } from "./lib/api";
+import { bindings, comboFromEvent, SHORTCUT_DEFS } from "./lib/shortcuts";
+import { useStore } from "./lib/store";
+import { ACCENTS, isTyping } from "./lib/utils";
+
+function useSystemDark() {
+  const q = window.matchMedia("(prefers-color-scheme: dark)");
+  const [dark, setDark] = useState(q.matches);
+  useEffect(() => {
+    const h = (e: MediaQueryListEvent) => setDark(e.matches);
+    q.addEventListener("change", h);
+    return () => q.removeEventListener("change", h);
+  }, []);
+  return dark;
+}
+
+async function desktopNotify(title: string, body: string) {
+  try {
+    if (await isPermissionGranted()) sendNotification({ title, body });
+  } catch {
+    /* notifications unavailable */
+  }
+}
+
+const KIND_SETTING: Record<string, "notifyDue" | "notifyMentions" | "notifyAssigned" | "notifyAutomation"> = {
+  due: "notifyDue", overdue: "notifyDue", mention: "notifyMentions", assigned: "notifyAssigned", automation: "notifyAutomation", unblocked: "notifyAssigned",
+};
+
+export default function App() {
+  const s = useStore();
+  const systemDark = useSystemDark();
+
+  useEffect(() => {
+    s.init();
+  }, []);
+
+  // Theme, accent and motion
+  const theme = s.settings.theme;
+  const light = theme === "light" || (theme === "system" && !systemDark);
+  useEffect(() => {
+    const el = document.documentElement;
+    el.classList.toggle("light", light);
+    el.classList.toggle("dark", !light);
+    el.classList.toggle("slate", theme === "slate");
+    el.classList.toggle("reduce-motion", s.settings.reduceMotion);
+    const acc = ACCENTS[s.settings.accent] ?? ACCENTS.neutral;
+    el.style.setProperty("--c-accent", light ? acc.light : acc.dark);
+  }, [light, theme, s.settings.accent, s.settings.reduceMotion]);
+
+  // Notifications: reminders + desktop alerts for new unread items.
+  const lastSeen = useRef<number | null>(null);
+  useEffect(() => {
+    if (!s.ready) return;
+    const poll = async () => {
+      const st = useStore.getState();
+      try {
+        if (st.settings.notifyDue) {
+          await api.checkReminders();
+        }
+        const list = await api.listNotifications(50);
+        const maxId = list.reduce((m, n) => Math.max(m, n.id), 0);
+        if (lastSeen.current !== null && st.settings.desktopNotifications) {
+          for (const n of list.filter((x) => x.id > lastSeen.current! && !x.read).slice(0, 5)) {
+            const k = KIND_SETTING[n.kind];
+            if (!k || st.settings[k]) desktopNotify(n.title, n.body);
+          }
+        }
+        lastSeen.current = Math.max(lastSeen.current ?? 0, maxId);
+        useStore.setState({ unread: (await api.listNotifications(200)).filter((x) => !x.read).length });
+      } catch {
+        /* background polling errors are non-fatal */
+      }
+    };
+    poll();
+    const t = window.setInterval(poll, 30_000);
+    return () => window.clearInterval(t);
+  }, [s.ready, s.currentMemberId]);
+
+  // Community sync: refresh when other members change shared boards.
+  useEffect(() => {
+    const changed = listen<{ boardIds: number[]; unlinked: number[] }>("community-changed", async (e) => {
+      const st = useStore.getState();
+      await st.refreshNav().catch(() => {});
+      st.refreshMembers();
+      if (st.board && e.payload.boardIds.includes(st.board.board.id)) await st.reloadBoard();
+      if (e.payload.unlinked.length) {
+        st.refreshCommunity();
+        st.notify("A shared board was removed from the community. Your local copy was kept.");
+      }
+    });
+    const status = listen("community-status", () => useStore.getState().refreshCommunity());
+    return () => {
+      changed.then((f) => f());
+      status.then((f) => f());
+    };
+  }, []);
+
+  // Poll more often right after data changes so mentions/assignments surface quickly.
+  useEffect(() => {
+    if (s.ready) s.refreshUnread();
+  }, [s.board]);
+
+  usePomodoroTicker(async (mode, cardId) => {
+    const st = useStore.getState();
+    if (mode === "work") {
+      if (cardId) {
+        await st.run(() => api.addTimeEntry(cardId, st.settings.pomodoroWork, "Focus session"));
+        st.reloadBoard();
+      }
+      st.notify("Focus session complete. Time for a break.");
+      if (st.settings.desktopNotifications) desktopNotify("Focus session complete", "Time for a break.");
+    } else {
+      st.notify("Break over. Ready for the next session?");
+      if (st.settings.desktopNotifications) desktopNotify("Break over", "Ready for the next focus session?");
+    }
+  });
+
+  // Keyboard shortcuts (customizable, with two-step "G T" sequences).
+  useEffect(() => {
+    let pending: string | null = null;
+    let pendingTimer: number | undefined;
+    const views: Record<string, BoardViewKind> = {
+      viewKanban: "kanban", viewTable: "table", viewList: "list", viewCalendar: "calendar",
+      viewTimeline: "timeline", viewDashboard: "dashboard", viewWorkload: "workload",
+    };
+    const runAction = (id: string, e: KeyboardEvent) => {
+      const st = useStore.getState();
+      e.preventDefault();
+      switch (id) {
+        case "palette": return st.set({ searchOpen: !st.searchOpen });
+        case "capture": return st.set({ captureOpen: true });
+        case "undo": return st.undo();
+        case "redo": return st.redo();
+        case "sidebar": {
+          const v = !st.sidebarCollapsed;
+          st.set({ sidebarCollapsed: v });
+          return api.setSetting("sidebarCollapsed", String(v)).catch(() => {});
+        }
+        case "newBoard": return st.workspaceId && st.set({ newBoardOpen: true });
+        case "settings": return st.setView("settings");
+        case "focus": return st.set({ focusOpen: !st.focusOpen });
+        case "myTasks": return st.setView("mytasks");
+        case "planner": return st.setView("planner");
+        case "inbox": return st.setView("inbox");
+        case "home": return st.setView("home");
+        case "help": return st.set({ shortcutsOpen: true });
+        case "newCard": return st.board?.lists.length && st.set({ composeListId: st.board.lists[0].id, boardView: "kanban" });
+        case "newList": return st.set({ addListOpen: true, boardView: "kanban" });
+        case "filter": return st.set({ filterOpen: true });
+        case "activity": return st.set({ activityOpen: !st.activityOpen });
+        default:
+          if (views[id]) st.setBoardView(views[id]);
+      }
+    };
+    const onKey = (e: KeyboardEvent) => {
+      const st = useStore.getState();
+      const combo = comboFromEvent(e);
+      if (!combo) return;
+      const b = bindings(st.settings.shortcuts);
+      const typing = isTyping(e);
+      const modal = st.openCardId !== null || st.searchOpen || st.newBoardOpen || !!st.confirm || st.shortcutsOpen || st.captureOpen || st.focusOpen || !!st.boardSettings;
+      const hasMod = combo.includes("Ctrl+") || combo.includes("Alt+");
+      for (const d of SHORTCUT_DEFS) {
+        const steps = b[d.id].split(" ");
+        const isSeq = steps.length === 2;
+        const matchNow = isSeq ? pending !== null && pending.toLowerCase() === steps[0].toLowerCase() && combo.toLowerCase() === steps[1].toLowerCase() : combo.toLowerCase() === steps[0].toLowerCase();
+        if (!matchNow) continue;
+        const bindingHasMod = /Ctrl\+|Alt\+/.test(b[d.id]);
+        if (typing && !bindingHasMod) continue;
+        if (typing && (d.id === "undo" || d.id === "redo")) continue; // native text undo
+        if (modal && !["palette", "capture", "focus", "undo", "redo", "sidebar"].includes(d.id)) continue;
+        if (d.board && (st.view !== "board" || !st.board)) continue;
+        pending = null;
+        runAction(d.id, e);
+        return;
+      }
+      // Start of a two-step sequence?
+      if (!typing && !modal && !hasMod && Object.values(b).some((c) => c.split(" ").length === 2 && c.split(" ")[0].toLowerCase() === combo.toLowerCase())) {
+        pending = combo;
+        window.clearTimeout(pendingTimer);
+        pendingTimer = window.setTimeout(() => (pending = null), 1200);
+        return;
+      }
+      pending = null;
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, []);
+
+  if (!s.ready) return <div className="h-full bg-app" />;
+
+  const view =
+    s.view === "board" && s.board ? <BoardView /> :
+    s.view === "templates" ? <TemplatesView /> :
+    s.view === "settings" ? <SettingsView /> :
+    s.view === "mytasks" ? <MyTasksView /> :
+    s.view === "planner" ? <PlannerView /> :
+    s.view === "inbox" ? <InboxView /> :
+    s.view === "analytics" ? <AnalyticsView /> :
+    s.view === "search" ? <SearchView /> :
+    s.view === "workspace" ? <WorkspaceView /> :
+    <HomeView />;
+
+  return (
+    <div className="flex h-full" onContextMenu={(e) => e.preventDefault()}>
+      <Sidebar />
+      <main className="flex min-w-0 flex-1 flex-col">
+        <TopBar />
+        {view}
+      </main>
+
+      {s.openCardId !== null && s.board && <CardModal />}
+      {s.searchOpen && <SearchPalette />}
+      {s.newBoardOpen && <NewBoardDialog />}
+      {s.shortcutsOpen && <ShortcutsModal />}
+      {s.captureOpen && <QuickCapture />}
+      {s.focusOpen && <FocusMode />}
+      <ConfirmDialog />
+      <ContextMenuHost />
+
+      {s.toast && (
+        <div className="fixed bottom-5 left-1/2 z-[60] flex -translate-x-1/2 items-center gap-3 rounded-lg border border-line-strong bg-card py-2 pl-4 pr-2 text-[13px] shadow-lg shadow-black/25">
+          <span>{s.toast}</span>
+          <IconButton icon={X} label="Dismiss" className="h-6 w-6" size={14} onClick={() => s.set({ toast: null })} />
+        </div>
+      )}
+    </div>
+  );
+}

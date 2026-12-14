@@ -1,0 +1,1090 @@
+import { open as openDialog } from "@tauri-apps/plugin-dialog";
+import {
+  Activity as ActivityIcon, AlignLeft, Archive, ArrowRight, Ban, Bold, CalendarDays, CalendarPlus, Check, CheckCircle2,
+  Circle, Clock, Code, Copy, CornerDownRight, Diamond, File, Italic, Link2, List as ListIcon, ListChecks, MessageSquare,
+  Paperclip, Pencil, Play, Plus, Repeat, Square, SquareStack, Tag, Timer, Trash2, Users, X, Heading, ListTodo, SlidersHorizontal,
+} from "lucide-react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { api, type CardDetail, type CardPatch, type CardRef, type ChecklistItem, type CustomField, type Label } from "../lib/api";
+import { Markdown, toggleTaskLine } from "../lib/markdown";
+import { useCanEdit, useStore } from "../lib/store";
+import {
+  cn, DUE_STYLES, dueState, errMsg, formatClock, formatMinutes, formatSize, LABEL_COLORS, labelColor, parseDuration,
+  PRIORITIES, RECURRENCES, timeAgo, todayStr,
+} from "../lib/utils";
+import { ActivityItem } from "./ActivityPanel";
+import { PriorityBars } from "./board/CardItem";
+import { Avatar, Button, IconButton, Input, MenuItem, MenuSeparator, Popover, Select, Tabs, Textarea } from "./ui";
+
+export function CardModal() {
+  const s = useStore();
+  const id = s.openCardId;
+  const canEdit = useCanEdit();
+  const [d, setD] = useState<CardDetail | null>(null);
+
+  const load = useCallback(async () => {
+    if (id === null) return;
+    try {
+      setD(await api.getCardDetail(id));
+    } catch (e) {
+      s.notify(errMsg(e));
+      s.set({ openCardId: null });
+    }
+  }, [id]);
+
+  useEffect(() => {
+    setD(null);
+    load();
+  }, [load]);
+
+  // Reload when undo/redo changes data underneath us.
+  const hv = useStore((x) => x.historyVersion);
+  useEffect(() => {
+    if (d) load();
+  }, [hv]);
+
+  const close = useCallback(() => s.set({ openCardId: null }), []);
+  useEffect(() => {
+    if (id === null) return;
+    const h = (e: KeyboardEvent) => {
+      if (e.key === "Escape" && !e.defaultPrevented) {
+        const t = e.target as HTMLElement;
+        if (t.tagName === "INPUT" || t.tagName === "TEXTAREA") return;
+        close();
+      }
+    };
+    window.addEventListener("keydown", h);
+    return () => window.removeEventListener("keydown", h);
+  }, [id, close]);
+
+  if (id === null) return null;
+
+  const act = async (fn: () => Promise<unknown>) => {
+    await s.run(fn);
+    await Promise.all([load(), s.reloadBoard(), s.refreshTimer()]);
+  };
+  const patch = async (p: CardPatch, label?: string) => {
+    if (!d) return;
+    await s.editCard(d.card, p, label);
+    await load();
+  };
+
+  const card = d?.card;
+  const board = s.board;
+  const labels = board?.labels ?? [];
+  const lists = board?.lists ?? [];
+  const members = board?.members ?? [];
+  const due = card ? dueState(card) : null;
+  const milestone = card?.milestoneId ? board?.milestones.find((m) => m.id === card.milestoneId) : undefined;
+
+  return (
+    <div
+      className="fixed inset-0 z-40 flex items-start justify-center overflow-y-auto bg-overlay px-4 py-[5vh]"
+      onMouseDown={(e) => e.target === e.currentTarget && close()}
+    >
+      <div className="w-full max-w-4xl rounded-xl border border-line-strong bg-panel shadow-xl shadow-black/25">
+        {!card || !d || !board ? (
+          <div className="h-64" />
+        ) : (
+          <>
+            <div className="flex items-start gap-3 border-b border-line px-6 pb-4 pt-5">
+              <button
+                disabled={!canEdit}
+                title={card.completed ? "Mark incomplete" : "Mark complete"}
+                onClick={() => patch({ completed: !card.completed }, card.completed ? "Mark incomplete" : "Mark complete")}
+                className="mt-1 text-muted hover:text-fg"
+              >
+                {card.completed ? <CheckCircle2 size={20} className="text-emerald-300/90 light:text-emerald-700" /> : <Circle size={20} />}
+              </button>
+              <div className="min-w-0 flex-1">
+                <TitleEditor value={card.title} disabled={!canEdit} onSave={(title) => patch({ title }, "Rename card")} />
+                <p className="mt-1 text-xs text-muted">
+                  in <span className="font-medium text-fg">{board.board.name}</span> / <span className="font-medium text-fg">{d.listName}</span>
+                  {card.archived && <span className="ml-2 rounded bg-hover px-1.5 py-0.5">Archived</span>}
+                  {!canEdit && <span className="ml-2 rounded bg-hover px-1.5 py-0.5">View only</span>}
+                </p>
+              </div>
+              <TimerButton cardId={card.id} started={card.timerStarted} disabled={!canEdit} onChange={() => Promise.all([load(), s.reloadBoard(), s.refreshTimer()])} />
+              <IconButton icon={X} label="Close (Esc)" onClick={close} />
+            </div>
+
+            <fieldset disabled={!canEdit} className="contents">
+              <div className="flex gap-6 px-6 py-5">
+                <div className="min-w-0 flex-1 space-y-6">
+                  <div className="flex flex-wrap gap-x-6 gap-y-3">
+                    {card.labelIds.length > 0 && (
+                      <Meta title="Labels">
+                        <div className="flex flex-wrap gap-1">
+                          {labels.filter((l) => card.labelIds.includes(l.id)).map((l) => (
+                            <span key={l.id} className={cn("rounded px-2 py-0.5 text-xs font-medium", labelColor(l.color).chip)}>{l.name || "   "}</span>
+                          ))}
+                        </div>
+                      </Meta>
+                    )}
+                    {card.memberIds.length > 0 && (
+                      <Meta title="Assignees">
+                        <div className="flex flex-wrap gap-1.5">
+                          {members.filter((m) => card.memberIds.includes(m.member.id)).map((m) => (
+                            <span key={m.member.id} className="inline-flex items-center gap-1.5 rounded-full bg-hover py-0.5 pl-0.5 pr-2 text-xs">
+                              <Avatar name={m.member.name} color={m.member.color} size={18} />
+                              {m.member.name}
+                            </span>
+                          ))}
+                        </div>
+                      </Meta>
+                    )}
+                    {card.priority > 0 && (
+                      <Meta title="Priority">
+                        <span className="inline-flex items-center gap-1.5 text-[13px]"><PriorityBars level={card.priority} />{PRIORITIES[card.priority]}</span>
+                      </Meta>
+                    )}
+                    {(card.dueDate || card.startDate) && (
+                      <Meta title="Dates">
+                        <span className={cn("rounded px-1.5 py-0.5 text-[13px]", due && DUE_STYLES[due])}>
+                          {card.startDate && `${fmtLong(card.startDate)} → `}
+                          {card.dueDate ? fmtLong(card.dueDate) : "no due date"}
+                          {due === "overdue" && " · overdue"}
+                        </span>
+                      </Meta>
+                    )}
+                    {card.recurrence && (
+                      <Meta title="Repeats">
+                        <span className="inline-flex items-center gap-1 text-[13px]"><Repeat size={13} />{RECURRENCES.find((r) => r[0] === card.recurrence)?.[1]}</span>
+                      </Meta>
+                    )}
+                    {milestone && (
+                      <Meta title="Milestone">
+                        <span className="inline-flex items-center gap-1 text-[13px]"><Diamond size={12} />{milestone.name}</span>
+                      </Meta>
+                    )}
+                    {card.blockedBy > 0 && (
+                      <Meta title="Status">
+                        <span className="inline-flex items-center gap-1 rounded bg-rose-400/15 px-1.5 py-0.5 text-[13px] text-rose-300 light:text-rose-700">
+                          <Ban size={13} /> Blocked by {card.blockedBy}
+                        </span>
+                      </Meta>
+                    )}
+                  </div>
+
+                  <Section icon={AlignLeft} title="Description">
+                    <DescriptionEditor value={card.description} readOnly={!canEdit} onSave={(description) => patch({ description }, "Edit description")} />
+                  </Section>
+
+                  {board.fields.length > 0 && (
+                    <Section icon={SlidersHorizontal} title="Custom fields">
+                      <div className="grid grid-cols-2 gap-3">
+                        {board.fields.map((f) => (
+                          <FieldInput
+                            key={f.id}
+                            field={f}
+                            value={board.fieldValues.find((v) => v.cardId === card.id && v.fieldId === f.id)?.value ?? ""}
+                            onSave={(v) => act(() => api.setFieldValue(card.id, f.id, v))}
+                          />
+                        ))}
+                      </div>
+                    </Section>
+                  )}
+
+                  <Checklist items={d.checklist} cardId={card.id} act={act} onOpenCard={(cid) => s.set({ openCardId: cid })} />
+
+                  <Relations d={d} act={act} />
+
+                  <Section
+                    icon={Paperclip}
+                    title="Attachments"
+                    aside={
+                      <Button
+                        size="sm"
+                        variant="ghost"
+                        icon={Plus}
+                        onClick={async () => {
+                          const picked = await openDialog({ multiple: true, directory: false });
+                          if (!picked) return;
+                          const files = Array.isArray(picked) ? picked : [picked];
+                          await act(async () => {
+                            for (const f of files) await api.addAttachment(card.id, f);
+                          });
+                        }}
+                      >
+                        Add
+                      </Button>
+                    }
+                  >
+                    {d.attachments.length === 0 ? (
+                      <p className="text-[13px] text-subtle">No attachments</p>
+                    ) : (
+                      <div className="space-y-1">
+                        {d.attachments.map((a) => (
+                          <div key={a.id} className="group flex items-center gap-3 rounded-md border border-line px-3 py-2 hover:bg-hover/50">
+                            <File size={16} className="shrink-0 text-muted" />
+                            <button type="button" disabled={false} className="min-w-0 flex-1 text-left" onClick={() => s.run(() => api.openAttachment(a.id))}>
+                              <div className="truncate text-[13px] hover:underline">{a.name}</div>
+                              <div className="text-[11px] text-subtle">{formatSize(a.size)} · {timeAgo(a.createdAt)}</div>
+                            </button>
+                            <IconButton
+                              icon={Trash2}
+                              label="Remove attachment"
+                              className="h-7 w-7 opacity-0 group-hover:opacity-100"
+                              size={14}
+                              onClick={() =>
+                                s.ask({
+                                  title: "Remove attachment",
+                                  message: `"${a.name}" will be removed from this card and deleted from app storage.`,
+                                  action: "Remove",
+                                  onConfirm: () => act(() => api.deleteAttachment(a.id)),
+                                })
+                              }
+                            />
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                  </Section>
+
+                  <TimeSection d={d} act={act} onEstimate={(estimate) => patch({ estimate }, "Set estimate")} />
+
+                  <Discussion d={d} act={act} />
+                </div>
+
+                <div className="w-52 shrink-0 space-y-5">
+                  <SideGroup title="Properties">
+                    <Popover width="w-52" align="right" trigger={({ toggle }) => <SideButton icon={Tag} onClick={toggle}>Labels</SideButton>}>
+                      <LabelPicker
+                        boardId={board.board.id}
+                        labels={labels}
+                        selected={card.labelIds}
+                        onToggle={(lid) => act(() => api.toggleCardLabel(card.id, lid))}
+                        onChanged={() => Promise.all([load(), s.reloadBoard()])}
+                      />
+                    </Popover>
+                    <Popover width="w-56" align="right" trigger={({ toggle }) => <SideButton icon={Users} onClick={toggle}>Assignees</SideButton>}>
+                      {members.length === 0 && <p className="px-2 py-2 text-xs text-muted">No members in this workspace.</p>}
+                      {members.map((m) => {
+                        const on = card.memberIds.includes(m.member.id);
+                        return (
+                          <MenuItem key={m.member.id} onClick={() => act(() => api.toggleCardMember(card.id, m.member.id))} hint={on ? <Check size={13} /> : m.role === "viewer" ? "viewer" : undefined}>
+                            <span className="inline-flex items-center gap-2">
+                              <Avatar name={m.member.name} color={m.member.color} size={18} />
+                              {m.member.name}
+                              {m.member.id === s.currentMemberId && <span className="text-subtle">(you)</span>}
+                            </span>
+                          </MenuItem>
+                        );
+                      })}
+                    </Popover>
+                    <Popover width="w-44" align="right" trigger={({ toggle }) => <SideButton icon={PriorityIcon} onClick={toggle}>Priority</SideButton>}>
+                      {(closeP) =>
+                        PRIORITIES.map((p, i) => (
+                          <MenuItem key={p} active={card.priority === i} onClick={() => { closeP(); patch({ priority: i }, "Set priority"); }} hint={card.priority === i ? <Check size={13} /> : undefined}>
+                            <span className="inline-flex items-center gap-2"><span className="inline-flex w-5 justify-center"><PriorityBars level={i} /></span>{p}</span>
+                          </MenuItem>
+                        ))
+                      }
+                    </Popover>
+                    <DateField label="Start" icon={CalendarDays} value={card.startDate} onChange={(v) => patch({ startDate: v }, "Set start date")} />
+                    <DateField label="Due" icon={CalendarDays} value={card.dueDate} onChange={(v) => patch({ dueDate: v }, "Set due date")} />
+                    <label className="flex h-8 items-center gap-2 rounded-md border border-line-strong bg-card px-2 text-[13px]" title="Repeat">
+                      <Repeat size={15} className="shrink-0 text-muted" />
+                      <select value={card.recurrence} onChange={(e) => patch({ recurrence: e.target.value }, "Set repeat")} className="min-w-0 flex-1 bg-transparent text-[13px] outline-none">
+                        {RECURRENCES.map(([v, l]) => <option key={v} value={v}>{l}</option>)}
+                      </select>
+                    </label>
+                    {card.recurrence && !card.dueDate && <p className="px-1 text-[11px] text-subtle">Next occurrence is scheduled from today when completed.</p>}
+                    <label className="flex h-8 items-center gap-2 rounded-md border border-line-strong bg-card px-2 text-[13px]" title="Milestone">
+                      <Diamond size={14} className="shrink-0 text-muted" />
+                      <select value={card.milestoneId ?? 0} onChange={(e) => patch({ milestoneId: Number(e.target.value) }, "Set milestone")} className="min-w-0 flex-1 bg-transparent text-[13px] outline-none">
+                        <option value={0}>No milestone</option>
+                        {board.milestones.map((m) => <option key={m.id} value={m.id}>{m.name}</option>)}
+                      </select>
+                    </label>
+                  </SideGroup>
+
+                  <SideGroup title="Actions">
+                    <SideButton icon={card.completed ? Circle : CheckCircle2} onClick={() => patch({ completed: !card.completed }, "Toggle complete")}>
+                      {card.completed ? "Mark incomplete" : "Mark complete"}
+                    </SideButton>
+                    <Popover width="w-48" align="right" trigger={({ toggle }) => <SideButton icon={ArrowRight} onClick={toggle}>Move</SideButton>}>
+                      {(closeM) =>
+                        lists.map((l) => (
+                          <MenuItem key={l.id} active={l.id === card.listId} hint={l.id === card.listId ? "current" : undefined}
+                            onClick={async () => { closeM(); if (l.id !== card.listId) { await s.moveCardTo(card, l.id, 1_000_000); load(); } }}>
+                            {l.name}
+                          </MenuItem>
+                        ))
+                      }
+                    </Popover>
+                    <SideButton icon={CalendarPlus} onClick={() => act(() => api.planAdd(todayStr(), card.id)).then(() => s.notify("Added to today's plan"))}>Plan for today</SideButton>
+                    <SideButton icon={Play} onClick={() => s.set({ focusOpen: true, openCardId: null, pomodoro: { ...s.pomodoro, cardId: card.id } })}>Focus mode</SideButton>
+                    <SideButton
+                      icon={Copy}
+                      onClick={async () => {
+                        const newId = await s.run(() => api.duplicateCard(card.id));
+                        await s.reloadBoard();
+                        if (newId) s.set({ openCardId: newId });
+                      }}
+                    >
+                      Duplicate
+                    </SideButton>
+                    <SideButton icon={Archive} onClick={() => (card.archived ? act(() => api.archiveCard(card.id, false)) : s.archiveCard(card))}>
+                      {card.archived ? "Restore" : "Archive"}
+                    </SideButton>
+                    <SideButton
+                      icon={Trash2}
+                      danger
+                      onClick={() =>
+                        s.ask({
+                          title: "Delete card",
+                          message: `"${card.title}" will be permanently deleted.`,
+                          action: "Delete card",
+                          onConfirm: async () => {
+                            await s.run(() => api.deleteCard(card.id));
+                            close();
+                            s.reloadBoard();
+                          },
+                        })
+                      }
+                    >
+                      Delete
+                    </SideButton>
+                  </SideGroup>
+                  <p className="px-1 text-[11px] leading-4 text-subtle">
+                    Created {timeAgo(card.createdAt)}
+                    <br />
+                    Updated {timeAgo(card.updatedAt)}
+                    {card.completedAt && card.completed && (<><br />Completed {timeAgo(card.completedAt)}</>)}
+                  </p>
+                </div>
+              </div>
+            </fieldset>
+          </>
+        )}
+      </div>
+    </div>
+  );
+}
+
+const fmtLong = (d: string) =>
+  new Date(d + "T00:00").toLocaleDateString(undefined, { weekday: "short", month: "short", day: "numeric", year: "numeric" });
+
+// ---------- Timer ----------
+
+function TimerButton({ cardId, started, disabled, onChange }: { cardId: number; started: number | null; disabled?: boolean; onChange: () => Promise<unknown> }) {
+  const run = useStore((s) => s.run);
+  const [, tick] = useState(0);
+  useEffect(() => {
+    if (!started) return;
+    const t = window.setInterval(() => tick((x) => x + 1), 1000);
+    return () => window.clearInterval(t);
+  }, [started]);
+  return (
+    <Button
+      size="sm"
+      disabled={disabled}
+      variant={started ? "primary" : "secondary"}
+      icon={started ? Square : Timer}
+      className={cn("mt-0.5", started && "border-accent text-accent")}
+      onClick={async () => {
+        await run(() => (started ? api.stopTimer() : api.startTimer(cardId)));
+        await onChange();
+      }}
+      title={started ? "Stop timer" : "Start timer"}
+    >
+      {started ? formatClock((Date.now() - started) / 1000) : "Start timer"}
+    </Button>
+  );
+}
+
+function TimeSection({ d, act, onEstimate }: { d: CardDetail; act: (fn: () => Promise<unknown>) => Promise<void>; onEstimate: (m: number) => void }) {
+  const s = useStore();
+  const [manual, setManual] = useState("");
+  const [note, setNote] = useState("");
+  const [est, setEst] = useState(d.card.estimate ? formatMinutes(d.card.estimate) : "");
+  useEffect(() => setEst(d.card.estimate ? formatMinutes(d.card.estimate) : ""), [d.card.estimate]);
+  const members = s.board?.members ?? [];
+  const spent = d.card.timeSpent;
+  const commitEst = () => {
+    const m = parseDuration(est);
+    if (m === null) return s.notify("Use a duration like 1h 30m, 45m or 2h");
+    if (m !== d.card.estimate) onEstimate(m);
+  };
+  const addManual = async () => {
+    const m = parseDuration(manual);
+    if (!m) return s.notify("Use a duration like 1h 30m, 45m or 2h");
+    await act(() => api.addTimeEntry(d.card.id, m, note));
+    setManual("");
+    setNote("");
+  };
+  return (
+    <Section icon={Clock} title="Time tracking" aside={<span className="text-xs text-muted">{formatMinutes(spent)} logged{d.card.estimate > 0 && ` of ${formatMinutes(d.card.estimate)}`}</span>}>
+      {d.card.estimate > 0 && (
+        <div className="mb-3 h-1.5 overflow-hidden rounded-full bg-hover">
+          <div className={cn("h-full rounded-full", spent > d.card.estimate ? "bg-rose-400/70" : "bg-accent")} style={{ width: `${Math.min(100, (spent / d.card.estimate) * 100)}%` }} />
+        </div>
+      )}
+      <div className="flex flex-wrap items-center gap-2">
+        <label className="flex items-center gap-2 text-xs text-muted">
+          Estimate
+          <Input value={est} placeholder="e.g. 2h" className="h-7 w-24" onChange={(e) => setEst(e.target.value)} onBlur={commitEst} onKeyDown={(e) => e.key === "Enter" && commitEst()} />
+        </label>
+        <span className="mx-1 h-4 w-px bg-line" />
+        <Input value={manual} placeholder="Log time, e.g. 45m" className="h-7 w-36" onChange={(e) => setManual(e.target.value)} onKeyDown={(e) => e.key === "Enter" && addManual()} />
+        <Input value={note} placeholder="Note (optional)" className="h-7 w-40 flex-1" onChange={(e) => setNote(e.target.value)} onKeyDown={(e) => e.key === "Enter" && addManual()} />
+        <Button size="sm" onClick={addManual} disabled={!manual.trim()}>Log</Button>
+      </div>
+      {d.timeEntries.length > 0 && (
+        <div className="mt-3 space-y-0.5">
+          {d.timeEntries.slice(0, 8).map((t) => {
+            const m = members.find((x) => x.member.id === t.memberId)?.member;
+            return (
+              <div key={t.id} className="group flex h-7 items-center gap-2 text-xs text-muted">
+                {m ? <Avatar name={m.name} color={m.color} size={16} /> : <Clock size={13} />}
+                <span className="w-16 tabular-nums text-fg">{t.endedAt ? formatMinutes(Math.round((t.endedAt - t.startedAt) / 60000)) : "running"}</span>
+                <span className="min-w-0 flex-1 truncate">{t.note}</span>
+                <span className="text-subtle">{timeAgo(t.startedAt)}</span>
+                {t.endedAt && (
+                  <IconButton icon={Trash2} label="Delete entry" size={12} className="h-6 w-6 opacity-0 group-hover:opacity-100" onClick={() => act(() => api.deleteTimeEntry(t.id))} />
+                )}
+              </div>
+            );
+          })}
+        </div>
+      )}
+    </Section>
+  );
+}
+
+// ---------- Checklist with subtasks ----------
+
+function Checklist({ items, cardId, act, onOpenCard }: { items: ChecklistItem[]; cardId: number; act: (fn: () => Promise<unknown>) => Promise<void>; onOpenCard: (id: number) => void }) {
+  const children = useMemo(() => {
+    const m = new Map<number | null, ChecklistItem[]>();
+    for (const i of items) m.set(i.parentId, [...(m.get(i.parentId) ?? []), i]);
+    return m;
+  }, [items]);
+  const [addingTo, setAddingTo] = useState<number | null>(null);
+  const done = items.filter((i) => i.done).length;
+  const render = (parent: number | null, depth: number): React.ReactNode =>
+    (children.get(parent) ?? []).map((item) => (
+      <div key={item.id}>
+        <ChecklistRow
+          item={item}
+          depth={depth}
+          onToggle={() => act(() => api.updateChecklistItem(item.id, undefined, !item.done))}
+          onRename={(t) => act(() => api.updateChecklistItem(item.id, t))}
+          onDelete={() => act(() => api.deleteChecklistItem(item.id))}
+          onAddSub={() => setAddingTo(item.id)}
+          onConvert={async () => {
+            let newId: number | undefined;
+            await act(async () => {
+              newId = await api.convertChecklistItem(item.id);
+            });
+            if (newId) onOpenCard(newId);
+          }}
+        />
+        {render(item.id, depth + 1)}
+        {addingTo === item.id && (
+          <div style={{ paddingLeft: (depth + 1) * 22 }}>
+            <AddItem autoOpen placeholder="Add a subtask…" onClose={() => setAddingTo(null)} onAdd={(t) => act(() => api.addChecklistItem(cardId, t, item.id))} />
+          </div>
+        )}
+      </div>
+    ));
+  return (
+    <Section icon={ListChecks} title="Checklist & subtasks" aside={items.length > 0 && <span className="text-xs text-muted">{done}/{items.length}</span>}>
+      {items.length > 0 && (
+        <div className="mb-2 h-1 overflow-hidden rounded-full bg-line">
+          <div className="h-full rounded-full bg-accent transition-[width]" style={{ width: `${(done / items.length) * 100}%` }} />
+        </div>
+      )}
+      <div className="space-y-0.5">{render(null, 0)}</div>
+      <AddItem onAdd={(t) => act(() => api.addChecklistItem(cardId, t))} />
+    </Section>
+  );
+}
+
+function ChecklistRow({ item, depth, onToggle, onRename, onDelete, onAddSub, onConvert }: {
+  item: ChecklistItem; depth: number; onToggle: () => void; onRename: (t: string) => void; onDelete: () => void; onAddSub: () => void; onConvert: () => void;
+}) {
+  const [editing, setEditing] = useState(false);
+  const [v, setV] = useState(item.text);
+  useEffect(() => setV(item.text), [item.text]);
+  return (
+    <div className="group -ml-1 flex min-h-8 items-center gap-2 rounded-md px-1 hover:bg-hover/50" style={{ marginLeft: depth * 22 - 4 }}>
+      {depth > 0 && <CornerDownRight size={12} className="-mr-1 shrink-0 text-subtle" />}
+      <button
+        onClick={onToggle}
+        className={cn("flex h-4 w-4 shrink-0 items-center justify-center rounded border transition-colors", item.done ? "border-accent bg-accent text-app" : "border-line-strong hover:border-subtle")}
+      >
+        {item.done && <Check size={11} strokeWidth={3} />}
+      </button>
+      {editing ? (
+        <input
+          autoFocus
+          value={v}
+          onChange={(e) => setV(e.target.value)}
+          onBlur={() => {
+            setEditing(false);
+            if (v.trim() && v.trim() !== item.text) onRename(v.trim());
+            else setV(item.text);
+          }}
+          onKeyDown={(e) => {
+            if (e.key === "Enter") (e.target as HTMLInputElement).blur();
+            if (e.key === "Escape") {
+              e.preventDefault();
+              setV(item.text);
+              setEditing(false);
+            }
+          }}
+          className="h-7 flex-1 rounded border border-line-strong bg-app px-1.5 text-[13px] outline-none"
+        />
+      ) : (
+        <span onDoubleClick={() => setEditing(true)} className={cn("flex-1 py-1 text-[13px] leading-5", item.done && "text-subtle line-through")}>{item.text}</span>
+      )}
+      {!editing && (
+        <div className="flex opacity-0 group-hover:opacity-100">
+          {depth < 3 && <IconButton icon={Plus} label="Add subtask" className="h-6 w-6" size={13} onClick={onAddSub} />}
+          <IconButton icon={SquareStack} label="Convert to card" className="h-6 w-6" size={13} onClick={onConvert} />
+          <IconButton icon={Pencil} label="Edit" className="h-6 w-6" size={13} onClick={() => setEditing(true)} />
+          <IconButton icon={Trash2} label="Delete" className="h-6 w-6" size={13} onClick={onDelete} />
+        </div>
+      )}
+    </div>
+  );
+}
+
+function AddItem({ onAdd, autoOpen, onClose, placeholder = "Add an item…" }: { onAdd: (t: string) => Promise<void>; autoOpen?: boolean; onClose?: () => void; placeholder?: string }) {
+  const [open, setOpenState] = useState(!!autoOpen);
+  const [v, setV] = useState("");
+  const setOpen = (o: boolean) => {
+    setOpenState(o);
+    if (!o) onClose?.();
+  };
+  if (!open)
+    return (
+      <Button size="sm" variant="ghost" icon={Plus} className="mt-1 -ml-2" onClick={() => setOpen(true)}>
+        Add item
+      </Button>
+    );
+  const submit = async () => {
+    if (!v.trim()) return setOpen(false);
+    await onAdd(v.trim());
+    setV("");
+  };
+  return (
+    <div className="mt-1 flex items-center gap-1.5">
+      <Input
+        autoFocus
+        value={v}
+        placeholder={placeholder}
+        onChange={(e) => setV(e.target.value)}
+        onKeyDown={(e) => {
+          if (e.key === "Enter") submit();
+          if (e.key === "Escape") {
+            e.preventDefault();
+            setOpen(false);
+          }
+        }}
+        onBlur={() => !v.trim() && setOpen(false)}
+      />
+      <Button size="sm" variant="primary" onMouseDown={(e) => e.preventDefault()} onClick={submit}>Add</Button>
+    </div>
+  );
+}
+
+// ---------- Dependencies & links ----------
+
+function Relations({ d, act }: { d: CardDetail; act: (fn: () => Promise<unknown>) => Promise<void> }) {
+  const s = useStore();
+  const go = (r: CardRef) => s.openCard(r.id, r.boardId);
+  const Row = ({ r, onRemove }: { r: CardRef; onRemove: () => void }) => (
+    <div className="group flex h-8 items-center gap-2 rounded-md px-1 hover:bg-hover/50">
+      {r.completed ? <CheckCircle2 size={14} className="shrink-0 text-emerald-300/80 light:text-emerald-700" /> : <Circle size={14} className="shrink-0 text-subtle" />}
+      <button type="button" disabled={false} onClick={() => go(r)} className={cn("min-w-0 flex-1 truncate text-left text-[13px] hover:underline", r.completed && "text-muted line-through")}>
+        {r.title}
+      </button>
+      <span className="truncate text-[11px] text-subtle">{r.boardName} / {r.listName}</span>
+      <IconButton icon={X} label="Remove" size={12} className="h-6 w-6 opacity-0 group-hover:opacity-100" onClick={onRemove} />
+    </div>
+  );
+  const empty = !d.blockedBy.length && !d.blocking.length && !d.links.length;
+  return (
+    <Section
+      icon={Link2}
+      title="Dependencies & links"
+      aside={
+        <div className="flex gap-1">
+          <CardPicker label="Blocked by…" exclude={d.card.id} onPick={(r) => act(() => api.addDependency(d.card.id, r.id))} />
+          <CardPicker label="Link card…" exclude={d.card.id} onPick={(r) => act(() => api.addCardLink(d.card.id, r.id))} />
+        </div>
+      }
+    >
+      {empty && <p className="text-[13px] text-subtle">Link related cards on any board, or mark cards this one is waiting on.</p>}
+      {d.blockedBy.length > 0 && <SubHead>Blocked by</SubHead>}
+      {d.blockedBy.map((r) => <Row key={`b${r.id}`} r={r} onRemove={() => act(() => api.removeDependency(d.card.id, r.id))} />)}
+      {d.blocking.length > 0 && <SubHead>Blocking</SubHead>}
+      {d.blocking.map((r) => <Row key={`k${r.id}`} r={r} onRemove={() => act(() => api.removeDependency(r.id, d.card.id))} />)}
+      {d.links.length > 0 && <SubHead>Linked</SubHead>}
+      {d.links.map((r) => <Row key={`l${r.id}`} r={r} onRemove={() => act(() => api.removeCardLink(d.card.id, r.id))} />)}
+    </Section>
+  );
+}
+
+const SubHead = ({ children }: { children: React.ReactNode }) => <div className="mb-0.5 mt-2 text-[11px] font-medium uppercase tracking-wide text-subtle first:mt-0">{children}</div>;
+
+function CardPicker({ label, exclude, onPick }: { label: string; exclude: number; onPick: (r: CardRef) => void }) {
+  const [q, setQ] = useState("");
+  const [res, setRes] = useState<CardRef[]>([]);
+  const run = useStore((s) => s.run);
+  useEffect(() => {
+    const t = window.setTimeout(() => run(() => api.findCards(q, exclude)).then((r) => r && setRes(r)), 120);
+    return () => window.clearTimeout(t);
+  }, [q, exclude]);
+  return (
+    <Popover width="w-80" align="right" trigger={({ toggle }) => <Button size="sm" variant="ghost" icon={Plus} onClick={toggle}>{label}</Button>}>
+      {(close) => (
+        <div className="space-y-1">
+          <Input autoFocus value={q} placeholder="Search cards on any board…" onChange={(e) => setQ(e.target.value)} onKeyDown={(e) => e.stopPropagation()} />
+          <div className="max-h-64 overflow-y-auto">
+            {res.map((r) => (
+              <MenuItem key={r.id} onClick={() => { close(); onPick(r); }} hint={r.boardName}>{r.title}</MenuItem>
+            ))}
+            {!res.length && <p className="px-2 py-3 text-xs text-subtle">No matching cards</p>}
+          </div>
+        </div>
+      )}
+    </Popover>
+  );
+}
+
+// ---------- Comments & activity ----------
+
+function Discussion({ d, act }: { d: CardDetail; act: (fn: () => Promise<unknown>) => Promise<void> }) {
+  const s = useStore();
+  const [tab, setTab] = useState<"comments" | "activity">("comments");
+  const members = s.board?.members.map((m) => m.member) ?? s.members;
+  const byId = new Map(s.members.map((m) => [m.id, m]));
+  const [editing, setEditing] = useState<number | null>(null);
+  const [editText, setEditText] = useState("");
+  return (
+    <section>
+      <div className="mb-3 flex items-center gap-2">
+        <MessageSquare size={15} className="text-muted" />
+        <Tabs
+          value={tab}
+          onChange={setTab}
+          items={[
+            { id: "comments", label: `Comments${d.comments.length ? ` · ${d.comments.length}` : ""}` },
+            { id: "activity", label: "Activity", icon: ActivityIcon },
+          ]}
+        />
+      </div>
+      <div className="pl-[23px]">
+        {tab === "comments" ? (
+          <div className="space-y-4">
+            <CommentComposer members={members} onSubmit={(body) => act(() => api.addComment(d.card.id, body))} />
+            {d.comments.map((c) => {
+              const m = c.memberId ? byId.get(c.memberId) : undefined;
+              const mine = c.memberId === s.currentMemberId;
+              return (
+                <div key={c.id} className="group flex gap-2.5">
+                  {m ? <Avatar name={m.name} color={m.color} size={26} /> : <span className="h-[26px] w-[26px] rounded-full bg-hover" />}
+                  <div className="min-w-0 flex-1">
+                    <div className="flex items-center gap-2 text-xs">
+                      <span className="font-semibold">{m?.name ?? "Unknown"}</span>
+                      <span className="text-subtle">{timeAgo(c.createdAt)}{c.updatedAt !== c.createdAt && " · edited"}</span>
+                      {mine && editing !== c.id && (
+                        <span className="ml-auto flex opacity-0 group-hover:opacity-100">
+                          <IconButton icon={Pencil} label="Edit comment" size={12} className="h-6 w-6" onClick={() => { setEditing(c.id); setEditText(c.body); }} />
+                          <IconButton icon={Trash2} label="Delete comment" size={12} className="h-6 w-6"
+                            onClick={() => s.ask({ title: "Delete comment", message: "This comment will be permanently deleted.", action: "Delete", onConfirm: () => act(() => api.deleteComment(c.id)) })} />
+                        </span>
+                      )}
+                    </div>
+                    {editing === c.id ? (
+                      <div className="mt-1 space-y-1.5">
+                        <Textarea autoFocus rows={3} value={editText} onChange={(e) => setEditText(e.target.value)} onKeyDown={(e) => e.stopPropagation()} />
+                        <div className="flex gap-1.5">
+                          <Button size="sm" variant="primary" onClick={async () => { await act(() => api.updateComment(c.id, editText)); setEditing(null); }}>Save</Button>
+                          <Button size="sm" variant="ghost" onClick={() => setEditing(null)}>Cancel</Button>
+                        </div>
+                      </div>
+                    ) : (
+                      <div className="mt-1 rounded-lg border border-line bg-card px-3 py-2"><Markdown text={c.body} /></div>
+                    )}
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        ) : d.activity.length === 0 ? (
+          <p className="text-[13px] text-subtle">No activity yet</p>
+        ) : (
+          <div className="-mx-2">{d.activity.map((a) => <ActivityItem key={a.id} a={a} />)}</div>
+        )}
+      </div>
+    </section>
+  );
+}
+
+function CommentComposer({ members, onSubmit }: { members: { id: number; name: string; color: string }[]; onSubmit: (b: string) => Promise<void> }) {
+  const [v, setV] = useState("");
+  const [focused, setFocused] = useState(false);
+  const ref = useRef<HTMLTextAreaElement>(null);
+  const caret = ref.current?.selectionStart ?? v.length;
+  const m = /@([\p{L}\d]*)$/u.exec(v.slice(0, caret));
+  const suggestions = m ? members.filter((x) => x.name.toLowerCase().startsWith(m[1].toLowerCase())).slice(0, 5) : [];
+  const insert = (name: string) => {
+    if (!m) return;
+    const before = v.slice(0, caret - m[0].length);
+    const next = `${before}@${name} ${v.slice(caret)}`;
+    setV(next);
+    requestAnimationFrame(() => {
+      ref.current?.focus();
+      const pos = before.length + name.length + 2;
+      ref.current?.setSelectionRange(pos, pos);
+    });
+  };
+  const submit = async () => {
+    if (!v.trim()) return;
+    await onSubmit(v.trim());
+    setV("");
+  };
+  return (
+    <div className="relative">
+      <Textarea
+        ref={ref}
+        rows={focused || v ? 3 : 1}
+        value={v}
+        placeholder="Write a comment… Use @ to mention someone. Markdown supported."
+        onFocus={() => setFocused(true)}
+        onBlur={() => setTimeout(() => setFocused(false), 150)}
+        onChange={(e) => setV(e.target.value)}
+        onKeyDown={(e) => {
+          e.stopPropagation();
+          if (suggestions.length && (e.key === "Tab" || e.key === "Enter") && !e.ctrlKey) {
+            e.preventDefault();
+            insert(suggestions[0].name);
+            return;
+          }
+          if (e.key === "Enter" && e.ctrlKey) submit();
+          if (e.key === "Escape") (e.target as HTMLTextAreaElement).blur();
+        }}
+      />
+      {suggestions.length > 0 && focused && (
+        <div className="absolute left-0 top-full z-20 mt-1 w-56 rounded-lg border border-line-strong bg-panel p-1 shadow-lg shadow-black/20">
+          {suggestions.map((x) => (
+            <MenuItem key={x.id} onClick={() => insert(x.name)}>
+              <span className="inline-flex items-center gap-2"><Avatar name={x.name} color={x.color} size={18} />{x.name}</span>
+            </MenuItem>
+          ))}
+        </div>
+      )}
+      {(focused || v) && (
+        <div className="mt-1.5 flex items-center gap-2">
+          <Button size="sm" variant="primary" onMouseDown={(e) => e.preventDefault()} onClick={submit} disabled={!v.trim()}>Comment</Button>
+          <span className="text-[11px] text-subtle">Ctrl+Enter to send</span>
+        </div>
+      )}
+    </div>
+  );
+}
+
+// ---------- Custom fields ----------
+
+function FieldInput({ field, value, onSave }: { field: CustomField; value: string; onSave: (v: string) => void }) {
+  const [v, setV] = useState(value);
+  useEffect(() => setV(value), [value]);
+  const commit = () => v !== value && onSave(v);
+  return (
+    <label className="block">
+      <div className="mb-1 text-[11px] font-medium uppercase tracking-wide text-subtle">{field.name}</div>
+      {field.kind === "select" ? (
+        <Select value={value} onChange={(e) => onSave(e.target.value)} className="w-full">
+          <option value="">—</option>
+          {field.options.map((o) => <option key={o} value={o}>{o}</option>)}
+        </Select>
+      ) : field.kind === "checkbox" ? (
+        <input type="checkbox" checked={value === "true"} onChange={(e) => onSave(e.target.checked ? "true" : "")} />
+      ) : field.kind === "date" ? (
+        <Input type="date" value={value} onChange={(e) => onSave(e.target.value)} />
+      ) : (
+        <Input
+          value={v}
+          inputMode={field.kind === "number" ? "decimal" : undefined}
+          placeholder={field.kind === "number" ? "0" : "Empty"}
+          onChange={(e) => setV(e.target.value)}
+          onBlur={commit}
+          onKeyDown={(e) => e.key === "Enter" && commit()}
+        />
+      )}
+    </label>
+  );
+}
+
+// ---------- Small building blocks ----------
+
+function DateField({ label, icon: Icon, value, onChange }: { label: string; icon: React.ElementType; value: string | null; onChange: (v: string) => void }) {
+  return (
+    <div className="group/date relative">
+      <label className="flex h-8 items-center gap-2 rounded-md border border-line-strong bg-card px-2 text-[13px] focus-within:border-subtle" title={label}>
+        <Icon size={15} className="shrink-0 text-muted" />
+        <span className="w-8 shrink-0 text-[11px] text-subtle">{label}</span>
+        <input type="date" value={value ?? ""} onChange={(e) => onChange(e.target.value)} className="min-w-0 flex-1 bg-transparent text-[13px] text-fg outline-none" />
+      </label>
+      {value && (
+        <button title={`Clear ${label.toLowerCase()} date`} onClick={() => onChange("")} className="absolute -right-1.5 -top-1.5 hidden h-4 w-4 items-center justify-center rounded-full border border-line-strong bg-panel text-subtle hover:text-fg group-hover/date:flex">
+          <X size={10} />
+        </button>
+      )}
+    </div>
+  );
+}
+
+function PriorityIcon({ size = 15 }: { size?: number; strokeWidth?: number; className?: string }) {
+  return (
+    <span className="inline-flex items-center justify-center text-muted" style={{ width: size, height: size }}>
+      <PriorityBars level={3} />
+    </span>
+  );
+}
+
+function Meta({ title, children }: { title: string; children: React.ReactNode }) {
+  return (
+    <div>
+      <div className="mb-1.5 text-[11px] font-medium uppercase tracking-wide text-subtle">{title}</div>
+      {children}
+    </div>
+  );
+}
+
+function Section({ icon: Icon, title, aside, children }: { icon: React.ElementType; title: string; aside?: React.ReactNode; children: React.ReactNode }) {
+  return (
+    <section>
+      <div className="mb-2 flex items-center gap-2">
+        <Icon size={15} className="text-muted" />
+        <h4 className="flex-1 text-[13px] font-semibold">{title}</h4>
+        {aside}
+      </div>
+      <div className="pl-[23px]">{children}</div>
+    </section>
+  );
+}
+
+function SideGroup({ title, children }: { title: string; children: React.ReactNode }) {
+  return (
+    <div>
+      <div className="mb-1.5 px-1 text-[11px] font-medium uppercase tracking-wide text-subtle">{title}</div>
+      <div className="space-y-1">{children}</div>
+    </div>
+  );
+}
+
+function SideButton({ icon: Icon, children, onClick, danger }: { icon: React.ElementType; children: React.ReactNode; onClick: () => void; danger?: boolean }) {
+  return (
+    <button
+      onClick={onClick}
+      className={cn(
+        "flex h-8 w-full items-center gap-2 rounded-md border border-line-strong bg-card px-2 text-[13px] transition-colors disabled:opacity-40",
+        danger ? "text-rose-300 light:text-rose-700 hover:bg-rose-500/10" : "text-fg hover:bg-hover",
+      )}
+    >
+      <Icon size={15} className={danger ? "" : "text-muted"} />
+      {children}
+    </button>
+  );
+}
+
+function TitleEditor({ value, onSave, disabled }: { value: string; onSave: (v: string) => void; disabled?: boolean }) {
+  const [v, setV] = useState(value);
+  const ref = useRef<HTMLTextAreaElement>(null);
+  useEffect(() => setV(value), [value]);
+  useEffect(() => {
+    const el = ref.current;
+    if (el) {
+      el.style.height = "auto";
+      el.style.height = el.scrollHeight + "px";
+    }
+  }, [v]);
+  const commit = () => {
+    const t = v.trim();
+    if (t && t !== value) onSave(t);
+    else setV(value);
+  };
+  return (
+    <textarea
+      ref={ref}
+      rows={1}
+      value={v}
+      readOnly={disabled}
+      onChange={(e) => setV(e.target.value.replace(/\n/g, ""))}
+      onBlur={commit}
+      onKeyDown={(e) => {
+        if (e.key === "Enter") {
+          e.preventDefault();
+          (e.target as HTMLTextAreaElement).blur();
+        }
+        if (e.key === "Escape") {
+          e.preventDefault();
+          setV(value);
+          (e.target as HTMLTextAreaElement).blur();
+        }
+      }}
+      className="-mx-1.5 w-[calc(100%+12px)] resize-none overflow-hidden rounded-md border border-transparent bg-transparent px-1.5 py-0.5 text-lg font-semibold leading-7 text-fg outline-none hover:border-line focus:border-line-strong focus:bg-app"
+    />
+  );
+}
+
+const TOOLBAR: { icon: React.ElementType; label: string; wrap: [string, string]; line?: boolean }[] = [
+  { icon: Heading, label: "Heading", wrap: ["## ", ""], line: true },
+  { icon: Bold, label: "Bold", wrap: ["**", "**"] },
+  { icon: Italic, label: "Italic", wrap: ["*", "*"] },
+  { icon: Code, label: "Code", wrap: ["`", "`"] },
+  { icon: Link2, label: "Link", wrap: ["[", "](https://)"] },
+  { icon: ListIcon, label: "Bulleted list", wrap: ["- ", ""], line: true },
+  { icon: ListTodo, label: "Task list", wrap: ["- [ ] ", ""], line: true },
+];
+
+function DescriptionEditor({ value, onSave, readOnly }: { value: string; onSave: (v: string) => void; readOnly?: boolean }) {
+  const [editing, setEditing] = useState(false);
+  const [preview, setPreview] = useState(false);
+  const [v, setV] = useState(value);
+  const ref = useRef<HTMLTextAreaElement>(null);
+  useEffect(() => setV(value), [value]);
+  if (!editing)
+    return value ? (
+      <div onClick={() => !readOnly && setEditing(true)} className="cursor-text rounded-md px-3 py-2 transition-colors hover:bg-hover/40">
+        <Markdown text={value} onToggleTask={readOnly ? undefined : (line) => onSave(toggleTaskLine(value, line))} />
+      </div>
+    ) : (
+      <div onClick={() => !readOnly && setEditing(true)} className="min-h-16 cursor-text rounded-md border border-dashed border-line-strong px-3 py-2 text-[13px] text-subtle hover:border-subtle">
+        {readOnly ? "No description" : "Add a more detailed description… Markdown is supported."}
+      </div>
+    );
+  const save = () => {
+    setEditing(false);
+    setPreview(false);
+    if (v !== value) onSave(v);
+  };
+  const format = (wrap: [string, string], line?: boolean) => {
+    const el = ref.current;
+    if (!el) return;
+    const [a, b] = [el.selectionStart, el.selectionEnd];
+    let next: string;
+    let caret: number;
+    if (line) {
+      const start = v.lastIndexOf("\n", a - 1) + 1;
+      next = v.slice(0, start) + wrap[0] + v.slice(start);
+      caret = b + wrap[0].length;
+    } else {
+      next = v.slice(0, a) + wrap[0] + v.slice(a, b) + wrap[1] + v.slice(b);
+      caret = b + wrap[0].length;
+    }
+    setV(next);
+    requestAnimationFrame(() => {
+      el.focus();
+      el.setSelectionRange(caret, caret);
+    });
+  };
+  return (
+    <div className="space-y-2">
+      <div className="flex items-center gap-1">
+        <Tabs value={preview ? "preview" : "write"} onChange={(x) => setPreview(x === "preview")} items={[{ id: "write", label: "Write" }, { id: "preview", label: "Preview" }]} />
+        {!preview && (
+          <div className="ml-2 flex">
+            {TOOLBAR.map((t) => (
+              <IconButton key={t.label} icon={t.icon as never} label={t.label} size={14} className="h-7 w-7" onMouseDown={(e) => e.preventDefault()} onClick={() => format(t.wrap, t.line)} />
+            ))}
+          </div>
+        )}
+      </div>
+      {preview ? (
+        <div className="min-h-32 rounded-md border border-line px-3 py-2">{v ? <Markdown text={v} /> : <span className="text-[13px] text-subtle">Nothing to preview</span>}</div>
+      ) : (
+        <textarea
+          ref={ref}
+          autoFocus
+          value={v}
+          rows={8}
+          onChange={(e) => setV(e.target.value)}
+          onKeyDown={(e) => {
+            if (e.key === "Enter" && e.ctrlKey) save();
+            if (e.key === "Escape") {
+              e.preventDefault();
+              setV(value);
+              setEditing(false);
+            }
+          }}
+          className="markdown-editor w-full resize-y rounded-md border border-line-strong bg-app px-3 py-2 text-[12.5px] leading-5 text-fg outline-none focus:border-subtle"
+          placeholder="Write a description… **bold**, *italic*, - [ ] tasks, [links](https://…)"
+        />
+      )}
+      <div className="flex items-center gap-2">
+        <Button size="sm" variant="primary" onClick={save}>Save</Button>
+        <Button size="sm" variant="ghost" onClick={() => { setV(value); setEditing(false); setPreview(false); }}>Cancel</Button>
+        <span className="ml-auto text-[11px] text-subtle">Ctrl+Enter to save</span>
+      </div>
+    </div>
+  );
+}
+
+function LabelPicker({ boardId, labels, selected, onToggle, onChanged }: {
+  boardId: number; labels: Label[]; selected: number[]; onToggle: (id: number) => void; onChanged: () => Promise<unknown>;
+}) {
+  const run = useStore((s) => s.run);
+  const [editing, setEditing] = useState<Label | "new" | null>(null);
+  const [name, setName] = useState("");
+  const [color, setColor] = useState("slate");
+
+  const startEdit = (l: Label | "new") => {
+    setEditing(l);
+    setName(l === "new" ? "" : l.name);
+    setColor(l === "new" ? "sky" : l.color);
+  };
+  const save = async () => {
+    if (editing === "new") await run(() => api.createLabel(boardId, name, color));
+    else if (editing) await run(() => api.updateLabel(editing.id, name, color));
+    setEditing(null);
+    onChanged();
+  };
+
+  if (editing)
+    return (
+      <div className="space-y-2.5 p-1.5">
+        <Input autoFocus value={name} placeholder="Label name" onChange={(e) => setName(e.target.value)} onKeyDown={(e) => e.key === "Enter" && save()} />
+        <div className="grid grid-cols-4 gap-1.5">
+          {Object.keys(LABEL_COLORS).map((c) => (
+            <button key={c} title={c} onClick={() => setColor(c)} className={cn("h-6 rounded", LABEL_COLORS[c].dot, color === c && "ring-2 ring-fg ring-offset-2 ring-offset-panel")} />
+          ))}
+        </div>
+        <div className="flex gap-1.5">
+          <Button size="sm" variant="primary" className="flex-1" onClick={save}>Save</Button>
+          {editing !== "new" && (
+            <IconButton icon={Trash2} label="Delete label" className="h-7 w-7" size={14}
+              onClick={async () => { await run(() => api.deleteLabel(editing.id)); setEditing(null); onChanged(); }} />
+          )}
+          <IconButton icon={X} label="Cancel" className="h-7 w-7" size={14} onClick={() => setEditing(null)} />
+        </div>
+      </div>
+    );
+
+  return (
+    <>
+      <div className="max-h-64 overflow-y-auto">
+        {labels.map((l) => (
+          <div key={l.id} className="group flex items-center">
+            <button onClick={() => onToggle(l.id)} className="flex h-8 flex-1 items-center gap-2 rounded-md px-2 text-[13px] hover:bg-hover">
+              <span className={cn("flex h-4 w-4 items-center justify-center rounded border", selected.includes(l.id) ? "border-accent bg-accent text-app" : "border-line-strong")}>
+                {selected.includes(l.id) && <Check size={11} strokeWidth={3} />}
+              </span>
+              <span className={cn("h-2.5 w-2.5 rounded-full", labelColor(l.color).dot)} />
+              <span className="flex-1 truncate text-left">{l.name || "Unnamed"}</span>
+            </button>
+            <IconButton icon={Pencil} label="Edit label" className="h-7 w-7 opacity-0 group-hover:opacity-100" size={12} onClick={() => startEdit(l)} />
+          </div>
+        ))}
+      </div>
+      {labels.length > 0 && <MenuSeparator />}
+      <MenuItem icon={Plus} onClick={() => startEdit("new")}>Create label</MenuItem>
+    </>
+  );
+}

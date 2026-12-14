@@ -1,0 +1,18 @@
+node_modules
+dist
+*.tsbuildinfo
+src-tauri/target
+src-tauri/gen
+server/target
+tallystone-data/
+*.db
+*.db-shm
+*.db-wal
+.env
+.env.*
+.claude/
+.DS_Store
+Thumbs.db
+# npm is the supported package manager; package-lock.json is the lockfile
+bun.lock
+Installers/

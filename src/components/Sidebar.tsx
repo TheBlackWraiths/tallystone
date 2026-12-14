@@ -1,0 +1,387 @@
+import {
+  ChevronDown,
+  Cloud,
+  Columns3,
+  LayoutTemplate,
+  PanelLeftClose,
+  PanelLeftOpen,
+  Pencil,
+  Plus,
+  Settings,
+  Star,
+  Trash2,
+  Home,
+  CheckSquare,
+  CalendarCheck,
+  Inbox,
+  Search,
+  BarChart3,
+  Archive,
+  Users,
+} from "lucide-react";
+import { useState } from "react";
+import { api } from "../lib/api";
+import { useStore } from "../lib/store";
+import { cn, swatch } from "../lib/utils";
+import { Avatar, IconButton, InlineEdit, MenuItem, Popover, MenuSeparator, Input, useContextMenu } from "./ui";
+
+function NavItem({
+  icon: Icon,
+  label,
+  active,
+  onClick,
+  collapsed,
+  onContextMenu,
+  trailing,
+}: {
+  icon: typeof Home;
+  label: string;
+  active?: boolean;
+  onClick: () => void;
+  collapsed: boolean;
+  onContextMenu?: (e: React.MouseEvent) => void;
+  trailing?: React.ReactNode;
+}) {
+  return (
+    <button
+      onClick={onClick}
+      onContextMenu={onContextMenu}
+      title={collapsed ? label : undefined}
+      className={cn(
+        "group flex h-8 w-full items-center gap-2.5 rounded-md text-[13px] transition-colors",
+        collapsed ? "justify-center" : "px-2.5",
+        active ? "bg-hover text-fg" : "text-muted hover:bg-hover/60 hover:text-fg",
+      )}
+    >
+      <Icon size={16} strokeWidth={1.75} className="shrink-0" />
+      {!collapsed && <span className="flex-1 truncate text-left">{label}</span>}
+      {!collapsed && trailing}
+    </button>
+  );
+}
+
+export function Sidebar() {
+  const s = useStore();
+  const ctx = useContextMenu((c) => c.open);
+  const collapsed = s.sidebarCollapsed;
+  const ws = s.workspaces.find((w) => w.id === s.workspaceId);
+  const wsBoards = s.boards.filter((b) => b.workspaceId === s.workspaceId && !b.archived);
+  const starred = s.boards.filter((b) => b.starred && !b.archived);
+  const me = s.members.find((m) => m.id === s.currentMemberId);
+  const [newWs, setNewWs] = useState("");
+  const [renaming, setRenaming] = useState(false);
+
+  const toggle = () => {
+    s.set({ sidebarCollapsed: !collapsed });
+    api.setSetting("sidebarCollapsed", String(!collapsed)).catch(() => {});
+  };
+
+  const createWorkspace = async (close: () => void) => {
+    const name = newWs.trim();
+    if (!name) return;
+    const w = await s.run(() => api.createWorkspace(name));
+    if (w) {
+      setNewWs("");
+      close();
+      await s.refreshNav();
+      s.selectWorkspace(w.id);
+    }
+  };
+
+  const deleteWorkspace = () => {
+    if (!ws) return;
+    s.ask({
+      title: "Delete workspace",
+      message: `"${ws.name}" and all of its boards, lists and cards will be permanently deleted.`,
+      action: "Delete workspace",
+      onConfirm: async () => {
+        await s.run(() => api.deleteWorkspace(ws.id));
+        await s.refreshNav();
+        const next = useStore.getState().workspaces[0];
+        if (next) s.selectWorkspace(next.id);
+        else s.set({ workspaceId: null, view: "home", board: null, boardId: null });
+      },
+    });
+  };
+
+  const boardMenu = (e: React.MouseEvent, id: number, isStarred: boolean) =>
+    ctx(e, [
+      { label: "Open", icon: Columns3, onClick: () => s.openBoard(id) },
+      {
+        label: isStarred ? "Unstar" : "Star",
+        icon: Star,
+        onClick: async () => {
+          await s.run(() => api.toggleStarBoard(id));
+          s.refreshNav();
+        },
+      },
+      {
+        label: "Archive",
+        icon: Archive,
+        onClick: async () => {
+          await s.run(() => api.archiveBoard(id, true));
+          s.refreshNav();
+        },
+      },
+      { separator: true },
+      {
+        label: "Delete board",
+        icon: Trash2,
+        danger: true,
+        onClick: () =>
+          s.ask({
+            title: "Delete board",
+            message: "This board and all of its lists and cards will be permanently deleted.",
+            action: "Delete board",
+            onConfirm: async () => {
+              await s.run(() => api.deleteBoard(id));
+              s.refreshNav();
+            },
+          }),
+      },
+    ]);
+
+  const linked = s.community?.connected ? s.community.linkedBoardIds : [];
+  return (
+    <aside
+      className={cn(
+        "flex h-full shrink-0 flex-col border-r border-line bg-panel transition-[width] duration-150",
+        collapsed ? "w-14" : "w-64",
+      )}
+    >
+      {/* Workspace switcher */}
+      <div className={cn("flex h-12 items-center border-b border-line", collapsed ? "justify-center" : "gap-1 px-2")}>
+        {!collapsed && (
+          <Popover
+            width="w-60"
+            className="min-w-0 flex-1"
+            trigger={({ toggle: t }) =>
+              renaming && ws ? (
+                <InlineEdit
+                  autoEdit
+                  value={ws.name}
+                  inputClassName="h-8 text-[13px] font-semibold"
+                  onSave={async (v) => {
+                    setRenaming(false);
+                    await s.run(() => api.renameWorkspace(ws.id, v));
+                    s.refreshNav();
+                  }}
+                  onCancel={() => setRenaming(false)}
+                />
+              ) : (
+                <button
+                  onClick={t}
+                  className="flex h-8 w-full items-center gap-2 rounded-md px-2 hover:bg-hover"
+                >
+                  <span className={cn("flex h-6 w-6 shrink-0 items-center justify-center rounded-md text-[11px] font-semibold", ws && ws.color !== "slate" ? `${swatch(ws.color)} text-white` : "bg-primary text-primary-fg")}>
+                    {(ws?.name ?? "?").slice(0, 1).toUpperCase()}
+                  </span>
+                  <span className="flex-1 truncate text-left text-[13px] font-semibold">{ws?.name ?? "No workspace"}</span>
+                  <ChevronDown size={14} className="text-muted" />
+                </button>
+              )
+            }
+          >
+            {(close) => (
+              <>
+                <div className="px-2 pb-1 pt-1.5 text-[11px] font-medium uppercase tracking-wide text-subtle">Workspaces</div>
+                <div className="max-h-60 overflow-y-auto">
+                  {s.workspaces.map((w) => (
+                    <MenuItem
+                      key={w.id}
+                      active={w.id === s.workspaceId}
+                      onClick={() => {
+                        s.selectWorkspace(w.id);
+                        close();
+                      }}
+                    >
+                      <span className="inline-flex items-center gap-2">
+                        {w.starred && <Star size={12} className="fill-current text-muted" />}
+                        {w.name}
+                      </span>
+                    </MenuItem>
+                  ))}
+                </div>
+                {ws && (
+                  <>
+                    <MenuSeparator />
+                    <MenuItem
+                      icon={Users}
+                      onClick={() => {
+                        close();
+                        s.setView("workspace");
+                      }}
+                    >
+                      Workspace settings & members
+                    </MenuItem>
+                    <MenuItem
+                      icon={Star}
+                      onClick={async () => {
+                        close();
+                        await s.run(() => api.toggleStarWorkspace(ws.id));
+                        s.refreshNav();
+                      }}
+                    >
+                      {ws.starred ? "Remove from favorites" : "Add to favorites"}
+                    </MenuItem>
+                    <MenuItem
+                      icon={Pencil}
+                      onClick={() => {
+                        close();
+                        setRenaming(true);
+                      }}
+                    >
+                      Rename workspace
+                    </MenuItem>
+                    <MenuItem
+                      icon={Trash2}
+                      danger
+                      onClick={() => {
+                        close();
+                        deleteWorkspace();
+                      }}
+                    >
+                      Delete workspace
+                    </MenuItem>
+                  </>
+                )}
+                <MenuSeparator />
+                <form
+                  className="flex gap-1 p-1"
+                  onSubmit={(e) => {
+                    e.preventDefault();
+                    createWorkspace(close);
+                  }}
+                >
+                  <Input placeholder="New workspace" value={newWs} onChange={(e) => setNewWs(e.target.value)} className="h-7" />
+                  <IconButton icon={Plus} label="Create workspace" type="submit" className="h-7 w-7" />
+                </form>
+              </>
+            )}
+          </Popover>
+        )}
+        <IconButton icon={collapsed ? PanelLeftOpen : PanelLeftClose} label="Toggle sidebar (Ctrl+B)" onClick={toggle} />
+      </div>
+
+      <nav className="flex-1 overflow-y-auto overflow-x-hidden p-2">
+        <div className="space-y-0.5">
+          <NavItem
+            icon={Home}
+            label="Boards"
+            collapsed={collapsed}
+            active={s.view === "home"}
+            onClick={() => s.setView("home")}
+          />
+          <NavItem icon={CheckSquare} label="My tasks" collapsed={collapsed} active={s.view === "mytasks"} onClick={() => s.setView("mytasks")} />
+          <NavItem icon={CalendarCheck} label="Planner" collapsed={collapsed} active={s.view === "planner"} onClick={() => s.setView("planner")} />
+          <NavItem
+            icon={Inbox}
+            label="Inbox"
+            collapsed={collapsed}
+            active={s.view === "inbox"}
+            onClick={() => s.setView("inbox")}
+            trailing={s.unread > 0 && <span className="rounded bg-hover px-1.5 text-[11px] tabular-nums text-fg">{s.unread}</span>}
+          />
+          <NavItem icon={Search} label="Search" collapsed={collapsed} active={s.view === "search"} onClick={() => s.setView("search")} />
+          <NavItem icon={BarChart3} label="Analytics" collapsed={collapsed} active={s.view === "analytics"} onClick={() => s.setView("analytics")} />
+          <NavItem
+            icon={LayoutTemplate}
+            label="Templates"
+            collapsed={collapsed}
+            active={s.view === "templates"}
+            onClick={() => s.setView("templates")}
+          />
+        </div>
+
+        {starred.length > 0 && (
+          <Section title="Starred" collapsed={collapsed}>
+            {starred.map((b) => (
+              <NavItem
+                key={b.id}
+                icon={Star}
+                label={b.name}
+                collapsed={collapsed}
+                active={s.view === "board" && s.boardId === b.id}
+                onClick={() => s.openBoard(b.id)}
+                onContextMenu={(e) => boardMenu(e, b.id, true)}
+              />
+            ))}
+          </Section>
+        )}
+
+        <Section
+          title="Boards"
+          collapsed={collapsed}
+          action={
+            ws && <IconButton icon={Plus} label="New board" className="h-6 w-6" size={14} onClick={() => s.set({ newBoardOpen: true })} />
+          }
+        >
+          {wsBoards.map((b) => (
+            <NavItem
+              key={b.id}
+              icon={Columns3}
+              label={b.name}
+              collapsed={collapsed}
+              active={s.view === "board" && s.boardId === b.id}
+              onClick={() => s.openBoard(b.id)}
+              onContextMenu={(e) => boardMenu(e, b.id, b.starred)}
+              trailing={linked.includes(b.id) ? <span title="Shared with your community"><Cloud size={13} className="text-subtle" /></span> : undefined}
+            />
+          ))}
+          {wsBoards.length === 0 && !collapsed && <p className="px-2.5 py-1.5 text-xs text-subtle">No boards yet</p>}
+        </Section>
+      </nav>
+
+      <div className="space-y-0.5 border-t border-line p-2">
+        {me && (
+          <button
+            onClick={() => s.setView("settings")}
+            title={collapsed ? `Signed in locally as ${me.name}` : undefined}
+            className={cn("flex h-9 w-full items-center gap-2.5 rounded-md text-[13px] text-muted hover:bg-hover/60 hover:text-fg", collapsed ? "justify-center" : "px-2")}
+          >
+            <Avatar name={me.name} color={me.color} size={22} className="ring-0" />
+            {!collapsed && (
+              <span className="min-w-0 flex-1 text-left">
+                <span className="block truncate text-fg">{me.name}</span>
+                <span className="block text-[11px] text-subtle">Local profile</span>
+              </span>
+            )}
+          </button>
+        )}
+        <NavItem
+          icon={Settings}
+          label="Settings"
+          collapsed={collapsed}
+          active={s.view === "settings"}
+          onClick={() => s.setView("settings")}
+        />
+      </div>
+    </aside>
+  );
+}
+
+function Section({
+  title,
+  children,
+  collapsed,
+  action,
+}: {
+  title: string;
+  children: React.ReactNode;
+  collapsed: boolean;
+  action?: React.ReactNode;
+}) {
+  return (
+    <div className="mt-5">
+      {collapsed ? (
+        <div className="mx-2 mb-2 h-px bg-line" />
+      ) : (
+        <div className="mb-1 flex h-6 items-center justify-between pl-2.5 pr-1">
+          <span className="text-[11px] font-medium uppercase tracking-wide text-subtle">{title}</span>
+          {action}
+        </div>
+      )}
+      <div className="space-y-0.5">{children}</div>
+    </div>
+  );
+}

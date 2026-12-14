@@ -1,0 +1,18 @@
+# Community server for Tallystone.
+#   docker compose up -d
+#   docker compose logs tallystone      # shows the one-time owner invite link
+services:
+  tallystone:
+    build: ./server
+    ports:
+      - "7420:7420"
+    volumes:
+      - tallystone-data:/data
+    environment:
+      TALLYSTONE_NAME: "My Community"
+      # Public address used in invite links, e.g. when behind a reverse proxy with HTTPS:
+      # TALLYSTONE_PUBLIC_URL: "https://boards.example.com"
+    restart: unless-stopped
+
+volumes:
+  tallystone-data:

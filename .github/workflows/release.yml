@@ -1,0 +1,54 @@
+name: Release
+
+# Push a tag like v0.2.0 to build installers and server binaries into a draft release.
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+
+jobs:
+  app:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+      - uses: dtolnay/rust-toolchain@stable
+      - run: npm ci
+      - uses: tauri-apps/tauri-action@v0
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        with:
+          tagName: ${{ github.ref_name }}
+          releaseName: Tallystone ${{ github.ref_name }}
+          releaseDraft: true
+
+  server:
+    strategy:
+      matrix:
+        include:
+          - os: ubuntu-latest
+            bin: tallystone-server
+            asset: tallystone-server-linux-x64
+          - os: windows-latest
+            bin: tallystone-server.exe
+            asset: tallystone-server-windows-x64.exe
+          - os: macos-latest
+            bin: tallystone-server
+            asset: tallystone-server-macos-arm64
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - run: cargo build --release --manifest-path server/Cargo.toml
+      - shell: bash
+        run: cp server/target/release/${{ matrix.bin }} ${{ matrix.asset }}
+      - uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ github.ref_name }}
+          draft: true
+          files: ${{ matrix.asset }}

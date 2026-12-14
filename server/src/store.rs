@@ -1,0 +1,404 @@
+//! SQLite storage for a community: users, invites, shared boards and synced entities.
+//!
+//! The server does not interpret card/list data. Each synced row is an "entity"
+//! (kind + uid + JSON data) that belongs to a shared board. Every accepted write
+//! bumps a global revision counter so clients can pull "everything after rev N".
+
+use rusqlite::{params, Connection, OptionalExtension};
+use serde::Serialize;
+use serde_json::Value;
+use sha2::{Digest, Sha256};
+use std::path::Path;
+
+pub const KINDS: &[&str] = &["board", "list", "label", "card", "checklist", "comment", "milestone", "field"];
+pub const MAX_DATA_BYTES: usize = 256 * 1024;
+pub const PULL_LIMIT: i64 = 2000;
+
+const SCHEMA: &str = r#"
+CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS users (
+  uid TEXT PRIMARY KEY,
+  name TEXT NOT NULL,
+  color TEXT NOT NULL DEFAULT 'slate',
+  role TEXT NOT NULL,
+  token_hash TEXT NOT NULL UNIQUE,
+  created_at INTEGER NOT NULL,
+  last_seen INTEGER NOT NULL DEFAULT 0
+);
+CREATE TABLE IF NOT EXISTS invites (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  code_hash TEXT NOT NULL UNIQUE,
+  role TEXT NOT NULL,
+  uses_left INTEGER NOT NULL,
+  expires_at INTEGER,
+  created_by TEXT,
+  created_at INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS boards (
+  uid TEXT PRIMARY KEY,
+  name TEXT NOT NULL,
+  created_by TEXT,
+  created_at INTEGER NOT NULL,
+  deleted INTEGER NOT NULL DEFAULT 0
+);
+CREATE TABLE IF NOT EXISTS entities (
+  kind TEXT NOT NULL,
+  uid TEXT NOT NULL,
+  board_uid TEXT NOT NULL,
+  data TEXT NOT NULL,
+  updated_at INTEGER NOT NULL,
+  rev INTEGER NOT NULL,
+  deleted INTEGER NOT NULL DEFAULT 0,
+  created_by TEXT,
+  updated_by TEXT,
+  PRIMARY KEY (kind, uid)
+);
+CREATE INDEX IF NOT EXISTS idx_entities_board_rev ON entities(board_uid, rev);
+"#;
+
+pub fn now() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as i64)
+        .unwrap_or(0)
+}
+
+pub fn random_hex(bytes: usize) -> String {
+    let mut buf = vec![0u8; bytes];
+    getrandom::getrandom(&mut buf).expect("OS random number generator unavailable");
+    buf.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+pub fn hash(secret: &str) -> String {
+    let d = Sha256::digest(secret.as_bytes());
+    d.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+pub fn role_rank(role: &str) -> i32 {
+    match role {
+        "owner" => 3,
+        "admin" => 2,
+        "member" => 1,
+        "viewer" => 0,
+        _ => -1,
+    }
+}
+
+pub fn valid_uid(uid: &str) -> bool {
+    !uid.is_empty() && uid.len() <= 64 && uid.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+}
+
+pub fn open(dir: &Path) -> rusqlite::Result<Connection> {
+    std::fs::create_dir_all(dir).map_err(|e| rusqlite::Error::ToSqlConversionFailure(Box::new(e)))?;
+    let conn = Connection::open(dir.join("community.db"))?;
+    conn.execute_batch("PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL; PRAGMA foreign_keys = ON;")?;
+    conn.execute_batch(SCHEMA)?;
+    Ok(conn)
+}
+
+pub fn meta(conn: &Connection, key: &str) -> Option<String> {
+    conn.query_row("SELECT value FROM meta WHERE key = ?1", [key], |r| r.get(0)).optional().ok().flatten()
+}
+
+pub fn set_meta(conn: &Connection, key: &str, value: &str) -> rusqlite::Result<()> {
+    conn.execute(
+        "INSERT INTO meta (key, value) VALUES (?1, ?2) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+        params![key, value],
+    )?;
+    Ok(())
+}
+
+pub fn community_name(conn: &Connection) -> String {
+    meta(conn, "name").unwrap_or_else(|| "Tallystone Community".into())
+}
+
+fn next_rev(conn: &Connection) -> rusqlite::Result<i64> {
+    let rev = meta(conn, "rev").and_then(|v| v.parse::<i64>().ok()).unwrap_or(0) + 1;
+    set_meta(conn, "rev", &rev.to_string())?;
+    Ok(rev)
+}
+
+pub fn user_count(conn: &Connection) -> i64 {
+    conn.query_row("SELECT COUNT(*) FROM users", [], |r| r.get(0)).unwrap_or(0)
+}
+
+#[derive(Serialize, Clone)]
+#[serde(rename_all = "camelCase")]
+pub struct User {
+    pub uid: String,
+    pub name: String,
+    pub color: String,
+    pub role: String,
+    pub created_at: i64,
+    pub last_seen: i64,
+}
+
+fn user_row(r: &rusqlite::Row) -> rusqlite::Result<User> {
+    Ok(User { uid: r.get(0)?, name: r.get(1)?, color: r.get(2)?, role: r.get(3)?, created_at: r.get(4)?, last_seen: r.get(5)? })
+}
+
+const USER_COLS: &str = "uid, name, color, role, created_at, last_seen";
+
+pub fn user_by_token(conn: &Connection, token: &str) -> Option<User> {
+    let u = conn
+        .query_row(&format!("SELECT {USER_COLS} FROM users WHERE token_hash = ?1"), [hash(token)], user_row)
+        .optional()
+        .ok()
+        .flatten()?;
+    let _ = conn.execute("UPDATE users SET last_seen = ?1 WHERE uid = ?2", params![now(), u.uid]);
+    Some(u)
+}
+
+pub fn user(conn: &Connection, uid: &str) -> Option<User> {
+    conn.query_row(&format!("SELECT {USER_COLS} FROM users WHERE uid = ?1"), [uid], user_row).optional().ok().flatten()
+}
+
+pub fn users(conn: &Connection) -> rusqlite::Result<Vec<User>> {
+    let mut st = conn.prepare(&format!("SELECT {USER_COLS} FROM users ORDER BY created_at"))?;
+    let v = st.query_map([], user_row)?.collect();
+    v
+}
+
+pub fn owner_count(conn: &Connection) -> i64 {
+    conn.query_row("SELECT COUNT(*) FROM users WHERE role = 'owner'", [], |r| r.get(0)).unwrap_or(0)
+}
+
+/// Create an invite and return the plaintext code (only the hash is stored).
+pub fn create_invite(conn: &Connection, role: &str, uses: i64, hours: Option<i64>, by: Option<&str>) -> rusqlite::Result<String> {
+    let code = random_hex(16);
+    let expires = hours.filter(|h| *h > 0).map(|h| now() + h * 3_600_000);
+    conn.execute(
+        "INSERT INTO invites (code_hash, role, uses_left, expires_at, created_by, created_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+        params![hash(&code), role, uses.max(1), expires, by, now()],
+    )?;
+    Ok(code)
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Invite {
+    pub id: i64,
+    pub role: String,
+    pub uses_left: i64,
+    pub expires_at: Option<i64>,
+    pub created_by: Option<String>,
+    pub created_at: i64,
+}
+
+pub fn invites(conn: &Connection) -> rusqlite::Result<Vec<Invite>> {
+    let mut st = conn.prepare(
+        "SELECT id, role, uses_left, expires_at, created_by, created_at FROM invites \
+         WHERE uses_left > 0 AND (expires_at IS NULL OR expires_at > ?1) ORDER BY created_at DESC",
+    )?;
+    let v = st
+        .query_map([now()], |r| {
+            Ok(Invite { id: r.get(0)?, role: r.get(1)?, uses_left: r.get(2)?, expires_at: r.get(3)?, created_by: r.get(4)?, created_at: r.get(5)? })
+        })?
+        .collect();
+    v
+}
+
+/// Redeem an invite: creates the user and returns (user, token).
+pub fn redeem(conn: &Connection, code: &str, name: &str, color: &str) -> Result<(User, String), String> {
+    let tx = conn.unchecked_transaction().map_err(|e| e.to_string())?;
+    let inv: Option<(i64, String, i64, Option<i64>)> = tx
+        .query_row("SELECT id, role, uses_left, expires_at FROM invites WHERE code_hash = ?1", [hash(code.trim())], |r| {
+            Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))
+        })
+        .optional()
+        .map_err(|e| e.to_string())?;
+    let Some((id, role, uses, expires)) = inv else { return Err("Invite code is not valid".into()) };
+    if uses <= 0 || expires.is_some_and(|e| e < now()) {
+        return Err("This invite has expired or was already used".into());
+    }
+    let uid = random_hex(12);
+    let token = format!("ts_{}", random_hex(32));
+    let name = name.trim();
+    let name = if name.is_empty() { "Member" } else { name };
+    let name: String = name.chars().take(60).collect();
+    tx.execute(
+        "INSERT INTO users (uid, name, color, role, token_hash, created_at, last_seen) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?6)",
+        params![uid, name, color, role, hash(&token), now()],
+    )
+    .map_err(|e| e.to_string())?;
+    tx.execute("UPDATE invites SET uses_left = uses_left - 1 WHERE id = ?1", [id]).map_err(|e| e.to_string())?;
+    tx.commit().map_err(|e| e.to_string())?;
+    Ok((user(conn, &uid).ok_or("user vanished")?, token))
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SharedBoard {
+    pub uid: String,
+    pub name: String,
+    pub created_by: Option<String>,
+    pub created_at: i64,
+    pub rev: i64,
+    pub cards: i64,
+}
+
+pub fn boards(conn: &Connection) -> rusqlite::Result<Vec<SharedBoard>> {
+    let mut st = conn.prepare(
+        "SELECT b.uid, b.name, b.created_by, b.created_at, \
+           COALESCE((SELECT MAX(rev) FROM entities e WHERE e.board_uid = b.uid), 0), \
+           (SELECT COUNT(*) FROM entities e WHERE e.board_uid = b.uid AND e.kind = 'card' AND e.deleted = 0) \
+         FROM boards b WHERE b.deleted = 0 ORDER BY b.name COLLATE NOCASE",
+    )?;
+    let v = st
+        .query_map([], |r| {
+            Ok(SharedBoard { uid: r.get(0)?, name: r.get(1)?, created_by: r.get(2)?, created_at: r.get(3)?, rev: r.get(4)?, cards: r.get(5)? })
+        })?
+        .collect();
+    v
+}
+
+#[derive(Serialize, Clone)]
+#[serde(rename_all = "camelCase")]
+pub struct Entity {
+    pub kind: String,
+    pub uid: String,
+    pub board_uid: String,
+    pub data: Value,
+    pub updated_at: i64,
+    pub rev: i64,
+    pub deleted: bool,
+    pub updated_by: Option<String>,
+}
+
+fn entity_row(r: &rusqlite::Row) -> rusqlite::Result<Entity> {
+    let data: String = r.get(3)?;
+    Ok(Entity {
+        kind: r.get(0)?,
+        uid: r.get(1)?,
+        board_uid: r.get(2)?,
+        data: serde_json::from_str(&data).unwrap_or(Value::Null),
+        updated_at: r.get(4)?,
+        rev: r.get(5)?,
+        deleted: r.get::<_, i64>(6)? != 0,
+        updated_by: r.get(7)?,
+    })
+}
+
+const ENTITY_COLS: &str = "kind, uid, board_uid, data, updated_at, rev, deleted, updated_by";
+
+pub fn entity(conn: &Connection, kind: &str, uid: &str) -> Option<Entity> {
+    conn.query_row(&format!("SELECT {ENTITY_COLS} FROM entities WHERE kind = ?1 AND uid = ?2"), [kind, uid], entity_row)
+        .optional()
+        .ok()
+        .flatten()
+}
+
+/// Entities of a board changed after `since`, oldest first.
+pub fn pull(conn: &Connection, board_uid: &str, since: i64) -> rusqlite::Result<Vec<Entity>> {
+    let mut st = conn.prepare(&format!(
+        "SELECT {ENTITY_COLS} FROM entities WHERE board_uid = ?1 AND rev > ?2 ORDER BY rev LIMIT ?3"
+    ))?;
+    let v = st.query_map(params![board_uid, since, PULL_LIMIT], entity_row)?.collect();
+    v
+}
+
+pub struct Change {
+    pub kind: String,
+    pub uid: String,
+    pub board_uid: String,
+    pub data: Value,
+    pub updated_at: i64,
+    pub deleted: bool,
+}
+
+pub enum Outcome {
+    Accepted(i64),
+    /// The server copy is newer; the caller should send it back to the client.
+    Stale(Entity),
+    Rejected(String),
+}
+
+/// Apply one change from `user`, enforcing roles and last-write-wins by `updated_at`.
+pub fn apply(conn: &Connection, user: &User, c: &Change) -> rusqlite::Result<Outcome> {
+    if role_rank(&user.role) < 1 {
+        return Ok(Outcome::Rejected("Viewers cannot make changes".into()));
+    }
+    // Conflicts resolve by each member's clock. Clamp future timestamps so a skewed
+    // or malicious client can't make an item permanently "newer" than everyone else's edits.
+    let updated_at = c.updated_at.min(now() + 60_000);
+    if !KINDS.contains(&c.kind.as_str()) {
+        return Ok(Outcome::Rejected(format!("Unknown kind '{}'", c.kind)));
+    }
+    if !valid_uid(&c.uid) || !valid_uid(&c.board_uid) {
+        return Ok(Outcome::Rejected("Invalid id".into()));
+    }
+    let data = serde_json::to_string(&c.data).unwrap_or_else(|_| "{}".into());
+    if data.len() > MAX_DATA_BYTES {
+        return Ok(Outcome::Rejected("Item is too large".into()));
+    }
+    if c.kind == "board" && c.uid != c.board_uid {
+        return Ok(Outcome::Rejected("Board id mismatch".into()));
+    }
+    let board: Option<(Option<String>, i64)> = conn
+        .query_row("SELECT created_by, deleted FROM boards WHERE uid = ?1", [&c.board_uid], |r| Ok((r.get(0)?, r.get(1)?)))
+        .optional()?;
+    let is_admin = role_rank(&user.role) >= 2;
+    match (&board, c.kind.as_str()) {
+        (None, "board") => {
+            if c.deleted {
+                return Ok(Outcome::Rejected("Board is not shared".into()));
+            }
+            let name = c.data.get("name").and_then(|v| v.as_str()).unwrap_or("Untitled board");
+            conn.execute(
+                "INSERT INTO boards (uid, name, created_by, created_at) VALUES (?1, ?2, ?3, ?4)",
+                params![c.board_uid, name, user.uid, now()],
+            )?;
+        }
+        (None, _) => return Ok(Outcome::Rejected("Board is not shared on this server".into())),
+        (Some((_, 1)), "board") if !c.deleted => {
+            // Re-sharing a board that was removed earlier.
+            conn.execute("UPDATE boards SET deleted = 0, created_by = ?1 WHERE uid = ?2", params![user.uid, c.board_uid])?;
+        }
+        (Some((_, 1)), _) => return Ok(Outcome::Rejected("Board was removed from the community".into())),
+        (Some((creator, _)), "board") => {
+            if c.deleted && !is_admin && creator.as_deref() != Some(user.uid.as_str()) {
+                return Ok(Outcome::Rejected("Only admins or the board's owner can remove it".into()));
+            }
+        }
+        _ => {}
+    }
+
+    let existing = entity(conn, &c.kind, &c.uid);
+    if let Some(e) = &existing {
+        if e.board_uid != c.board_uid {
+            return Ok(Outcome::Rejected("Item belongs to another board".into()));
+        }
+        if e.updated_at > updated_at {
+            return Ok(Outcome::Stale(e.clone()));
+        }
+        if c.kind == "comment" && !is_admin {
+            let author: Option<String> = conn
+                .query_row("SELECT created_by FROM entities WHERE kind = 'comment' AND uid = ?1", [&c.uid], |r| r.get(0))
+                .optional()?
+                .flatten();
+            if author.as_deref() != Some(user.uid.as_str()) {
+                return Ok(Outcome::Rejected("Only the author can edit a comment".into()));
+            }
+        }
+    } else if c.deleted {
+        // Deleting something the server never had: nothing to do.
+        return Ok(Outcome::Accepted(0));
+    }
+
+    let rev = next_rev(conn)?;
+    conn.execute(
+        "INSERT INTO entities (kind, uid, board_uid, data, updated_at, rev, deleted, created_by, updated_by) \
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?8) \
+         ON CONFLICT(kind, uid) DO UPDATE SET data = excluded.data, updated_at = excluded.updated_at, \
+           rev = excluded.rev, deleted = excluded.deleted, updated_by = excluded.updated_by",
+        params![c.kind, c.uid, c.board_uid, data, updated_at, rev, c.deleted as i64, user.uid],
+    )?;
+    if c.kind == "board" {
+        if c.deleted {
+            conn.execute("UPDATE boards SET deleted = 1 WHERE uid = ?1", [&c.board_uid])?;
+        } else if let Some(name) = c.data.get("name").and_then(|v| v.as_str()) {
+            conn.execute("UPDATE boards SET name = ?1 WHERE uid = ?2", params![name, c.board_uid])?;
+        }
+    }
+    Ok(Outcome::Accepted(rev))
+}

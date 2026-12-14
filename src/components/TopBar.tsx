@@ -1,0 +1,558 @@
+import { save as saveDialog } from "@tauri-apps/plugin-dialog";
+import {
+  Cloud, CloudOff, Activity, Archive, Bell, CalendarDays, Check, Copy, Download, FileSpreadsheet, Filter, GanttChart, Keyboard, Kanban,
+  LayoutDashboard, LayoutTemplate, List as ListIcon, MoreHorizontal, Redo2, RotateCcw, Search, Settings2, Square, Star, Table2,
+  Timer, Trash2, Undo2, Users, Workflow, X, Zap,
+} from "lucide-react";
+import { useEffect, useState } from "react";
+import { api, type BoardViewKind, type Card, type List } from "../lib/api";
+import { EMPTY_FILTERS, filtersActive, useCanEdit, useIsShared, useStore, type DueFilter, type StatusFilter } from "../lib/store";
+import { cn, errMsg, formatClock, labelColor, PRIORITIES } from "../lib/utils";
+import { Avatar, Button, EmptyState, IconButton, InlineEdit, Input, Kbd, MenuItem, MenuLabel, MenuSeparator, Modal, Popover } from "./ui";
+
+const TITLES: Record<string, string> = {
+  templates: "Templates", settings: "Settings", home: "Boards", mytasks: "My tasks", planner: "Planner",
+  inbox: "Inbox", analytics: "Analytics", search: "Search", workspace: "Workspace settings",
+};
+
+export function TopBar() {
+  const s = useStore();
+  const ws = s.workspaces.find((w) => w.id === s.workspaceId);
+  const board = s.view === "board" ? s.board?.board : null;
+  const canEdit = useCanEdit();
+  const showWs = ws && ["home", "board", "workspace"].includes(s.view);
+
+  return (
+    <header className="flex h-12 shrink-0 items-center gap-3 border-b border-line bg-app px-4">
+      <div className="flex min-w-0 flex-1 items-center gap-2 text-[13px]">
+        {showWs && (
+          <>
+            <button className="truncate text-muted hover:text-fg" onClick={() => s.setView("home")}>{ws.name}</button>
+            <span className="text-subtle">/</span>
+          </>
+        )}
+        {board ? (
+          <>
+            {canEdit ? (
+              <InlineEdit
+                value={board.name}
+                className="max-w-80 font-semibold"
+                inputClassName="h-7 max-w-80 text-[13px] font-semibold"
+                onSave={async (v) => {
+                  await s.run(() => api.updateBoard(board.id, v, board.description));
+                  s.reloadBoard();
+                  s.refreshNav();
+                }}
+              />
+            ) : (
+              <span className="truncate font-semibold">{board.name}</span>
+            )}
+            <IconButton
+              icon={Star}
+              label={board.starred ? "Unstar board" : "Star board"}
+              className={cn("h-7 w-7", board.starred && "text-fg [&_svg]:fill-current")}
+              size={14}
+              onClick={async () => {
+                await s.run(() => api.toggleStarBoard(board.id));
+                s.reloadBoard();
+                s.refreshNav();
+              }}
+            />
+          </>
+        ) : (
+          <span className="font-semibold">{TITLES[s.view] ?? ""}</span>
+        )}
+      </div>
+
+      <button
+        onClick={() => s.set({ searchOpen: true })}
+        className="flex h-8 w-72 items-center gap-2 rounded-md border border-line-strong bg-panel px-2.5 text-[13px] text-subtle transition-colors hover:border-subtle"
+      >
+        <Search size={14} />
+        <span className="flex-1 text-left">Search or run a command…</span>
+        <Kbd>Ctrl K</Kbd>
+      </button>
+
+      <div className="flex flex-1 items-center justify-end gap-1">
+        <RunningTimer />
+        <PomodoroChip />
+        <IconButton icon={Undo2} label="Undo (Ctrl+Z)" onClick={() => s.undo()} />
+        <IconButton icon={Redo2} label="Redo (Ctrl+Shift+Z)" onClick={() => s.redo()} />
+        <div className="relative">
+          <IconButton icon={Bell} label="Inbox" active={s.view === "inbox"} onClick={() => s.setView("inbox")} />
+          {s.unread > 0 && (
+            <span className="pointer-events-none absolute right-1 top-1 flex h-3.5 min-w-3.5 items-center justify-center rounded-full bg-accent px-0.5 text-[9px] font-bold text-app">
+              {s.unread > 9 ? "9+" : s.unread}
+            </span>
+          )}
+        </div>
+        <IconButton icon={Keyboard} label="Keyboard shortcuts (?)" onClick={() => s.set({ shortcutsOpen: true })} />
+      </div>
+    </header>
+  );
+}
+
+function RunningTimer() {
+  const timer = useStore((s) => s.timer);
+  const s = useStore();
+  const [, tick] = useState(0);
+  useEffect(() => {
+    if (!timer) return;
+    const t = window.setInterval(() => tick((x) => x + 1), 1000);
+    return () => window.clearInterval(t);
+  }, [timer]);
+  if (!timer) return null;
+  return (
+    <div className="mr-1 flex h-8 items-center gap-1 rounded-md border border-accent/50 pl-2 pr-1 text-[12.5px] text-accent">
+      <Timer size={13} />
+      <button className="max-w-40 truncate hover:underline" title={timer.title} onClick={() => s.set({ openCardId: timer.cardId })}>
+        {formatClock((Date.now() - timer.startedAt) / 1000)}
+      </button>
+      <IconButton
+        icon={Square}
+        label="Stop timer"
+        size={12}
+        className="h-6 w-6 text-accent"
+        onClick={async () => {
+          await s.run(() => api.stopTimer());
+          await Promise.all([s.refreshTimer(), s.reloadBoard()]);
+        }}
+      />
+    </div>
+  );
+}
+
+function PomodoroChip() {
+  const p = useStore((s) => s.pomodoro);
+  const set = useStore((s) => s.set);
+  const [, tick] = useState(0);
+  useEffect(() => {
+    if (!p.endsAt) return;
+    const t = window.setInterval(() => tick((x) => x + 1), 1000);
+    return () => window.clearInterval(t);
+  }, [p.endsAt]);
+  if (!p.endsAt) return null;
+  return (
+    <button
+      onClick={() => set({ focusOpen: true })}
+      title="Open focus mode"
+      className="mr-1 flex h-8 items-center gap-1.5 rounded-md border border-line-strong px-2 text-[12.5px] tabular-nums text-muted hover:text-fg"
+    >
+      <Zap size={13} className={p.mode === "work" ? "text-accent" : ""} />
+      {formatClock((p.endsAt - Date.now()) / 1000)}
+    </button>
+  );
+}
+
+const VIEWS: { id: BoardViewKind; label: string; icon: typeof Kanban }[] = [
+  { id: "kanban", label: "Board", icon: Kanban },
+  { id: "table", label: "Table", icon: Table2 },
+  { id: "list", label: "List", icon: ListIcon },
+  { id: "calendar", label: "Calendar", icon: CalendarDays },
+  { id: "timeline", label: "Timeline", icon: GanttChart },
+  { id: "dashboard", label: "Dashboard", icon: LayoutDashboard },
+  { id: "workload", label: "Workload", icon: Users },
+];
+
+/** Second header row for boards: view switcher and board actions. */
+export function BoardToolbar() {
+  const s = useStore();
+  const canEdit = useCanEdit();
+  const shared = useIsShared(s.board?.board.id);
+  const board = s.board!.board;
+  const [archivedOpen, setArchivedOpen] = useState(false);
+  const [templateOpen, setTemplateOpen] = useState(false);
+  const [dupOpen, setDupOpen] = useState(false);
+  const exportFile = async (kind: "json" | "csv") => {
+    const path = await saveDialog({
+      defaultPath: `${board.name.replace(/[\\/:*?"<>|]/g, "_")}.${kind}`,
+      filters: [{ name: kind.toUpperCase(), extensions: [kind] }],
+    });
+    if (!path) return;
+    const ok = await s.run(() => (kind === "json" ? api.exportBoard(board.id, path) : api.exportBoardCsv(board.id, path)).then(() => true));
+    if (ok) s.notify(`Exported to ${path}`);
+  };
+  return (
+    <div className="flex h-11 shrink-0 items-center gap-2 border-b border-line bg-app px-3">
+      <div className="flex min-w-0 items-center gap-0.5 overflow-x-auto">
+        {VIEWS.map((v) => (
+          <button
+            key={v.id}
+            onClick={() => s.setBoardView(v.id)}
+            className={cn(
+              "inline-flex h-8 items-center gap-1.5 rounded-md px-2.5 text-[13px] transition-colors",
+              s.boardView === v.id ? "bg-hover font-medium text-fg" : "text-muted hover:bg-hover/60 hover:text-fg",
+            )}
+          >
+            <v.icon size={14} strokeWidth={1.75} />
+            {v.label}
+          </button>
+        ))}
+      </div>
+      <div className="flex-1" />
+      {shared && (
+        <button
+          onClick={() => s.setView("settings")}
+          title={s.community?.lastError ? `Sync issue: ${s.community.lastError}` : `Synced with ${s.community?.communityName ?? "community"}`}
+          className="mr-1 inline-flex h-7 items-center gap-1.5 rounded-md border border-line px-2 text-xs text-muted hover:bg-hover hover:text-fg"
+        >
+          {s.community?.lastError ? <CloudOff size={13} className="text-amber-500" /> : <Cloud size={13} />}
+          Shared
+        </button>
+      )}
+      <BoardMembers />
+      <FilterMenu />
+      <IconButton icon={Activity} label="Activity (A)" active={s.activityOpen} onClick={() => s.set({ activityOpen: !s.activityOpen })} />
+      {canEdit && <IconButton icon={Workflow} label="Automations" onClick={() => s.set({ boardSettings: "automations" })} />}
+      <Popover align="right" width="w-60" trigger={({ toggle }) => <IconButton icon={MoreHorizontal} label="Board menu" onClick={toggle} />}>
+        {(close) => (
+          <>
+            {canEdit && <MenuItem icon={Settings2} onClick={() => (close(), s.set({ boardSettings: "general" }))}>Board settings</MenuItem>}
+            {canEdit && <MenuItem icon={Workflow} onClick={() => (close(), s.set({ boardSettings: "automations" }))}>Automations</MenuItem>}
+            <MenuItem icon={Archive} onClick={() => (close(), setArchivedOpen(true))}>Archived items</MenuItem>
+            <MenuSeparator />
+            <MenuItem icon={Copy} onClick={() => (close(), setDupOpen(true))}>Duplicate board</MenuItem>
+            <MenuItem icon={LayoutTemplate} onClick={() => (close(), setTemplateOpen(true))}>Save as template</MenuItem>
+            <MenuItem icon={Download} onClick={() => (close(), exportFile("json"))}>Export / share board file</MenuItem>
+            <MenuItem icon={FileSpreadsheet} onClick={() => (close(), exportFile("csv"))}>Export as CSV</MenuItem>
+            {s.community?.connected && !s.community.revoked && (
+              <>
+                <MenuSeparator />
+                {shared ? (
+                  <>
+                    <MenuItem
+                      icon={CloudOff}
+                      onClick={() => {
+                        close();
+                        s.ask({
+                          title: "Stop syncing this board?",
+                          message: "This computer keeps a private copy. The board stays in the community for everyone else.",
+                          action: "Stop syncing",
+                          onConfirm: async () => {
+                            await s.run(() => api.communityUnlinkBoard(board.id, false));
+                            s.refreshCommunity();
+                          },
+                        });
+                      }}
+                    >
+                      Stop syncing
+                    </MenuItem>
+                    {(s.community.role === "owner" || s.community.role === "admin") && (
+                      <MenuItem
+                        icon={CloudOff}
+                        danger
+                        onClick={() => {
+                          close();
+                          s.ask({
+                            title: "Remove from community?",
+                            message: `"${board.name}" stops syncing for every member. Everyone keeps their own private copy.`,
+                            action: "Remove for everyone",
+                            onConfirm: async () => {
+                              await s.run(() => api.communityUnlinkBoard(board.id, true));
+                              s.refreshCommunity();
+                            },
+                          });
+                        }}
+                      >
+                        Remove from community
+                      </MenuItem>
+                    )}
+                  </>
+                ) : (
+                  s.community.role !== "viewer" && (
+                    <MenuItem
+                      icon={Cloud}
+                      onClick={async () => {
+                        close();
+                        const ok = await s.run(() => api.communityShareBoard(board.id).then(() => true));
+                        if (ok) {
+                          await s.refreshCommunity();
+                          s.notify(`Shared with ${s.community?.communityName ?? "your community"}`);
+                        }
+                      }}
+                    >
+                      Share with {s.community.communityName ?? "community"}
+                    </MenuItem>
+                  )
+                )}
+              </>
+            )}
+            {canEdit && (
+              <>
+                <MenuSeparator />
+                <MenuItem
+                  icon={Archive}
+                  onClick={async () => {
+                    close();
+                    await s.run(() => api.archiveBoard(board.id, true));
+                    s.notify("Board archived. Restore it from the Boards page.");
+                    await s.refreshNav();
+                    s.setView("home");
+                  }}
+                >
+                  Archive board
+                </MenuItem>
+                <MenuItem
+                  icon={Trash2}
+                  danger
+                  onClick={() => {
+                    close();
+                    s.ask({
+                      title: "Delete board",
+                      message: `"${board.name}" and all of its lists and cards will be permanently deleted.`,
+                      action: "Delete board",
+                      onConfirm: async () => {
+                        await s.run(() => api.deleteBoard(board.id));
+                        await s.refreshNav();
+                      },
+                    });
+                  }}
+                >
+                  Delete board
+                </MenuItem>
+              </>
+            )}
+          </>
+        )}
+      </Popover>
+      {archivedOpen && <ArchivedModal boardId={board.id} onClose={() => setArchivedOpen(false)} />}
+      {templateOpen && <SaveTemplateModal boardId={board.id} defaultName={board.name} onClose={() => setTemplateOpen(false)} />}
+      {dupOpen && <DuplicateModal boardId={board.id} defaultName={`${board.name} copy`} onClose={() => setDupOpen(false)} />}
+    </div>
+  );
+}
+
+function BoardMembers() {
+  const members = useStore((s) => s.board?.members ?? []);
+  const setView = useStore((s) => s.setView);
+  if (!members.length) return null;
+  return (
+    <button onClick={() => setView("workspace")} title="Workspace members" className="mr-1 flex -space-x-1.5 rounded-md p-1 hover:bg-hover">
+      {members.slice(0, 4).map((m) => (
+        <Avatar key={m.member.id} name={m.member.name} color={m.member.color} size={22} title={`${m.member.name} · ${m.role}`} />
+      ))}
+      {members.length > 4 && <span className="flex h-[22px] w-[22px] items-center justify-center rounded-full bg-hover text-[10px] text-muted ring-2 ring-panel">+{members.length - 4}</span>}
+    </button>
+  );
+}
+
+const DUE_OPTIONS: [DueFilter, string][] = [
+  ["any", "Any time"],
+  ["overdue", "Overdue"],
+  ["today", "Due today"],
+  ["week", "Due within 7 days"],
+  ["none", "No due date"],
+];
+const STATUS_OPTIONS: [StatusFilter, string][] = [
+  ["all", "All"],
+  ["open", "Open"],
+  ["done", "Completed"],
+];
+
+function FilterMenu() {
+  const { filters: f, setFilters, set, board, filterOpen, currentMemberId } = useStore();
+  const active = filtersActive(f);
+  const count = f.priorities.length + f.labelIds.length + f.memberIds.length + (f.due !== "any" ? 1 : 0) + (f.status !== "all" ? 1 : 0) + (f.text ? 1 : 0);
+  const toggle = <T,>(arr: T[], v: T) => (arr.includes(v) ? arr.filter((x) => x !== v) : [...arr, v]);
+  const Chip = ({ on, onClick, children }: { on: boolean; onClick: () => void; children: React.ReactNode }) => (
+    <button
+      onClick={onClick}
+      className={cn("inline-flex h-7 items-center gap-1.5 rounded-md border px-2 text-xs transition-colors", on ? "border-subtle bg-hover text-fg" : "border-line-strong text-muted hover:text-fg")}
+    >
+      {on && <Check size={12} />}
+      {children}
+    </button>
+  );
+  return (
+    <Popover
+      align="right"
+      width="w-80"
+      open={filterOpen}
+      onOpenChange={(o) => set({ filterOpen: o })}
+      trigger={({ toggle: t, open }) => (
+        <Button variant={active ? "secondary" : "ghost"} icon={Filter} onClick={t} className={cn(open && "bg-hover")}>
+          Filter{count > 0 && <span className="ml-0.5 rounded bg-primary px-1.5 text-[11px] text-primary-fg">{count}</span>}
+        </Button>
+      )}
+    >
+      <div className="max-h-[70vh] space-y-3 overflow-y-auto p-2">
+        <Input placeholder="Filter cards by keyword…" value={f.text} onChange={(e) => setFilters({ text: e.target.value })} autoFocus />
+        {board && board.members.length > 0 && (
+          <div>
+            <MenuLabel>Assignee</MenuLabel>
+            <div className="flex flex-wrap gap-1.5 px-1">
+              {currentMemberId && (
+                <Chip on={f.memberIds.includes(currentMemberId)} onClick={() => setFilters({ memberIds: toggle(f.memberIds, currentMemberId) })}>Me</Chip>
+              )}
+              {board.members.filter((m) => m.member.id !== currentMemberId).map((m) => (
+                <Chip key={m.member.id} on={f.memberIds.includes(m.member.id)} onClick={() => setFilters({ memberIds: toggle(f.memberIds, m.member.id) })}>
+                  {m.member.name}
+                </Chip>
+              ))}
+              <Chip on={f.memberIds.includes(0)} onClick={() => setFilters({ memberIds: toggle(f.memberIds, 0) })}>Unassigned</Chip>
+            </div>
+          </div>
+        )}
+        <div>
+          <MenuLabel>Priority</MenuLabel>
+          <div className="flex flex-wrap gap-1.5 px-1">
+            {PRIORITIES.map((p, i) => (
+              <Chip key={p} on={f.priorities.includes(i)} onClick={() => setFilters({ priorities: toggle(f.priorities, i) })}>{p}</Chip>
+            ))}
+          </div>
+        </div>
+        {board && board.labels.length > 0 && (
+          <div>
+            <MenuLabel>Labels</MenuLabel>
+            <div className="flex flex-wrap gap-1.5 px-1">
+              {board.labels.map((l) => (
+                <Chip key={l.id} on={f.labelIds.includes(l.id)} onClick={() => setFilters({ labelIds: toggle(f.labelIds, l.id) })}>
+                  <span className={cn("h-2 w-2 rounded-full", labelColor(l.color).dot)} />
+                  {l.name || "Unnamed"}
+                </Chip>
+              ))}
+            </div>
+          </div>
+        )}
+        <div>
+          <MenuLabel>Due date</MenuLabel>
+          <div className="flex flex-wrap gap-1.5 px-1">
+            {DUE_OPTIONS.slice(1).map(([v, l]) => (
+              <Chip key={v} on={f.due === v} onClick={() => setFilters({ due: f.due === v ? "any" : v })}>{l}</Chip>
+            ))}
+          </div>
+        </div>
+        <div>
+          <MenuLabel>Status</MenuLabel>
+          <div className="flex flex-wrap gap-1.5 px-1">
+            {STATUS_OPTIONS.map(([v, l]) => (
+              <Chip key={v} on={f.status === v} onClick={() => setFilters({ status: v })}>{l}</Chip>
+            ))}
+          </div>
+        </div>
+        {active && (
+          <Button variant="ghost" size="sm" icon={X} className="w-full" onClick={() => set({ filters: EMPTY_FILTERS })}>Clear filters</Button>
+        )}
+      </div>
+    </Popover>
+  );
+}
+
+function ArchivedModal({ boardId, onClose }: { boardId: number; onClose: () => void }) {
+  const s = useStore();
+  const [cards, setCards] = useState<Card[] | null>(null);
+  const [lists, setLists] = useState<List[]>([]);
+  const load = () =>
+    Promise.all([api.listArchivedCards(boardId), api.listArchivedLists(boardId)])
+      .then(([c, l]) => {
+        setCards(c);
+        setLists(l);
+      })
+      .catch((e) => s.notify(errMsg(e)));
+  useEffect(() => {
+    load();
+  }, [boardId]);
+  const listName = (id: number) => s.board?.lists.find((l) => l.id === id)?.name ?? lists.find((l) => l.id === id)?.name ?? "";
+  const after = async (fn: () => Promise<unknown>) => {
+    await s.run(fn);
+    load();
+    s.reloadBoard();
+  };
+  return (
+    <Modal open onClose={onClose} title="Archived items" width="max-w-lg">
+      <div className="max-h-[60vh] overflow-y-auto p-2">
+        {cards && cards.length === 0 && lists.length === 0 && (
+          <EmptyState icon={Archive} title="Nothing archived" description="Cards and lists you archive appear here so you can restore them later." />
+        )}
+        {lists.length > 0 && <MenuLabel>Lists</MenuLabel>}
+        {lists.map((l) => (
+          <div key={`l${l.id}`} className="flex items-center gap-2 rounded-md px-3 py-2 hover:bg-hover/50">
+            <div className="min-w-0 flex-1 truncate text-[13px] font-medium">{l.name}</div>
+            <Button size="sm" icon={RotateCcw} onClick={() => after(() => api.archiveList(l.id, false))}>Restore</Button>
+          </div>
+        ))}
+        {cards && cards.length > 0 && <MenuLabel>Cards</MenuLabel>}
+        {cards?.map((c) => (
+          <div key={c.id} className="flex items-center gap-2 rounded-md px-3 py-2 hover:bg-hover/50">
+            <div className="min-w-0 flex-1">
+              <div className="truncate text-[13px]">{c.title}</div>
+              <div className="text-xs text-subtle">in {listName(c.listId)}</div>
+            </div>
+            <Button size="sm" icon={RotateCcw} onClick={() => after(() => api.archiveCard(c.id, false))}>Restore</Button>
+            <IconButton
+              icon={Trash2}
+              label="Delete permanently"
+              className="h-7 w-7"
+              size={14}
+              onClick={() =>
+                s.ask({
+                  title: "Delete card",
+                  message: `"${c.title}" will be permanently deleted.`,
+                  action: "Delete",
+                  onConfirm: () => after(() => api.deleteCard(c.id)),
+                })
+              }
+            />
+          </div>
+        ))}
+      </div>
+    </Modal>
+  );
+}
+
+function DuplicateModal({ boardId, defaultName, onClose }: { boardId: number; defaultName: string; onClose: () => void }) {
+  const s = useStore();
+  const [name, setName] = useState(defaultName);
+  const [cards, setCards] = useState(true);
+  const go = async () => {
+    const id = await s.run(() => api.duplicateBoard(boardId, name, cards));
+    if (id) {
+      await s.refreshNav();
+      await s.openBoard(id);
+      onClose();
+    }
+  };
+  return (
+    <Modal open onClose={onClose} title="Duplicate board" footer={<><Button variant="ghost" onClick={onClose}>Cancel</Button><Button variant="primary" onClick={go} disabled={!name.trim()}>Duplicate</Button></>}>
+      <div className="space-y-3 p-5">
+        <Input value={name} onChange={(e) => setName(e.target.value)} autoFocus onKeyDown={(e) => e.key === "Enter" && go()} />
+        <label className="flex items-center gap-2 text-[13px]">
+          <input type="checkbox" checked={cards} onChange={(e) => setCards(e.target.checked)} />
+          Copy cards, checklists, labels and custom field values
+        </label>
+      </div>
+    </Modal>
+  );
+}
+
+function SaveTemplateModal({ boardId, defaultName, onClose }: { boardId: number; defaultName: string; onClose: () => void }) {
+  const s = useStore();
+  const [name, setName] = useState(`${defaultName} template`);
+  const [desc, setDesc] = useState("");
+  const [cards, setCards] = useState(false);
+  const save = async () => {
+    const ok = await s.run(() => api.saveBoardAsTemplate(boardId, name, desc, cards).then(() => true));
+    if (ok) {
+      s.notify("Template saved");
+      onClose();
+    }
+  };
+  return (
+    <Modal open onClose={onClose} title="Save as template" footer={<><Button variant="ghost" onClick={onClose}>Cancel</Button><Button variant="primary" onClick={save} disabled={!name.trim()}>Save template</Button></>}>
+      <div className="space-y-3 p-5">
+        <label className="block space-y-1.5">
+          <span className="text-xs text-muted">Name</span>
+          <Input value={name} onChange={(e) => setName(e.target.value)} autoFocus />
+        </label>
+        <label className="block space-y-1.5">
+          <span className="text-xs text-muted">Description</span>
+          <Input value={desc} onChange={(e) => setDesc(e.target.value)} placeholder="Optional" />
+        </label>
+        <label className="flex items-center gap-2 text-[13px]">
+          <input type="checkbox" checked={cards} onChange={(e) => setCards(e.target.checked)} />
+          Include cards and checklists (project template)
+        </label>
+      </div>
+    </Modal>
+  );
+}

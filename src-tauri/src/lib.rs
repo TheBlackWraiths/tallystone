@@ -1,0 +1,118 @@
+mod api;
+mod automation;
+mod commands;
+mod db;
+mod error;
+mod models;
+mod ops;
+mod sync;
+mod webhooks;
+
+use api::*;
+use automation::*;
+use commands::{analytics::*, board::*, data::*, dev::*, extras::*, people::*, workspace::*};
+use std::sync::Mutex;
+use tauri::Manager;
+use sync::*;
+use webhooks::*;
+
+/// The app was called "Slate Boards" before; copy its data folder on first launch.
+/// The old folder is left in place so nothing is lost.
+fn migrate_legacy_data(dir: &std::path::Path) -> Option<std::path::PathBuf> {
+    let legacy = dir.parent()?.join("com.slateboards.app");
+    if dir.join("data.db").exists() || !legacy.join("data.db").exists() {
+        return None;
+    }
+    fn copy(from: &std::path::Path, to: &std::path::Path) -> std::io::Result<()> {
+        std::fs::create_dir_all(to)?;
+        for entry in std::fs::read_dir(from)? {
+            let entry = entry?;
+            let target = to.join(entry.file_name());
+            if entry.file_type()?.is_dir() {
+                copy(&entry.path(), &target)?;
+            } else {
+                std::fs::copy(entry.path(), target)?;
+            }
+        }
+        Ok(())
+    }
+    match copy(&legacy, dir) {
+        Ok(()) => Some(legacy),
+        Err(e) => {
+            eprintln!("could not copy data from {}: {e}", legacy.display());
+            let _ = std::fs::remove_file(dir.join("data.db"));
+            None
+        }
+    }
+}
+
+pub fn run() {
+    tauri::Builder::default()
+        .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_opener::init())
+        .plugin(tauri_plugin_notification::init())
+        .setup(|app| {
+            let dir = app.path().app_data_dir()?;
+            let migrated_from = migrate_legacy_data(&dir);
+            std::fs::create_dir_all(&dir)?;
+            let path = dir.join("data.db");
+            let conn = db::open(&path)?;
+            if let Some(old) = migrated_from {
+                // Attachment paths are absolute; point them at the copied files.
+                let (old, new) = (old.to_string_lossy().to_string(), dir.to_string_lossy().to_string());
+                let _ = conn.execute("UPDATE attachments SET path = replace(path, ?1, ?2)", [&old, &new]);
+            }
+            let _ = webhooks::DB_PATH.set(path);
+            if let Err(e) = commands::data::auto_backup(app.handle(), &conn) {
+                eprintln!("auto backup failed: {e}");
+            }
+            api::autostart(&conn);
+            app.manage(db::Db(Mutex::new(conn)));
+            sync::start_loop(app.handle().clone());
+            Ok(())
+        })
+        .invoke_handler(tauri::generate_handler![
+            // workspaces & boards
+            list_workspaces, create_workspace, rename_workspace, update_workspace, toggle_star_workspace, delete_workspace,
+            list_boards, create_board, update_board, update_board_layout, toggle_star_board, archive_board, duplicate_board,
+            delete_board, get_board_data, list_board_activity,
+            // search
+            search, advanced_search, list_saved_searches, save_search, delete_saved_search,
+            // templates & settings
+            list_templates, save_board_as_template, delete_template, get_settings, set_setting,
+            // lists
+            create_list, rename_list, update_list, move_list, archive_list, list_archived_lists, sort_list, move_all_cards, delete_list,
+            // cards
+            create_card, update_card, move_card, duplicate_card, archive_card, list_archived_cards, delete_card, get_card, get_card_detail,
+            create_label, update_label, delete_label, toggle_card_label,
+            add_checklist_item, update_checklist_item, delete_checklist_item, convert_checklist_item,
+            add_attachment, open_attachment, delete_attachment,
+            // card extras
+            add_comment, update_comment, delete_comment, toggle_card_member, add_dependency, remove_dependency,
+            add_card_link, remove_card_link, find_cards, save_custom_field, delete_custom_field, set_field_value,
+            start_timer, stop_timer, running_timer, add_time_entry, delete_time_entry, save_milestone, delete_milestone,
+            // people & productivity
+            list_members, save_member, delete_member, list_workspace_members, set_workspace_role,
+            list_notifications, mark_notifications_read, clear_notifications, check_reminders,
+            my_tasks, upcoming_tasks, list_plan, plan_add, plan_remove, plan_reorder, plan_carry_over,
+            // automation & bulk
+            list_automations, save_automation, toggle_automation, delete_automation, run_automation, list_automation_runs,
+            bulk_update_cards, bulk_delete_cards,
+            // analytics
+            get_analytics,
+            // data
+            create_backup, list_backups, restore_backup, delete_backup, open_data_folder, export_all, import_all,
+            export_board, import_board, export_board_csv,
+            // integrations
+            list_webhooks, save_webhook, delete_webhook, test_webhook, api_status, set_api_enabled, regenerate_api_token,
+            // dev
+            seed_demo_data, clear_demo_data,
+            // community sync
+            community_status, community_connect, community_disconnect, community_share_board, community_unlink_board,
+            community_remote_boards, community_join_board, community_sync_now, community_members, community_set_role,
+            community_remove_member, community_rename, community_create_invite, community_invites, community_revoke_invite,
+            community_host_start, community_host_stop, community_set_public_url,
+        ])
+        .run(tauri::generate_context!())
+        .expect("error while running application");
+}

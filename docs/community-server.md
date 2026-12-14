@@ -1,0 +1,114 @@
+# Community server
+
+A community server lets a group share boards. Each member keeps using the Tallystone desktop app. Boards that someone shares sync between everyone's apps, and all other boards stay private on each computer.
+
+One server hosts one community. It is a single small program with a built-in SQLite database. There is nothing else to install or configure.
+
+## Choose how to host
+
+| Option | Best for | Reachable from |
+| --- | --- | --- |
+| **Host in the app** | Trying it out, a team in one office or home | Your local network (or the internet if you forward the port) |
+| **Standalone binary** | A spare PC, home server or VPS | Wherever you run it |
+| **Docker** | Servers that already run containers | Wherever you run it |
+
+### 1. Host in the app (quickest)
+
+1. Open **Settings → Community**.
+2. Under **Start a community**, enter a name and click **Start hosting**.
+3. You're connected as the owner right away. Click **Create link** under **Invite people** and send the link to others.
+
+The server runs while the app is open and starts again with the app. Windows may ask whether to allow network access the first time; allow it on private networks so others on your network can connect.
+
+To let people outside your network join, forward the port (default `7420`) on your router or use a tunnel, then enter the public address under **Hosting on this computer → Public address** so invite links use it.
+
+### 2. Standalone binary
+
+Build it (needs [Rust](https://rustup.rs)):
+
+```sh
+cd server
+cargo build --release
+./target/release/tallystone-server --name "My Community"
+```
+
+On first start it prints a one-time **owner invite link**. Open Tallystone → **Settings → Community → Join a community**, paste the link, and pick a display name.
+
+Options (each also has an environment variable):
+
+| Flag | Env | Default | Meaning |
+| --- | --- | --- | --- |
+| `--data <dir>` | `TALLYSTONE_DATA` | `./tallystone-data` | Where `community.db` lives |
+| `--port <n>` | `PORT` | `7420` | Port to listen on |
+| `--bind <addr>` | `TALLYSTONE_BIND` | `0.0.0.0:<port>` | Full listen address |
+| `--name <name>` | `TALLYSTONE_NAME` | `Tallystone Community` | Name for a new community |
+| `--public-url <url>` | `TALLYSTONE_PUBLIC_URL` | (from the request) | Address used in invite links |
+
+Create an invite from the command line (for example, if you lost the owner link):
+
+```sh
+tallystone-server invite --role owner --uses 1 --hours 24 --data ./tallystone-data
+```
+
+### 3. Docker
+
+```sh
+docker compose up -d
+docker compose logs tallystone   # copy the owner invite link
+```
+
+Edit `docker-compose.yml` to set the community name and public URL. Data is kept in the `tallystone-data` volume.
+
+> The Dockerfile and compose file are provided as a starting point and were not tested as part of this release.
+
+## HTTPS
+
+The server speaks plain HTTP. When it's reachable from the internet, put it behind a reverse proxy that adds HTTPS, and set `TALLYSTONE_PUBLIC_URL` to the HTTPS address. Example with [Caddy](https://caddyserver.com):
+
+```
+boards.example.com {
+    reverse_proxy localhost:7420
+}
+```
+
+## Roles
+
+| Role | Can |
+| --- | --- |
+| Owner | Everything, including renaming the community and making other owners |
+| Admin | Invite people, change roles up to admin, remove members, remove any shared board |
+| Member | Share boards and edit shared boards |
+| Viewer | See shared boards (read-only) |
+
+The server enforces roles itself; the app just hides actions you can't take.
+
+## What syncs
+
+Synced for shared boards: the board's name and settings, lists, cards (title, description, dates, priority, labels, assignees, estimates, recurrence, custom field values, dependencies, milestones), checklists and nested subtasks, and comments.
+
+Kept on each computer: automations, time tracking, attachments, webhooks, notifications, daily plans, the local REST API and app settings.
+
+Sync runs every few seconds. If two people edit the same card at the same time, the most recent edit wins for that card, judged by each computer's clock (keep clocks set automatically).
+
+## Security notes
+
+- Invite links are random, expire (default 3 days), and have a limited number of uses. Revoke unused ones under **Invite people**.
+- Access tokens are random and stored hashed on the server. Removing a member revokes their access immediately.
+- Back up the server's `community.db`. Every member also keeps a full local copy of each shared board.
+
+## API
+
+All endpoints are JSON under `/api/v1`. Authenticated endpoints need `Authorization: Bearer <token>`.
+
+| Method | Path | Notes |
+| --- | --- | --- |
+| GET | `/info` | Community name and version (no auth) |
+| POST | `/join` | `{ "invite", "name" }` → `{ token, user }` |
+| GET / PATCH | `/me` | Your profile (`name`, `color`) |
+| GET | `/members` | |
+| PATCH / DELETE | `/members/{uid}` | Change role / remove (admin) |
+| GET / POST | `/invites` | List / create (`{ role, uses, hours }`, admin) |
+| DELETE | `/invites/{id}` | Revoke (admin) |
+| GET | `/boards` | Shared boards |
+| POST | `/sync` | `{ boards: { uid: sinceRev }, changes: [...] }` → results, new changes, cursors |
+| PATCH | `/community` | Rename (owner) |

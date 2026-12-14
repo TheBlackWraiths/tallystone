@@ -1,0 +1,300 @@
+import { invoke } from "@tauri-apps/api/core";
+
+export interface Workspace { id: number; name: string; position: number; description: string; color: string; starred: boolean }
+export type BoardViewKind = "kanban" | "table" | "calendar" | "timeline" | "list" | "dashboard" | "workload";
+export interface Board {
+  id: number; workspaceId: number; name: string; description: string; position: number; starred: boolean;
+  createdAt: number; updatedAt: number; background: string; archived: boolean; defaultView: BoardViewKind; listWidth: number;
+}
+export interface List {
+  id: number; boardId: number; name: string; position: number; wipLimit: number; archived: boolean; color: string; isDone: boolean;
+}
+export interface Card {
+  id: number; listId: number; boardId: number; title: string; description: string; priority: number;
+  dueDate: string | null; startDate: string | null; completed: boolean; completedAt: number | null; archived: boolean;
+  position: number; createdAt: number; updatedAt: number; estimate: number; recurrence: string; milestoneId: number | null;
+  checklistTotal: number; checklistDone: number; attachmentCount: number; commentCount: number; timeSpent: number;
+  timerStarted: number | null; blockedBy: number; labelIds: number[]; memberIds: number[];
+}
+export interface Label { id: number; boardId: number; name: string; color: string }
+export interface ChecklistItem { id: number; cardId: number; parentId: number | null; text: string; done: boolean; position: number }
+export interface Attachment { id: number; cardId: number; name: string; path: string; size: number; createdAt: number }
+export interface Activity { id: number; boardId: number; cardId: number | null; memberId: number | null; action: string; createdAt: number }
+export interface Member { id: number; name: string; email: string; color: string }
+export type Role = "owner" | "admin" | "member" | "viewer";
+export interface WorkspaceMember { member: Member; role: Role }
+export interface Comment { id: number; cardId: number; memberId: number | null; body: string; createdAt: number; updatedAt: number }
+export type FieldKind = "text" | "number" | "date" | "select" | "checkbox";
+export interface CustomField { id: number; boardId: number; name: string; kind: FieldKind; options: string[]; position: number }
+export interface FieldValue { cardId: number; fieldId: number; value: string }
+export interface TimeEntry { id: number; cardId: number; memberId: number | null; startedAt: number; endedAt: number | null; note: string }
+export interface Milestone { id: number; boardId: number; name: string; dueDate: string | null; completed: boolean }
+export interface CardRef { id: number; title: string; completed: boolean; boardId: number; boardName: string; listName: string }
+export interface BoardData {
+  board: Board; lists: List[]; cards: Card[]; labels: Label[]; members: WorkspaceMember[];
+  fields: CustomField[]; fieldValues: FieldValue[]; milestones: Milestone[];
+}
+export interface CardDetail {
+  card: Card; listName: string; checklist: ChecklistItem[]; attachments: Attachment[]; activity: Activity[];
+  comments: Comment[]; timeEntries: TimeEntry[]; blockedBy: CardRef[]; blocking: CardRef[]; links: CardRef[];
+}
+export interface TaskRow { card: Card; boardName: string; listName: string; workspaceId: number }
+export interface SearchResult { kind: "board" | "list" | "card"; id: number; title: string; subtitle: string; boardId: number; workspaceId: number }
+export interface Template { id: number; name: string; description: string; builtin: boolean; listNames: string[]; cardCount: number }
+export interface CardPatch {
+  title?: string; description?: string; priority?: number; dueDate?: string; startDate?: string; completed?: boolean;
+  estimate?: number; recurrence?: string; milestoneId?: number;
+}
+export interface SearchQuery {
+  text?: string; workspaceId?: number | null; boardId?: number | null; priorities?: number[]; memberIds?: number[];
+  labelNames?: string[]; due?: string; status?: string; includeArchived?: boolean; sort?: string;
+}
+export interface SavedSearch { id: number; name: string; query: string; createdAt: number }
+export interface Notification {
+  id: number; kind: string; title: string; body: string; boardId: number | null; cardId: number | null;
+  memberId: number | null; read: boolean; createdAt: number;
+}
+export interface RunningTimer { cardId: number; title: string; startedAt: number }
+
+// Automation rule shapes (mirrors src-tauri/src/automation.rs)
+export type Trigger =
+  | { type: "card_created"; listId?: number | null }
+  | { type: "card_moved"; listId?: number | null }
+  | { type: "card_completed" }
+  | { type: "label_added"; labelId?: number | null }
+  | { type: "member_assigned"; memberId?: number | null }
+  | { type: "comment_added" }
+  | { type: "due_changed" }
+  | { type: "manual" };
+export type Condition =
+  | { type: "in_list"; listId: number }
+  | { type: "has_label"; labelId: number }
+  | { type: "lacks_label"; labelId: number }
+  | { type: "priority_at_least"; value: number }
+  | { type: "title_contains"; value: string }
+  | { type: "has_member"; memberId: number }
+  | { type: "unassigned" }
+  | { type: "has_due_date" }
+  | { type: "no_due_date" }
+  | { type: "overdue" }
+  | { type: "is_complete"; value: boolean };
+export type Action =
+  | { type: "move_to_list"; listId: number }
+  | { type: "set_priority"; value: number }
+  | { type: "add_label"; labelId: number }
+  | { type: "remove_label"; labelId: number }
+  | { type: "set_complete"; value: boolean }
+  | { type: "assign_member"; memberId: number }
+  | { type: "unassign_member"; memberId: number }
+  | { type: "set_due_in_days"; days: number }
+  | { type: "clear_due" }
+  | { type: "set_milestone"; milestoneId: number }
+  | { type: "archive" }
+  | { type: "restore" }
+  | { type: "add_comment"; text: string }
+  | { type: "add_checklist_item"; text: string }
+  | { type: "notify"; text: string };
+export interface Rule { trigger: Trigger; conditions: Condition[]; actions: Action[] }
+export interface Automation { id: number; boardId: number; name: string; enabled: boolean; rule: Rule; runCount: number; lastRunAt: number | null }
+export interface AutomationRun {
+  id: number; automationId: number; automationName: string; cardId: number | null; cardTitle: string | null;
+  status: string; message: string; createdAt: number;
+}
+
+export interface Bucket { id: number; name: string; color: string; open: number; done: number; overdue: number; estimate: number }
+export interface Analytics {
+  totals: {
+    total: number; completed: number; overdue: number; dueToday: number; dueWeek: number; unscheduled: number;
+    blocked: number; estimateMinutes: number; loggedMinutes: number; avgCycleHours: number;
+  };
+  byPriority: Bucket[]; byList: Bucket[]; byMember: Bucket[]; byLabel: Bucket[]; byBoard: Bucket[];
+  daily: { date: string; created: number; completed: number }[];
+}
+export interface BackupInfo { name: string; size: number; createdAt: number; auto: boolean }
+export interface Webhook { id: number; url: string; events: string; enabled: boolean; lastStatus: string; createdAt: number }
+export interface ApiStatus { running: boolean; port: number; token: string }
+
+const call = <T>(cmd: string, args?: Record<string, unknown>) => invoke<T>(cmd, args);
+
+export type CommunityRole = "owner" | "admin" | "member" | "viewer";
+export interface CommunityStatus {
+  connected: boolean;
+  revoked: boolean;
+  url: string | null;
+  communityName: string | null;
+  userName: string | null;
+  userUid: string | null;
+  role: CommunityRole | null;
+  lastSync: number | null;
+  lastError: string | null;
+  linkedBoardIds: number[];
+  host: { running: boolean; port: number | null; lanUrl: string | null; publicUrl: string | null };
+}
+export interface RemoteBoard { uid: string; name: string; cards: number; createdBy: string | null; localBoardId: number | null }
+export interface CommunityMember { uid: string; name: string; color: string; role: CommunityRole; createdAt: number; lastSeen: number }
+export interface CommunityInvite { id: number; role: CommunityRole; usesLeft: number; expiresAt: number | null; createdBy: string | null; createdAt: number }
+
+export const api = {
+  listWorkspaces: () => call<Workspace[]>("list_workspaces"),
+  createWorkspace: (name: string) => call<Workspace>("create_workspace", { name }),
+  renameWorkspace: (id: number, name: string) => call<void>("rename_workspace", { id, name }),
+  updateWorkspace: (id: number, name: string, description: string, color: string) => call<void>("update_workspace", { id, name, description, color }),
+  toggleStarWorkspace: (id: number) => call<void>("toggle_star_workspace", { id }),
+  deleteWorkspace: (id: number) => call<void>("delete_workspace", { id }),
+
+  listBoards: () => call<Board[]>("list_boards"),
+  createBoard: (workspaceId: number, name: string, templateId?: number | null) =>
+    call<number>("create_board", { workspaceId, name, templateId: templateId ?? null }),
+  updateBoard: (id: number, name: string, description: string) => call<void>("update_board", { id, name, description }),
+  updateBoardLayout: (id: number, background: string, defaultView: string, listWidth: number) =>
+    call<void>("update_board_layout", { id, background, defaultView, listWidth }),
+  toggleStarBoard: (id: number) => call<void>("toggle_star_board", { id }),
+  archiveBoard: (id: number, archived: boolean) => call<void>("archive_board", { id, archived }),
+  duplicateBoard: (id: number, name: string, includeCards: boolean) => call<number>("duplicate_board", { id, name, includeCards }),
+  deleteBoard: (id: number) => call<void>("delete_board", { id }),
+  getBoardData: (id: number) => call<BoardData>("get_board_data", { id }),
+  listBoardActivity: (boardId: number, limit = 100) => call<Activity[]>("list_board_activity", { boardId, limit }),
+
+  search: (query: string) => call<SearchResult[]>("search", { query }),
+  advancedSearch: (query: SearchQuery) => call<TaskRow[]>("advanced_search", { query }),
+  listSavedSearches: () => call<SavedSearch[]>("list_saved_searches"),
+  saveSearch: (name: string, query: string) => call<number>("save_search", { name, query }),
+  deleteSavedSearch: (id: number) => call<void>("delete_saved_search", { id }),
+
+  listTemplates: () => call<Template[]>("list_templates"),
+  saveBoardAsTemplate: (boardId: number, name: string, description: string, includeCards: boolean) =>
+    call<void>("save_board_as_template", { boardId, name, description, includeCards }),
+  deleteTemplate: (id: number) => call<void>("delete_template", { id }),
+
+  getSettings: () => call<Record<string, string>>("get_settings"),
+  setSetting: (key: string, value: string) => call<void>("set_setting", { key, value }),
+
+  createList: (boardId: number, name: string) => call<number>("create_list", { boardId, name }),
+  renameList: (id: number, name: string) => call<void>("rename_list", { id, name }),
+  updateList: (id: number, wipLimit: number, color: string, isDone: boolean) => call<void>("update_list", { id, wipLimit, color, isDone }),
+  moveList: (id: number, index: number) => call<void>("move_list", { id, index }),
+  archiveList: (id: number, archived: boolean) => call<void>("archive_list", { id, archived }),
+  listArchivedLists: (boardId: number) => call<List[]>("list_archived_lists", { boardId }),
+  sortList: (id: number, by: string) => call<void>("sort_list", { id, by }),
+  moveAllCards: (from: number, to: number) => call<void>("move_all_cards", { from, to }),
+  deleteList: (id: number) => call<void>("delete_list", { id }),
+
+  createCard: (listId: number, title: string, top = false, patch?: CardPatch) => call<Card>("create_card", { listId, title, top, patch: patch ?? null }),
+  updateCard: (id: number, patch: CardPatch) => call<Card>("update_card", { id, patch }),
+  moveCard: (id: number, listId: number, index: number) => call<void>("move_card", { id, listId, index }),
+  duplicateCard: (id: number) => call<number>("duplicate_card", { id }),
+  archiveCard: (id: number, archived: boolean) => call<void>("archive_card", { id, archived }),
+  listArchivedCards: (boardId: number) => call<Card[]>("list_archived_cards", { boardId }),
+  deleteCard: (id: number) => call<void>("delete_card", { id }),
+  getCard: (id: number) => call<Card>("get_card", { id }),
+  getCardDetail: (id: number) => call<CardDetail>("get_card_detail", { id }),
+
+  createLabel: (boardId: number, name: string, color: string) => call<Label>("create_label", { boardId, name, color }),
+  updateLabel: (id: number, name: string, color: string) => call<void>("update_label", { id, name, color }),
+  deleteLabel: (id: number) => call<void>("delete_label", { id }),
+  toggleCardLabel: (cardId: number, labelId: number) => call<void>("toggle_card_label", { cardId, labelId }),
+
+  addChecklistItem: (cardId: number, text: string, parentId?: number | null) => call<number>("add_checklist_item", { cardId, text, parentId: parentId ?? null }),
+  updateChecklistItem: (id: number, text?: string, done?: boolean) => call<void>("update_checklist_item", { id, text: text ?? null, done: done ?? null }),
+  deleteChecklistItem: (id: number) => call<void>("delete_checklist_item", { id }),
+  convertChecklistItem: (id: number) => call<number>("convert_checklist_item", { id }),
+
+  addAttachment: (cardId: number, source: string) => call<void>("add_attachment", { cardId, source }),
+  openAttachment: (id: number) => call<void>("open_attachment", { id }),
+  deleteAttachment: (id: number) => call<void>("delete_attachment", { id }),
+
+  addComment: (cardId: number, body: string) => call<number>("add_comment", { cardId, body }),
+  updateComment: (id: number, body: string) => call<void>("update_comment", { id, body }),
+  deleteComment: (id: number) => call<void>("delete_comment", { id }),
+  toggleCardMember: (cardId: number, memberId: number) => call<void>("toggle_card_member", { cardId, memberId }),
+  addDependency: (cardId: number, dependsOnId: number) => call<void>("add_dependency", { cardId, dependsOnId }),
+  removeDependency: (cardId: number, dependsOnId: number) => call<void>("remove_dependency", { cardId, dependsOnId }),
+  addCardLink: (a: number, b: number) => call<void>("add_card_link", { a, b }),
+  removeCardLink: (a: number, b: number) => call<void>("remove_card_link", { a, b }),
+  findCards: (query: string, exclude: number) => call<CardRef[]>("find_cards", { query, exclude }),
+  saveCustomField: (boardId: number, id: number | null, name: string, kind: FieldKind, options: string[]) =>
+    call<number>("save_custom_field", { boardId, id, name, kind, options }),
+  deleteCustomField: (id: number) => call<void>("delete_custom_field", { id }),
+  setFieldValue: (cardId: number, fieldId: number, value: string) => call<void>("set_field_value", { cardId, fieldId, value }),
+  startTimer: (cardId: number) => call<void>("start_timer", { cardId }),
+  stopTimer: () => call<void>("stop_timer"),
+  runningTimer: () => call<RunningTimer | null>("running_timer"),
+  addTimeEntry: (cardId: number, minutes: number, note = "") => call<void>("add_time_entry", { cardId, minutes, note }),
+  deleteTimeEntry: (id: number) => call<void>("delete_time_entry", { id }),
+  saveMilestone: (boardId: number, id: number | null, name: string, dueDate: string | null, completed: boolean) =>
+    call<number>("save_milestone", { boardId, id, name, dueDate, completed }),
+  deleteMilestone: (id: number) => call<void>("delete_milestone", { id }),
+
+  listMembers: () => call<Member[]>("list_members"),
+  saveMember: (id: number | null, name: string, email: string, color: string) => call<number>("save_member", { id, name, email, color }),
+  deleteMember: (id: number) => call<void>("delete_member", { id }),
+  listWorkspaceMembers: (workspaceId: number) => call<WorkspaceMember[]>("list_workspace_members", { workspaceId }),
+  setWorkspaceRole: (workspaceId: number, memberId: number, role: Role | "none") => call<void>("set_workspace_role", { workspaceId, memberId, role }),
+
+  listNotifications: (limit = 100) => call<Notification[]>("list_notifications", { limit }),
+  markNotificationsRead: (ids?: number[]) => call<void>("mark_notifications_read", { ids: ids ?? null }),
+  clearNotifications: () => call<void>("clear_notifications"),
+  checkReminders: () => call<Notification[]>("check_reminders"),
+
+  myTasks: (includeDone = false) => call<TaskRow[]>("my_tasks", { includeDone }),
+  upcomingTasks: (days: number) => call<TaskRow[]>("upcoming_tasks", { days }),
+  listPlan: (date: string) => call<TaskRow[]>("list_plan", { date }),
+  planAdd: (date: string, cardId: number) => call<void>("plan_add", { date, cardId }),
+  planRemove: (date: string, cardId: number) => call<void>("plan_remove", { date, cardId }),
+  planReorder: (date: string, cardIds: number[]) => call<void>("plan_reorder", { date, cardIds }),
+  planCarryOver: (from: string, date: string) => call<number>("plan_carry_over", { from, date }),
+
+  listAutomations: (boardId: number) => call<Automation[]>("list_automations", { boardId }),
+  saveAutomation: (boardId: number, id: number | null, name: string, rule: Rule) => call<number>("save_automation", { boardId, id, name, rule }),
+  toggleAutomation: (id: number, enabled: boolean) => call<void>("toggle_automation", { id, enabled }),
+  deleteAutomation: (id: number) => call<void>("delete_automation", { id }),
+  runAutomation: (id: number) => call<number>("run_automation", { id }),
+  listAutomationRuns: (boardId: number, limit = 100) => call<AutomationRun[]>("list_automation_runs", { boardId, limit }),
+  bulkUpdateCards: (ids: number[], action: Action) => call<void>("bulk_update_cards", { ids, action }),
+  bulkDeleteCards: (ids: number[]) => call<void>("bulk_delete_cards", { ids }),
+
+  getAnalytics: (workspaceId: number | null, boardId: number | null, days = 14) => call<Analytics>("get_analytics", { workspaceId, boardId, days }),
+
+  createBackup: () => call<string>("create_backup"),
+  listBackups: () => call<BackupInfo[]>("list_backups"),
+  restoreBackup: (name: string) => call<void>("restore_backup", { name }),
+  deleteBackup: (name: string) => call<void>("delete_backup", { name }),
+  openDataFolder: () => call<void>("open_data_folder"),
+  exportAll: (path: string) => call<void>("export_all", { path }),
+  importAll: (path: string) => call<void>("import_all", { path }),
+  exportBoard: (boardId: number, path: string) => call<void>("export_board", { boardId, path }),
+  importBoard: (workspaceId: number, path: string) => call<number>("import_board", { workspaceId, path }),
+  exportBoardCsv: (boardId: number, path: string) => call<void>("export_board_csv", { boardId, path }),
+
+  listWebhooks: () => call<Webhook[]>("list_webhooks"),
+  saveWebhook: (id: number | null, url: string, events: string, enabled: boolean) => call<void>("save_webhook", { id, url, events, enabled }),
+  deleteWebhook: (id: number) => call<void>("delete_webhook", { id }),
+  testWebhook: (id: number) => call<void>("test_webhook", { id }),
+  apiStatus: () => call<ApiStatus>("api_status"),
+  setApiEnabled: (enabled: boolean, port?: number) => call<ApiStatus>("set_api_enabled", { enabled, port: port ?? null }),
+  regenerateApiToken: () => call<ApiStatus>("regenerate_api_token"),
+
+  // Community sync
+  communityStatus: () => call<CommunityStatus>("community_status"),
+  communityConnect: (link: string, name: string) => call<CommunityStatus>("community_connect", { link, name }),
+  communityDisconnect: (leave: boolean) => call<void>("community_disconnect", { leave }),
+  communityShareBoard: (boardId: number) => call<void>("community_share_board", { boardId }),
+  communityUnlinkBoard: (boardId: number, removeForEveryone: boolean) => call<void>("community_unlink_board", { boardId, removeForEveryone }),
+  communityRemoteBoards: () => call<RemoteBoard[]>("community_remote_boards"),
+  communityJoinBoard: (uid: string, name: string, workspaceId: number) => call<number>("community_join_board", { uid, name, workspaceId }),
+  communitySyncNow: () => call<void>("community_sync_now"),
+  communityMembers: () => call<CommunityMember[]>("community_members"),
+  communitySetRole: (uid: string, role: CommunityRole) => call<void>("community_set_role", { uid, role }),
+  communityRemoveMember: (uid: string) => call<void>("community_remove_member", { uid }),
+  communityRename: (name: string) => call<void>("community_rename", { name }),
+  communityCreateInvite: (role: CommunityRole, uses: number, hours: number) => call<{ code: string; link: string }>("community_create_invite", { role, uses, hours }),
+  communityInvites: () => call<CommunityInvite[]>("community_invites"),
+  communityRevokeInvite: (id: number) => call<void>("community_revoke_invite", { id }),
+  communityHostStart: (port: number, name: string) => call<CommunityStatus>("community_host_start", { port, name }),
+  communityHostStop: () => call<void>("community_host_stop"),
+  communitySetPublicUrl: (url: string) => call<void>("community_set_public_url", { url }),
+
+  // Dev builds only
+  seedDemoData: () => call<number>("seed_demo_data"),
+  clearDemoData: () => call<void>("clear_demo_data"),
+};
