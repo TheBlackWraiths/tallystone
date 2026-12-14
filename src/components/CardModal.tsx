@@ -3,7 +3,7 @@ import {
   Activity as ActivityIcon, AlignLeft, Archive, ArrowRight, Ban, Bold, CalendarDays, CalendarPlus, Check, CheckCircle2,
   Circle, Clock, Code, Copy, CornerDownRight, Diamond, File, Italic, Link2, List as ListIcon, ListChecks, MessageSquare,
   Paperclip, Pencil, Play, Plus, Repeat, Square, SquareStack, Tag, Timer, Trash2, Users, X, Heading, ListTodo, SlidersHorizontal,
-  PanelTop, LayoutTemplate, BellRing,
+  PanelTop, LayoutTemplate, BellRing, SmilePlus,
 } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { api, type CardDetail, type CardPatch, type CardRef, type ChecklistItem, type CustomField, type Label } from "../lib/api";
@@ -674,13 +674,99 @@ function CardPicker({ label, exclude, onPick }: { label: string; exclude: number
 
 // ---------- Comments & activity ----------
 
+const QUICK_REACTIONS = ["👍", "❤️", "🎉", "😄", "👀", "🚀", "✅", "🙏"];
+
 function Discussion({ d, act }: { d: CardDetail; act: (fn: () => Promise<unknown>) => Promise<void> }) {
   const s = useStore();
   const [tab, setTab] = useState<"comments" | "activity">("comments");
-  const members = s.board?.members.map((m) => m.member) ?? s.members;
   const byId = new Map(s.members.map((m) => [m.id, m]));
+  // Mention suggestions: people on this board plus everyone in the community for shared boards.
+  const members = useMemo(() => {
+    const seen = new Map<number, (typeof s.members)[number]>();
+    for (const m of s.board?.members.map((x) => x.member) ?? []) seen.set(m.id, m);
+    for (const m of s.members) if (m.community) seen.set(m.id, m);
+    return [...seen.values()].filter((m) => m.id !== s.currentMemberId);
+  }, [s.board, s.members, s.currentMemberId]);
   const [editing, setEditing] = useState<number | null>(null);
   const [editText, setEditText] = useState("");
+  const [replyTo, setReplyTo] = useState<number | null>(null);
+  const top = d.comments.filter((c) => !c.parentId);
+  const replies = (id: number) => d.comments.filter((c) => c.parentId === id).sort((a, b) => a.createdAt - b.createdAt);
+
+  const one = (c: CardDetail["comments"][number], reply: boolean) => {
+    const m = c.memberId ? byId.get(c.memberId) : undefined;
+    const mine = c.memberId === s.currentMemberId;
+    return (
+      <div key={c.id} className="group flex gap-2.5">
+        {m ? <Avatar name={m.name} color={m.color} src={m.avatar || undefined} size={reply ? 22 : 26} /> : <span className={cn("shrink-0 rounded-full bg-hover", reply ? "h-[22px] w-[22px]" : "h-[26px] w-[26px]")} />}
+        <div className="min-w-0 flex-1">
+          <div className="flex items-center gap-2 text-xs">
+            <span className="font-semibold">{m?.name ?? "Unknown"}</span>
+            <span className="text-subtle">{timeAgo(c.createdAt)}{c.updatedAt !== c.createdAt && " · edited"}</span>
+            {mine && editing !== c.id && (
+              <span className="ml-auto flex opacity-0 group-hover:opacity-100">
+                <IconButton icon={Pencil} label="Edit comment" size={12} className="h-6 w-6" onClick={() => { setEditing(c.id); setEditText(c.body); }} />
+                <IconButton icon={Trash2} label="Delete comment" size={12} className="h-6 w-6"
+                  onClick={() => s.ask({ title: "Delete comment", message: reply ? "This reply will be permanently deleted." : "This comment and its replies will be permanently deleted.", action: "Delete", onConfirm: () => act(() => api.deleteComment(c.id)) })} />
+              </span>
+            )}
+          </div>
+          {editing === c.id ? (
+            <div className="mt-1 space-y-1.5">
+              <Textarea autoFocus rows={3} value={editText} onChange={(e) => setEditText(e.target.value)} onKeyDown={(e) => e.stopPropagation()} />
+              <div className="flex gap-1.5">
+                <Button size="sm" variant="primary" onClick={async () => { await act(() => api.updateComment(c.id, editText)); setEditing(null); }}>Save</Button>
+                <Button size="sm" variant="ghost" onClick={() => setEditing(null)}>Cancel</Button>
+              </div>
+            </div>
+          ) : (
+            <div className="mt-1 rounded-lg border border-line bg-card px-3 py-2"><Markdown text={c.body} /></div>
+          )}
+          <div className="mt-1 flex flex-wrap items-center gap-1">
+            {c.reactions.map((r) => {
+              const me = s.currentMemberId !== null && r.memberIds.includes(s.currentMemberId);
+              const who = r.memberIds.map((id) => byId.get(id)?.name ?? "Someone").join(", ");
+              return (
+                <button
+                  key={r.emoji}
+                  title={who}
+                  onClick={() => act(() => api.toggleReaction(c.id, r.emoji))}
+                  className={cn("anim-pop inline-flex h-6 items-center gap-1 rounded-full border px-2 text-xs tabular-nums transition-colors",
+                    me ? "border-accent/60 bg-accent/15 text-fg" : "border-line-strong text-muted hover:bg-hover")}
+                >
+                  <span>{r.emoji}</span>{r.memberIds.length || 1}
+                </button>
+              );
+            })}
+            <Popover
+              width="w-auto"
+              trigger={({ toggle }) => (
+                <button onClick={toggle} title="Add reaction" className="inline-flex h-6 w-6 items-center justify-center rounded-full text-subtle opacity-0 transition-opacity hover:bg-hover hover:text-fg group-hover:opacity-100">
+                  <SmilePlus size={13} />
+                </button>
+              )}
+            >
+              {(close) => (
+                <div className="flex gap-0.5 p-1">
+                  {QUICK_REACTIONS.map((e) => (
+                    <button key={e} onClick={() => { close(); act(() => api.toggleReaction(c.id, e)); }} className="flex h-8 w-8 items-center justify-center rounded-md text-base transition-transform hover:scale-125 hover:bg-hover">
+                      {e}
+                    </button>
+                  ))}
+                </div>
+              )}
+            </Popover>
+            {!reply && (
+              <button onClick={() => setReplyTo(replyTo === c.id ? null : c.id)} className="inline-flex h-6 items-center gap-1 rounded px-1.5 text-xs text-subtle hover:bg-hover hover:text-fg">
+                <CornerDownRight size={12} /> Reply
+              </button>
+            )}
+          </div>
+        </div>
+      </div>
+    );
+  };
+
   return (
     <section>
       <div className="mb-3 flex items-center gap-2">
@@ -698,36 +784,26 @@ function Discussion({ d, act }: { d: CardDetail; act: (fn: () => Promise<unknown
         {tab === "comments" ? (
           <div className="space-y-4">
             <CommentComposer members={members} onSubmit={(body) => act(() => api.addComment(d.card.id, body))} />
-            {d.comments.map((c) => {
-              const m = c.memberId ? byId.get(c.memberId) : undefined;
-              const mine = c.memberId === s.currentMemberId;
+            {top.map((c) => {
+              const rs = replies(c.id);
               return (
-                <div key={c.id} className="group flex gap-2.5">
-                  {m ? <Avatar name={m.name} color={m.color} src={m.avatar || undefined} size={26} /> : <span className="h-[26px] w-[26px] rounded-full bg-hover" />}
-                  <div className="min-w-0 flex-1">
-                    <div className="flex items-center gap-2 text-xs">
-                      <span className="font-semibold">{m?.name ?? "Unknown"}</span>
-                      <span className="text-subtle">{timeAgo(c.createdAt)}{c.updatedAt !== c.createdAt && " · edited"}</span>
-                      {mine && editing !== c.id && (
-                        <span className="ml-auto flex opacity-0 group-hover:opacity-100">
-                          <IconButton icon={Pencil} label="Edit comment" size={12} className="h-6 w-6" onClick={() => { setEditing(c.id); setEditText(c.body); }} />
-                          <IconButton icon={Trash2} label="Delete comment" size={12} className="h-6 w-6"
-                            onClick={() => s.ask({ title: "Delete comment", message: "This comment will be permanently deleted.", action: "Delete", onConfirm: () => act(() => api.deleteComment(c.id)) })} />
-                        </span>
+                <div key={c.id} className="space-y-2">
+                  {one(c, false)}
+                  {(rs.length > 0 || replyTo === c.id) && (
+                    <div className="ml-[13px] space-y-2.5 border-l-2 border-line pl-5">
+                      {rs.map((r) => one(r, true))}
+                      {replyTo === c.id && (
+                        <div className="anim-drop">
+                          <CommentComposer
+                            members={members}
+                            autoFocus
+                            placeholder="Reply… Ctrl+Enter to send"
+                            onSubmit={async (body) => { await act(() => api.replyComment(d.card.id, c.id, body)); setReplyTo(null); }}
+                          />
+                        </div>
                       )}
                     </div>
-                    {editing === c.id ? (
-                      <div className="mt-1 space-y-1.5">
-                        <Textarea autoFocus rows={3} value={editText} onChange={(e) => setEditText(e.target.value)} onKeyDown={(e) => e.stopPropagation()} />
-                        <div className="flex gap-1.5">
-                          <Button size="sm" variant="primary" onClick={async () => { await act(() => api.updateComment(c.id, editText)); setEditing(null); }}>Save</Button>
-                          <Button size="sm" variant="ghost" onClick={() => setEditing(null)}>Cancel</Button>
-                        </div>
-                      </div>
-                    ) : (
-                      <div className="mt-1 rounded-lg border border-line bg-card px-3 py-2"><Markdown text={c.body} /></div>
-                    )}
-                  </div>
+                  )}
                 </div>
               );
             })}
@@ -742,9 +818,14 @@ function Discussion({ d, act }: { d: CardDetail; act: (fn: () => Promise<unknown
   );
 }
 
-function CommentComposer({ members, onSubmit }: { members: { id: number; name: string; color: string }[]; onSubmit: (b: string) => Promise<void> }) {
+function CommentComposer({ members, onSubmit, autoFocus, placeholder }: {
+  members: { id: number; name: string; color: string; avatar?: string }[];
+  onSubmit: (b: string) => Promise<void>;
+  autoFocus?: boolean;
+  placeholder?: string;
+}) {
   const [v, setV] = useState("");
-  const [focused, setFocused] = useState(false);
+  const [focused, setFocused] = useState(!!autoFocus);
   const ref = useRef<HTMLTextAreaElement>(null);
   const caret = ref.current?.selectionStart ?? v.length;
   const m = /@([\p{L}\d]*)$/u.exec(v.slice(0, caret));
@@ -771,7 +852,8 @@ function CommentComposer({ members, onSubmit }: { members: { id: number; name: s
         ref={ref}
         rows={focused || v ? 3 : 1}
         value={v}
-        placeholder="Write a comment… Use @ to mention someone. Markdown supported."
+        autoFocus={autoFocus}
+        placeholder={placeholder ?? "Write a comment… Use @ to mention someone. Markdown supported."}
         onFocus={() => setFocused(true)}
         onBlur={() => setTimeout(() => setFocused(false), 150)}
         onChange={(e) => setV(e.target.value)}
@@ -790,7 +872,7 @@ function CommentComposer({ members, onSubmit }: { members: { id: number; name: s
         <div className="absolute left-0 top-full z-20 mt-1 w-56 rounded-lg border border-line-strong bg-panel p-1 shadow-lg shadow-black/20">
           {suggestions.map((x) => (
             <MenuItem key={x.id} onClick={() => insert(x.name)}>
-              <span className="inline-flex items-center gap-2"><Avatar name={x.name} color={x.color} size={18} />{x.name}</span>
+              <span className="inline-flex items-center gap-2"><Avatar name={x.name} color={x.color} src={x.avatar || undefined} size={18} />{x.name}</span>
             </MenuItem>
           ))}
         </div>

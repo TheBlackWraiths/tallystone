@@ -505,13 +505,13 @@ pub fn apply(conn: &Connection, user: &User, c: &Change) -> rusqlite::Result<Out
         if e.updated_at > updated_at {
             return Ok(Outcome::Stale(e.clone()));
         }
-        if c.kind == "comment" && !is_admin {
+        if (c.kind == "comment" || c.kind == "reaction") && !is_admin {
             let author: Option<String> = conn
-                .query_row("SELECT created_by FROM entities WHERE kind = 'comment' AND uid = ?1", [&c.uid], |r| r.get(0))
+                .query_row("SELECT created_by FROM entities WHERE kind = ?1 AND uid = ?2", [&c.kind, &c.uid], |r| r.get(0))
                 .optional()?
                 .flatten();
             if author.as_deref() != Some(user.uid.as_str()) {
-                return Ok(Outcome::Rejected("Only the author can edit a comment".into()));
+                return Ok(Outcome::Rejected(if c.kind == "comment" { "Only the author can edit a comment" } else { "You can only remove your own reactions" }.into()));
             }
         }
     } else if c.deleted {

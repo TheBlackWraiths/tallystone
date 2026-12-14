@@ -60,6 +60,7 @@ impl Running {
 
 struct Ctx {
     conn: Mutex<Connection>,
+    data_dir: PathBuf,
     public_url: Option<String>,
     /// Bumped whenever shared data or membership changes; `wait` requests sleep on it.
     version: Mutex<u64>,
@@ -143,6 +144,7 @@ pub fn start(cfg: &Config) -> Result<Running, String> {
     let version = store::meta(&conn, "rev").and_then(|v| v.parse().ok()).unwrap_or(0);
     let ctx = Arc::new(Ctx {
         conn: Mutex::new(conn),
+        data_dir: cfg.data_dir.clone(),
         public_url: cfg.public_url.clone(),
         version: Mutex::new(version),
         changed: Condvar::new(),
@@ -163,6 +165,8 @@ pub fn start(cfg: &Config) -> Result<Running, String> {
                             wait(&ctx, req);
                             ctx.waiters.fetch_sub(1, Ordering::SeqCst);
                         });
+                    } else if req.url().starts_with("/api/v1/blobs/") {
+                        blob(&ctx, req);
                     } else {
                         handle(&ctx, req);
                     }
@@ -225,6 +229,72 @@ fn handle(ctx: &Ctx, mut req: Request) {
         .with_status_code(reply.status)
         .with_header(Header::from_bytes("Content-Type", ctype).unwrap());
     let _ = req.respond(resp);
+}
+
+/// Largest shared file (attachment or wallpaper).
+const MAX_BLOB: usize = 25 * 1024 * 1024;
+
+/// `GET/HEAD/PUT /api/v1/blobs/{sha256}`: content-addressed files for shared boards.
+/// Uploads must hash to their name, so a member can't overwrite someone else's file.
+fn blob(ctx: &Ctx, mut req: Request) {
+    let hash = req.url().trim_start_matches("/api/v1/blobs/").split('?').next().unwrap_or("").to_lowercase();
+    let send = |req: Request, r: Reply| {
+        let resp = Response::from_string(r.body).with_status_code(r.status).with_header(Header::from_bytes("Content-Type", "application/json").unwrap());
+        let _ = req.respond(resp);
+    };
+    if hash.len() != 64 || !hash.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return send(req, err(400, "Invalid file id"));
+    }
+    let user = match ctx.conn.lock() {
+        Ok(c) => auth(&c, &req),
+        Err(_) => Err(err(500, "Server is busy")),
+    };
+    let user = match user {
+        Ok(u) => u,
+        Err(e) => return send(req, e),
+    };
+    let dir = ctx.data_dir.join("blobs");
+    let path = dir.join(&hash);
+    match req.method() {
+        Method::Get | Method::Head => match std::fs::File::open(&path) {
+            Ok(f) => {
+                let head = *req.method() == Method::Head;
+                let len = f.metadata().map(|m| m.len()).unwrap_or(0);
+                if head {
+                    let _ = req.respond(Response::empty(200).with_header(Header::from_bytes("Content-Length", len.to_string()).unwrap()));
+                } else {
+                    let resp = Response::from_file(f).with_header(Header::from_bytes("Content-Type", "application/octet-stream").unwrap());
+                    let _ = req.respond(resp);
+                }
+            }
+            Err(_) => send(req, err(404, "File not found")),
+        },
+        Method::Put => {
+            if store::role_rank(&user.role) < 1 {
+                return send(req, err(403, "Viewers cannot upload files"));
+            }
+            if req.body_length().is_some_and(|n| n > MAX_BLOB) {
+                return send(req, err(413, "File is larger than 25 MB"));
+            }
+            let mut bytes = Vec::new();
+            if req.as_reader().take(MAX_BLOB as u64 + 1).read_to_end(&mut bytes).is_err() || bytes.len() > MAX_BLOB {
+                return send(req, err(413, "File is larger than 25 MB"));
+            }
+            use sha2::Digest;
+            let got = format!("{:x}", sha2::Sha256::digest(&bytes));
+            if got != hash {
+                return send(req, err(400, "File content doesn't match its id"));
+            }
+            if !path.exists() {
+                let tmp = dir.join(format!("{hash}.part"));
+                if std::fs::create_dir_all(&dir).and_then(|_| std::fs::write(&tmp, &bytes)).and_then(|_| std::fs::rename(&tmp, &path)).is_err() {
+                    return send(req, err(500, "Could not store the file"));
+                }
+            }
+            send(req, ok(json!({ "ok": true, "size": bytes.len() })))
+        }
+        _ => send(req, err(405, "Method not allowed")),
+    }
 }
 
 fn rev_now(ctx: &Ctx) -> i64 {

@@ -216,12 +216,33 @@ pub fn get_card_detail(db: State<'_, Db>, id: i64) -> AppResult<CardDetail> {
         Activity::COLS
     ))?;
     let activity = stmt.query_map([id], Activity::from_row)?.collect::<Result<Vec<_>, _>>()?;
-    let mut stmt = conn.prepare("SELECT id, card_id, member_id, body, created_at, updated_at FROM comments WHERE card_id = ?1 ORDER BY created_at DESC")?;
-    let comments = stmt
+    let mut stmt = conn.prepare("SELECT id, card_id, member_id, body, created_at, updated_at, parent_id FROM comments WHERE card_id = ?1 ORDER BY created_at DESC")?;
+    let mut comments = stmt
         .query_map([id], |r| {
-            Ok(Comment { id: r.get(0)?, card_id: r.get(1)?, member_id: r.get(2)?, body: r.get(3)?, created_at: r.get(4)?, updated_at: r.get(5)? })
+            Ok(Comment {
+                id: r.get(0)?,
+                card_id: r.get(1)?,
+                member_id: r.get(2)?,
+                body: r.get(3)?,
+                created_at: r.get(4)?,
+                updated_at: r.get(5)?,
+                parent_id: r.get(6)?,
+                reactions: vec![],
+            })
         })?
         .collect::<Result<Vec<_>, _>>()?;
+    let mut stmt = conn.prepare(
+        "SELECT r.comment_id, r.emoji, r.member_id FROM comment_reactions r JOIN comments m ON m.id = r.comment_id WHERE m.card_id = ?1 ORDER BY r.id",
+    )?;
+    let rows = stmt.query_map([id], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?, r.get::<_, Option<i64>>(2)?)))?.collect::<Result<Vec<_>, _>>()?;
+    for (cid, emoji, member) in rows {
+        if let Some(c) = comments.iter_mut().find(|c| c.id == cid) {
+            match c.reactions.iter_mut().find(|x| x.emoji == emoji) {
+                Some(x) => x.member_ids.extend(member),
+                None => c.reactions.push(Reaction { emoji, member_ids: member.into_iter().collect() }),
+            }
+        }
+    }
     let mut stmt = conn.prepare("SELECT id, card_id, member_id, started_at, ended_at, note FROM time_entries WHERE card_id = ?1 ORDER BY started_at DESC")?;
     let time_entries = stmt
         .query_map([id], |r| {

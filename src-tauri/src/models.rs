@@ -283,6 +283,16 @@ pub struct Comment {
     pub body: String,
     pub created_at: i64,
     pub updated_at: i64,
+    /// Thread parent (replies are one level deep).
+    pub parent_id: Option<i64>,
+    pub reactions: Vec<Reaction>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Reaction {
+    pub emoji: String,
+    pub member_ids: Vec<i64>,
 }
 
 #[derive(Serialize)]

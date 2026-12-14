@@ -100,6 +100,7 @@ pub fn run() {
             // board look, covers, templates
             set_board_wallpaper, get_blob, update_board_display, set_card_cover, set_card_template, create_from_template, attachment_image,
             digest::get_digest, digest::save_digest, digest::send_digest_now, digest::preview_digest,
+            reply_comment, toggle_reaction,
             set_card_reminder, snooze_card, export_ics, tray::set_quick_add_shortcut, tray::get_quick_add_shortcut,
             list_goals, save_goal, delete_goal, save_key_result, set_key_result_value, delete_key_result, toggle_key_result_card,
             // workspaces & boards

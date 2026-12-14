@@ -23,7 +23,7 @@ const LOOP_SECS: u64 = 4;
 const LIVE_LOOP_SECS: u64 = 30;
 /// Short pause after a local edit so a multi-row change (e.g. a drag) goes out as one batch.
 const BATCH_MS: u64 = 25;
-const KIND_ORDER: &[&str] = &["board", "field", "milestone", "label", "list", "card", "checklist", "comment"];
+const KIND_ORDER: &[&str] = &["board", "field", "milestone", "label", "list", "card", "checklist", "comment", "reaction"];
 
 static WAKE: OnceLock<Mutex<mpsc::Sender<()>>> = OnceLock::new();
 /// True while applying changes from the server (so they don't trigger a push).
@@ -352,7 +352,14 @@ fn payload(conn: &Connection, kind: &str, id: i64) -> AppResult<Value> {
             )?;
             v["cardUid"] = uid_of(conn, "cards", Some(card_id))?;
             v["authorUid"] = uid_of(conn, "members", member_id)?;
+            let parent: Option<i64> = conn.query_row("SELECT parent_id FROM comments WHERE id = ?1", [id], |r| r.get(0))?;
+            v["parentUid"] = uid_of(conn, "comments", parent)?;
             v
+        }
+        "reaction" => {
+            let (comment_id, member_id, emoji): (i64, Option<i64>, String) =
+                conn.query_row("SELECT comment_id, member_id, emoji FROM comment_reactions WHERE id = ?1", [id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?;
+            json!({ "commentUid": uid_of(conn, "comments", Some(comment_id))?, "memberUid": uid_of(conn, "members", member_id)?, "emoji": emoji })
         }
         _ => Value::Null,
     })
@@ -369,6 +376,7 @@ fn board_from(kind: &str) -> &'static str {
         "card" => "FROM cards x JOIN lists l ON l.id = x.list_id WHERE l.board_id = ?1",
         "checklist" => "FROM checklist_items x JOIN cards c ON c.id = x.card_id JOIN lists l ON l.id = c.list_id WHERE l.board_id = ?1",
         "comment" => "FROM comments x JOIN cards c ON c.id = x.card_id JOIN lists l ON l.id = c.list_id WHERE l.board_id = ?1",
+        "reaction" => "FROM comment_reactions x JOIN comments m ON m.id = x.comment_id JOIN cards c ON c.id = m.card_id JOIN lists l ON l.id = c.list_id WHERE l.board_id = ?1",
         _ => "FROM boards x WHERE 0",
     }
 }
@@ -648,11 +656,32 @@ fn apply_one(conn: &Connection, e: &Value, unlinked: &mut Vec<i64>) -> AppResult
                 }
                 None => {
                     let created = d["createdAt"].as_i64().unwrap_or(t0);
+                    let parent = id_by_uid(conn, "comments", &d["parentUid"])?;
+                    if parent.is_none() && d["parentUid"].as_str().is_some_and(|p| !p.is_empty()) {
+                        return Ok(Applied::MissingParent);
+                    }
                     conn.execute(
-                        "INSERT INTO comments (card_id, member_id, body, created_at, updated_at, uid) VALUES (?1, ?2, ?3, ?4, ?4, ?5)",
-                        params![card_id, author, s(d, "body"), created, uid],
+                        "INSERT INTO comments (card_id, member_id, body, created_at, updated_at, uid, parent_id) VALUES (?1, ?2, ?3, ?4, ?4, ?5, ?6)",
+                        params![card_id, author, s(d, "body"), created, uid, parent],
                     )?;
                     conn.last_insert_rowid()
+                }
+            }
+        }
+        "reaction" => {
+            let Some(comment_id) = id_by_uid(conn, "comments", &d["commentUid"])? else { return Ok(Applied::MissingParent) };
+            let member = id_by_uid(conn, "members", &d["memberUid"])?;
+            match existing {
+                Some((id, _)) => id,
+                None => {
+                    conn.execute(
+                        "INSERT OR IGNORE INTO comment_reactions (comment_id, member_id, emoji, created_at, uid) VALUES (?1, ?2, ?3, ?4, ?5)",
+                        params![comment_id, member, s(d, "emoji"), t0, uid],
+                    )?;
+                    match local(conn, "reaction", uid)? {
+                        Some((id, _)) => id,
+                        None => return Ok(Applied::Done(None)), // duplicate of one we already have
+                    }
                 }
             }
         }

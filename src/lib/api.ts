@@ -35,7 +35,10 @@ export interface Activity { id: number; boardId: number; cardId: number | null; 
 export interface Member { id: number; name: string; email: string; color: string; avatar: string; bio: string; community: boolean }
 export type Role = "owner" | "admin" | "member" | "viewer";
 export interface WorkspaceMember { member: Member; role: Role }
-export interface Comment { id: number; cardId: number; memberId: number | null; body: string; createdAt: number; updatedAt: number }
+export interface Comment {
+  id: number; cardId: number; memberId: number | null; body: string; createdAt: number; updatedAt: number;
+  parentId: number | null; reactions: { emoji: string; memberIds: number[] }[];
+}
 export type FieldKind = "text" | "number" | "date" | "select" | "checkbox";
 export interface CustomField { id: number; boardId: number; name: string; kind: FieldKind; options: string[]; position: number }
 export interface FieldValue { cardId: number; fieldId: number; value: string }
@@ -190,6 +193,8 @@ export const api = {
   saveDigest: (config: DigestConfig) => call<void>("save_digest", { config }),
   sendDigestNow: (url: string, frequency: string, workspaceId: number) => call<string>("send_digest_now", { url, frequency, workspaceId }),
   previewDigest: (frequency: string, workspaceId: number) => call<string>("preview_digest", { frequency, workspaceId }),
+  replyComment: (cardId: number, parentId: number, body: string) => call<number>("reply_comment", { cardId, parentId, body }),
+  toggleReaction: (commentId: number, emoji: string) => call<void>("toggle_reaction", { commentId, emoji }),
   setCardReminder: (cardId: number, remindAt: number | null, repeat: string) => call<void>("set_card_reminder", { cardId, remindAt, repeat }),
   snoozeCard: (cardId: number, until: number | null, notificationId?: number) => call<void>("snooze_card", { cardId, until, notificationId: notificationId ?? null }),
   exportIcs: (boardId: number | null, path: string) => call<void>("export_ics", { boardId, path }),

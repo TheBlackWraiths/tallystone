@@ -18,6 +18,36 @@ pub fn add_comment(db: State<'_, Db>, card_id: i64, body: String) -> AppResult<i
 }
 
 #[tauri::command]
+pub fn reply_comment(db: State<'_, Db>, card_id: i64, parent_id: i64, body: String) -> AppResult<i64> {
+    let mut conn = db.conn()?;
+    let tx = conn.transaction()?;
+    let id = ops::add_reply(&tx, card_id, &body, Some(parent_id))?;
+    tx.commit()?;
+    Ok(id)
+}
+
+/// Add or remove the current profile's emoji reaction on a comment.
+#[tauri::command]
+pub fn toggle_reaction(db: State<'_, Db>, comment_id: i64, emoji: String) -> AppResult<()> {
+    if emoji.is_empty() || emoji.chars().count() > 8 {
+        return Err(crate::error::bad("Pick an emoji"));
+    }
+    let conn = db.conn()?;
+    let me = db::current_member(&conn);
+    let n = conn.execute(
+        "DELETE FROM comment_reactions WHERE comment_id = ?1 AND member_id IS ?2 AND emoji = ?3",
+        params![comment_id, me, emoji],
+    )?;
+    if n == 0 {
+        conn.execute(
+            "INSERT INTO comment_reactions (comment_id, member_id, emoji, created_at) VALUES (?1, ?2, ?3, ?4)",
+            params![comment_id, me, emoji, db::now()],
+        )?;
+    }
+    Ok(())
+}
+
+#[tauri::command]
 pub fn update_comment(db: State<'_, Db>, id: i64, body: String) -> AppResult<()> {
     let body = clean(&body)?;
     db.conn()?.execute("UPDATE comments SET body = ?1, updated_at = ?2 WHERE id = ?3", params![body, db::now(), id])?;

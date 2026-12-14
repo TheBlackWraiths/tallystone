@@ -19,7 +19,7 @@ const TABLES: &[&str] = &[
     "settings", "templates", "members", "workspaces", "workspace_members", "boards", "milestones", "lists", "labels",
     "custom_fields", "cards", "card_labels", "card_members", "card_field_values", "checklist_items", "attachments",
     "comments", "card_dependencies", "card_links", "time_entries", "activity", "saved_searches", "notifications",
-    "automations", "automation_runs", "webhooks", "plan_items",
+    "automations", "automation_runs", "webhooks", "plan_items", "comment_reactions", "goals", "key_results", "key_result_cards",
 ];
 
 fn backup_dir(app: &AppHandle) -> AppResult<PathBuf> {

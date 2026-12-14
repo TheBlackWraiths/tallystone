@@ -280,7 +280,22 @@ pub const SYNC_TABLES: &[(&str, &str, &str)] = &[
     ("comments", "comment", "body"),
     ("milestones", "milestone", "name, due_date, completed"),
     ("custom_fields", "field", "name, kind, options, position"),
+    ("comment_reactions", "reaction", "emoji"),
 ];
+
+/// Insert/delete sync triggers for a table that was created with sync columns.
+fn row_triggers(t: &str, kind: &str) -> String {
+    let active = "(SELECT applying FROM sync_ctl WHERE id = 1) = 0";
+    format!(
+        "CREATE TRIGGER IF NOT EXISTS sync_{t}_ins AFTER INSERT ON {t} WHEN {active} BEGIN
+           UPDATE sync_ctl SET seq = seq + 1 WHERE id = 1;
+           UPDATE {t} SET uid = COALESCE(uid, lower(hex(randomblob(16)))), sync_dirty = (SELECT seq FROM sync_ctl WHERE id = 1), sync_at = {NOW_MS} WHERE id = NEW.id;
+         END;
+         CREATE TRIGGER IF NOT EXISTS sync_{t}_del AFTER DELETE ON {t} WHEN {active} AND OLD.synced = 1 BEGIN
+           INSERT OR REPLACE INTO sync_tombstones (kind, uid, deleted_at) VALUES ('{kind}', OLD.uid, {NOW_MS});
+         END;"
+    )
+}
 
 /// Trigger that marks a row dirty when one of its synced columns changes.
 fn upd_trigger(t: &str, cols: &str) -> String {
@@ -331,6 +346,20 @@ fn migration_v5() -> String {
            card_id INTEGER NOT NULL REFERENCES cards(id) ON DELETE CASCADE,
            PRIMARY KEY (key_result_id, card_id)
          );
+         ALTER TABLE comments ADD COLUMN parent_id INTEGER REFERENCES comments(id) ON DELETE CASCADE;
+         CREATE TABLE IF NOT EXISTS comment_reactions (
+           id INTEGER PRIMARY KEY AUTOINCREMENT,
+           comment_id INTEGER NOT NULL REFERENCES comments(id) ON DELETE CASCADE,
+           member_id INTEGER REFERENCES members(id) ON DELETE CASCADE,
+           emoji TEXT NOT NULL,
+           created_at INTEGER NOT NULL,
+           uid TEXT,
+           sync_dirty INTEGER NOT NULL DEFAULT 0,
+           sync_at INTEGER NOT NULL DEFAULT 0,
+           synced INTEGER NOT NULL DEFAULT 0
+         );
+         CREATE UNIQUE INDEX IF NOT EXISTS idx_comment_reactions_uid ON comment_reactions(uid);
+         CREATE UNIQUE INDEX IF NOT EXISTS idx_comment_reactions_one ON comment_reactions(comment_id, member_id, emoji);
          ALTER TABLE attachments ADD COLUMN uid TEXT;
          ALTER TABLE attachments ADD COLUMN blob TEXT NOT NULL DEFAULT '';
          ALTER TABLE attachments ADD COLUMN mime TEXT NOT NULL DEFAULT '';
@@ -345,6 +374,7 @@ fn migration_v5() -> String {
         let cols = SYNC_TABLES.iter().find(|(x, _, _)| *x == t).unwrap().2;
         sql += &format!("DROP TRIGGER IF EXISTS sync_{t}_upd;\n{}\n", upd_trigger(t, cols));
     }
+    sql += &row_triggers("comment_reactions", "reaction");
     sql
 }
 
