@@ -1,5 +1,7 @@
 // Builds the app, then the custom setup wizard that wraps its installer.
 // Usage: npm run installer   (output in ./Installers)
+// Env: SKIP_APP_BUILD=1 reuses an existing app build. RELEASE_TAG and
+// GITHUB_REPOSITORY set the download URL written to latest.json.
 import { execSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
@@ -17,7 +19,12 @@ if (!process.env.TAURI_SIGNING_PRIVATE_KEY && fs.existsSync(keyFile)) {
   env.TAURI_SIGNING_PRIVATE_KEY = fs.readFileSync(keyFile, "utf8");
   env.TAURI_SIGNING_PRIVATE_KEY_PASSWORD = process.env.TAURI_SIGNING_PRIVATE_KEY_PASSWORD ?? "";
 }
-if (!process.env.SKIP_APP_BUILD) run("npx tauri build", root, env);
+const signed = !!(process.env.TAURI_SIGNING_PRIVATE_KEY || env.TAURI_SIGNING_PRIVATE_KEY);
+if (!signed) console.warn("\n! No signing key found: building without update files. Installed copies won't auto-update to this build.\n");
+// The JSON override is passed through a file to avoid shell quoting issues.
+const noUpdater = path.join(os.tmpdir(), "tallystone-no-updater.json");
+fs.writeFileSync(noUpdater, JSON.stringify({ bundle: { createUpdaterArtifacts: false } }));
+if (!process.env.SKIP_APP_BUILD) run(signed ? "npx tauri build" : `npx tauri build --config "${noUpdater}"`, root, env);
 
 const nsisDir = path.join(root, "src-tauri/target/release/bundle/nsis");
 const setup = fs.readdirSync(nsisDir).find((f) => f.endsWith(`${version}_x64-setup.exe`));
@@ -42,4 +49,27 @@ fs.copyFileSync(path.join(root, "installer/target/release/tallystone-setup.exe")
 fs.copyFileSync(path.join(nsisDir, setup), path.join(out, setup));
 const msiDir = path.join(root, "src-tauri/target/release/bundle/msi");
 for (const f of fs.existsSync(msiDir) ? fs.readdirSync(msiDir) : []) if (f.includes(version) && f.endsWith(".msi")) fs.copyFileSync(path.join(msiDir, f), path.join(out, f));
+
+// Update manifest read by installed apps (only when the installer is signed).
+const sig = path.join(nsisDir, `${setup}.sig`);
+const manifest = path.join(out, "latest.json");
+if (signed && fs.existsSync(sig) && fs.statSync(sig).mtimeMs >= fs.statSync(path.join(nsisDir, setup)).mtimeMs) {
+  const repo = process.env.GITHUB_REPOSITORY || "TheBlackWraiths/tallystone";
+  const tag = process.env.RELEASE_TAG || `v${version}`;
+  const latest = {
+    version,
+    notes: process.env.RELEASE_NOTES || `Tallystone ${version}`,
+    pub_date: new Date().toISOString(),
+    platforms: {
+      "windows-x86_64": {
+        signature: fs.readFileSync(sig, "utf8").trim(),
+        url: `https://github.com/${repo}/releases/download/${tag}/${setup}`,
+      },
+    },
+  };
+  fs.writeFileSync(manifest, JSON.stringify(latest, null, 2) + "\n");
+  console.log(`Update manifest: ${manifest}`);
+} else if (fs.existsSync(manifest)) {
+  fs.rmSync(manifest);
+}
 console.log(`\nSetup wizard: ${wizard}`);
