@@ -2,16 +2,15 @@ name: Release
 
 # Builds the Tallystone setup wizard and installers and publishes them to a GitHub release.
 #
-# Run it either way:
-#   - Push a tag like v0.2.0 (matching "version" in src-tauri/tauri.conf.json), or
-#   - Actions tab -> Release -> Run workflow (uses the version in tauri.conf.json).
+# Run it from the Actions tab -> Release -> Run workflow. It publishes the version in
+# src-tauri/tauri.conf.json (bump it first for a new release) and creates the release's
+# version label (e.g. v0.2.0) itself. Running it again for the same version replaces
+# that release's files.
 #
 # For in-app updates, add repository secrets TAURI_SIGNING_PRIVATE_KEY (the private
 # key file's contents) and TAURI_SIGNING_PRIVATE_KEY_PASSWORD (may be empty). Without
 # them the installers are still built and published, but without update files.
 on:
-  push:
-    tags: ["v*"]
   workflow_dispatch:
     inputs:
       notes:
@@ -45,12 +44,21 @@ jobs:
         run: |
           version=$(node -p "require('./src-tauri/tauri.conf.json').version")
           tag="v$version"
-          if [[ "${GITHUB_REF_TYPE}" == "tag" && "${GITHUB_REF_NAME}" != "$tag" ]]; then
-            echo "::error::Tag ${GITHUB_REF_NAME} doesn't match version $version in tauri.conf.json"
-            exit 1
-          fi
           echo "version=$version" >> "$GITHUB_OUTPUT"
           echo "tag=$tag" >> "$GITHUB_OUTPUT"
+
+      # GitHub releases hang off a version label (git tag). Create it here so the
+      # release step doesn't have to (the release API can't create it with this token).
+      - name: Create version label
+        shell: bash
+        run: |
+          tag="${{ steps.version.outputs.tag }}"
+          if git ls-remote --exit-code --tags origin "refs/tags/$tag" >/dev/null; then
+            echo "$tag already exists: this run updates that release."
+          else
+            git tag "$tag" "$GITHUB_SHA"
+            git push origin "refs/tags/$tag"
+          fi
 
       - uses: actions/setup-node@v4
         with:
@@ -133,7 +141,6 @@ jobs:
       - uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ needs.app.outputs.tag }}
-          target_commitish: ${{ github.sha }}
           name: Tallystone ${{ needs.app.outputs.tag }}
           prerelease: ${{ inputs.prerelease || false }}
           draft: false

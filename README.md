@@ -86,7 +86,7 @@ docs/                Documentation
 ## Releasing
 
 1. Bump `version` in `src-tauri/tauri.conf.json` (and `package.json`).
-2. Push a tag (`git tag v0.2.0 && git push origin v0.2.0`), or open **Actions → Release → Run workflow** on GitHub.
+2. Commit and push, then open **Actions → Release → Run workflow** on GitHub. No tags needed: the workflow labels the release itself.
 3. The release workflow builds the setup wizard, the NSIS and MSI installers and the server binaries, and publishes them as a GitHub release with `latest.json`. Installed apps see it within a few hours.
 
 For in-app updates the workflow needs repository secrets `TAURI_SIGNING_PRIVATE_KEY` (the contents of the private key file) and `TAURI_SIGNING_PRIVATE_KEY_PASSWORD` (empty if the key has no password). Without them it still publishes the installers, just without update files.
