@@ -5,6 +5,7 @@ import {
   Archive,
   ArrowRight,
   Ban,
+  BellRing,
   CalendarDays,
   CalendarPlus,
   CheckCircle2,
@@ -125,6 +126,7 @@ export function CardBadges({ card, compact }: { card: Card; compact?: boolean })
         </span>
       )}
       {card.recurrence && <Repeat size={12} aria-label={`Repeats ${card.recurrence}`} />}
+      {card.remindAt && !card.completed && <BellRing size={12} className="text-accent" aria-label="Has a reminder" />}
       {card.description && <AlignLeft size={12} aria-label="Has description" />}
       {card.checklistTotal > 0 && (
         <span className={cn("inline-flex items-center gap-1", card.checklistDone === card.checklistTotal && "text-emerald-300/90 light:text-emerald-700")}>
@@ -189,7 +191,7 @@ export const CardView = memo(function CardView({ card, labels, overlay }: Omit<P
   const hasBadges =
     settings.showBadges &&
     (card.dueDate || card.description || card.checklistTotal > 0 || card.attachmentCount > 0 || card.priority > 0 ||
-      card.commentCount > 0 || card.blockedBy > 0 || card.timeSpent > 0 || card.estimate > 0 || card.timerStarted || card.recurrence || card.milestoneId);
+      card.commentCount > 0 || card.blockedBy > 0 || card.remindAt || card.timeSpent > 0 || card.estimate > 0 || card.timerStarted || card.recurrence || card.milestoneId);
 
   return (
     <div

@@ -17,7 +17,15 @@ export interface Card {
   position: number; createdAt: number; updatedAt: number; estimate: number; recurrence: string; milestoneId: number | null;
   checklistTotal: number; checklistDone: number; attachmentCount: number; commentCount: number; timeSpent: number;
   timerStarted: number | null; blockedBy: number; labelIds: number[]; memberIds: number[];
-  cover: string; isTemplate: boolean; remindAt: number | null; snoozedUntil: number | null;
+  cover: string; isTemplate: boolean; remindAt: number | null; snoozedUntil: number | null; remindRepeat: string;
+}
+export interface KeyResult {
+  id: number; goalId: number; title: string; kind: "number" | "cards"; startValue: number; target: number; current: number;
+  unit: string; cardIds: number[]; cardsDone: number; progress: number;
+}
+export interface Goal {
+  id: number; workspaceId: number; title: string; description: string; dueDate: string | null; color: string; createdAt: number;
+  keyResults: KeyResult[]; progress: number;
 }
 export interface Label { id: number; boardId: number; name: string; color: string }
 export interface ChecklistItem { id: number; cardId: number; parentId: number | null; text: string; done: boolean; position: number }
@@ -164,6 +172,20 @@ export const api = {
   setCardTemplate: (cardId: number, isTemplate: boolean) => call<void>("set_card_template", { cardId, isTemplate }),
   createFromTemplate: (templateId: number, listId: number, top: boolean) => call<number>("create_from_template", { templateId, listId, top }),
   attachmentImage: (id: number) => call<string>("attachment_image", { id }),
+  setCardReminder: (cardId: number, remindAt: number | null, repeat: string) => call<void>("set_card_reminder", { cardId, remindAt, repeat }),
+  snoozeCard: (cardId: number, until: number | null, notificationId?: number) => call<void>("snooze_card", { cardId, until, notificationId: notificationId ?? null }),
+  exportIcs: (boardId: number | null, path: string) => call<void>("export_ics", { boardId, path }),
+  setQuickAddShortcut: (shortcut: string) => call<void>("set_quick_add_shortcut", { shortcut }),
+  getQuickAddShortcut: () => call<string>("get_quick_add_shortcut"),
+  listGoals: (workspaceId: number) => call<Goal[]>("list_goals", { workspaceId }),
+  saveGoal: (id: number | null, workspaceId: number, title: string, description: string, dueDate: string | null, color: string) =>
+    call<number>("save_goal", { id, workspaceId, title, description, dueDate, color }),
+  deleteGoal: (id: number) => call<void>("delete_goal", { id }),
+  saveKeyResult: (id: number | null, goalId: number, title: string, kind: string, startValue: number, target: number, current: number, unit: string) =>
+    call<number>("save_key_result", { id, goalId, title, kind, startValue, target, current, unit }),
+  setKeyResultValue: (id: number, current: number) => call<void>("set_key_result_value", { id, current }),
+  deleteKeyResult: (id: number) => call<void>("delete_key_result", { id }),
+  toggleKeyResultCard: (keyResultId: number, cardId: number) => call<void>("toggle_key_result_card", { keyResultId, cardId }),
   updateBoardLayout: (id: number, background: string, defaultView: string, listWidth: number) =>
     call<void>("update_board_layout", { id, background, defaultView, listWidth }),
   toggleStarBoard: (id: number) => call<void>("toggle_star_board", { id }),

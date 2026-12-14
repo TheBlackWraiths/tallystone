@@ -105,3 +105,154 @@ pub fn attachment_image(db: State<'_, Db>, id: i64) -> AppResult<String> {
     }
     Ok(blobs::data_url(&bytes))
 }
+
+// ---------- Reminders & snooze ----------
+
+const DAY: i64 = 86_400_000;
+
+/// Next time a repeating reminder fires after `now` (None = one-off, now done).
+pub fn next_reminder(at: i64, repeat: &str, now: i64) -> Option<i64> {
+    let step = match repeat {
+        "daily" | "weekdays" => DAY,
+        "weekly" => 7 * DAY,
+        "monthly" => 30 * DAY,
+        _ => return None,
+    };
+    let mut next = at + step;
+    while next <= now {
+        next += step;
+    }
+    if repeat == "weekdays" {
+        // 1970-01-01 was a Thursday; skip Saturday (2) and Sunday (3) in that cycle.
+        loop {
+            let wd = ((next / DAY) % 7 + 7) % 7;
+            if wd == 2 || wd == 3 {
+                next += DAY;
+            } else {
+                break;
+            }
+        }
+    }
+    Some(next)
+}
+
+#[tauri::command]
+pub fn set_card_reminder(db: State<'_, Db>, card_id: i64, remind_at: Option<i64>, repeat: String) -> AppResult<()> {
+    if !["", "daily", "weekdays", "weekly", "monthly"].contains(&repeat.as_str()) {
+        return Err(bad("Unknown repeat"));
+    }
+    db.conn()?.execute(
+        "UPDATE cards SET remind_at = ?1, remind_repeat = ?2 WHERE id = ?3",
+        params![remind_at, if remind_at.is_some() { repeat } else { String::new() }, card_id],
+    )?;
+    Ok(())
+}
+
+/// Snooze a card's alerts until a time: pushes a custom reminder later, and silences
+/// due/overdue alerts until then. `until = None` clears the snooze.
+#[tauri::command]
+pub fn snooze_card(db: State<'_, Db>, card_id: i64, until: Option<i64>, notification_id: Option<i64>) -> AppResult<()> {
+    let conn = db.conn()?;
+    conn.execute("UPDATE cards SET snoozed_until = ?1 WHERE id = ?2", params![until, card_id])?;
+    if let (Some(t), Some(nid)) = (until, notification_id) {
+        let kind: String = conn.query_row("SELECT kind FROM notifications WHERE id = ?1", [nid], |r| r.get(0)).unwrap_or_default();
+        if kind == "reminder" {
+            conn.execute("UPDATE cards SET remind_at = ?1 WHERE id = ?2 AND (remind_at IS NULL OR remind_at > ?1 OR remind_repeat = '')", params![t, card_id])?;
+        }
+        conn.execute("UPDATE notifications SET read = 1 WHERE id = ?1", [nid])?;
+    }
+    Ok(())
+}
+
+// ---------- Calendar export ----------
+
+fn ics_text(s: &str) -> String {
+    s.replace('\\', "\\\\").replace(';', "\\;").replace(',', "\\,").replace('\r', "").replace('\n', "\\n")
+}
+
+/// Fold lines to 75 octets as the iCalendar spec requires.
+fn ics_fold(line: &str) -> String {
+    let mut out = String::new();
+    let mut n = 0;
+    for ch in line.chars() {
+        let w = ch.len_utf8();
+        if n + w > 74 {
+            out.push_str("\r\n ");
+            n = 1;
+        }
+        out.push(ch);
+        n += w;
+    }
+    out
+}
+
+/// Cards with dates as an iCalendar file (all-day events).
+pub fn build_ics(conn: &rusqlite::Connection, board_id: Option<i64>, calendar_name: &str) -> AppResult<String> {
+    let filter = match board_id {
+        Some(_) => "l.board_id = ?1 AND c.archived = 0 AND l.archived = 0 AND c.due_date IS NOT NULL",
+        None => "?1 = ?1 AND c.archived = 0 AND l.archived = 0 AND c.due_date IS NOT NULL AND l.board_id IN (SELECT id FROM boards WHERE archived = 0)",
+    };
+    let cards = db::query_cards(conn, filter, [board_id.unwrap_or(0)])?;
+    let stamp: String = conn.query_row("SELECT strftime('%Y%m%dT%H%M%SZ', 'now')", [], |r| r.get(0))?;
+    let mut lines = vec![
+        "BEGIN:VCALENDAR".to_string(),
+        "VERSION:2.0".into(),
+        "PRODID:-//Tallystone//Boards//EN".into(),
+        "CALSCALE:GREGORIAN".into(),
+        format!("X-WR-CALNAME:{}", ics_text(calendar_name)),
+    ];
+    for c in cards {
+        let due = c.due_date.clone().unwrap_or_default().replace('-', "");
+        let start = c.start_date.clone().map(|s| s.replace('-', "")).filter(|s| *s <= due).unwrap_or_else(|| due.clone());
+        let end: String = conn.query_row("SELECT strftime('%Y%m%d', ?1, '+1 day')", [c.due_date.clone().unwrap_or_default()], |r| r.get(0))?;
+        let uid: Option<String> = conn.query_row("SELECT uid FROM cards WHERE id = ?1", [c.id], |r| r.get(0)).ok().flatten();
+        lines.push("BEGIN:VEVENT".into());
+        lines.push(format!("UID:{}@tallystone", uid.unwrap_or_else(|| c.id.to_string())));
+        lines.push(format!("DTSTAMP:{stamp}"));
+        lines.push(format!("DTSTART;VALUE=DATE:{start}"));
+        lines.push(format!("DTEND;VALUE=DATE:{end}"));
+        lines.push(format!("SUMMARY:{}{}", if c.completed { "✓ " } else { "" }, ics_text(&c.title)));
+        if !c.description.is_empty() {
+            lines.push(format!("DESCRIPTION:{}", ics_text(&c.description)));
+        }
+        if c.completed {
+            lines.push("STATUS:CONFIRMED".into());
+        }
+        lines.push("END:VEVENT".into());
+    }
+    lines.push("END:VCALENDAR".into());
+    Ok(lines.iter().map(|l| ics_fold(l)).collect::<Vec<_>>().join("\r\n") + "\r\n")
+}
+
+#[tauri::command]
+pub fn export_ics(db: State<'_, Db>, board_id: Option<i64>, path: String) -> AppResult<()> {
+    let conn = db.conn()?;
+    let name = match board_id {
+        Some(id) => conn.query_row("SELECT name FROM boards WHERE id = ?1", [id], |r| r.get::<_, String>(0))?,
+        None => "Tallystone".into(),
+    };
+    std::fs::write(path, build_ics(&conn, board_id, &name)?)?;
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reminders_repeat() {
+        let mon = 4 * DAY + 9 * 3_600_000; // 1970-01-05 09:00 UTC, a Monday
+        assert_eq!(next_reminder(mon, "", mon), None);
+        assert_eq!(next_reminder(mon, "daily", mon), Some(mon + DAY));
+        assert_eq!(next_reminder(mon, "weekly", mon + 10 * DAY), Some(mon + 14 * DAY));
+        let fri = mon + 4 * DAY;
+        assert_eq!(next_reminder(fri, "weekdays", fri), Some(mon + 7 * DAY));
+    }
+
+    #[test]
+    fn ics_escaping() {
+        assert_eq!(ics_text("a,b;c\nd"), "a\\,b\\;c\\nd");
+        let long = "x".repeat(200);
+        assert!(ics_fold(&long).split("\r\n").all(|l| l.len() <= 75));
+    }
+}

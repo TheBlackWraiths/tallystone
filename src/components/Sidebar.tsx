@@ -14,6 +14,7 @@ import {
   Home,
   CheckSquare,
   CalendarCheck,
+  Target,
   Inbox,
   Search,
   BarChart3,
@@ -282,6 +283,7 @@ export function Sidebar() {
           />
           <NavItem icon={CheckSquare} label="My tasks" collapsed={collapsed} active={s.view === "mytasks"} onClick={() => s.setView("mytasks")} />
           <NavItem icon={CalendarCheck} label="Planner" collapsed={collapsed} active={s.view === "planner"} onClick={() => s.setView("planner")} />
+          <NavItem icon={Target} label="Goals" collapsed={collapsed} active={s.view === "goals"} onClick={() => s.setView("goals")} />
           <NavItem
             icon={Inbox}
             label="Inbox"

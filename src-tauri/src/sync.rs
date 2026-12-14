@@ -49,7 +49,7 @@ pub fn meta(conn: &Connection, key: &str) -> Option<String> {
     conn.query_row("SELECT value FROM sync_meta WHERE key = ?1", [key], |r| r.get(0)).optional().ok().flatten()
 }
 
-fn set_meta(conn: &Connection, key: &str, value: &str) -> AppResult<()> {
+pub fn set_meta(conn: &Connection, key: &str, value: &str) -> AppResult<()> {
     conn.execute(
         "INSERT INTO sync_meta (key, value) VALUES (?1, ?2) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
         params![key, value],

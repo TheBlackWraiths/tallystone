@@ -116,8 +116,52 @@ export function ProductivityPage() {
             </Select>
           </div>
         </Row>
+        <Row title="Global shortcut" desc="Works even when Tallystone is in the background. The tray icon has Quick add too.">
+          <ShortcutSetting />
+        </Row>
       </Card>
     </Page>
+  );
+}
+
+function ShortcutSetting() {
+  const s = useStore();
+  const [value, setValue] = useState<string | null>(null);
+  const [recording, setRecording] = useState(false);
+  useEffect(() => {
+    api.getQuickAddShortcut().then(setValue).catch(() => setValue(""));
+  }, []);
+  const save = async (v: string) => {
+    const ok = await s.run(() => api.setQuickAddShortcut(v).then(() => true));
+    if (ok) {
+      setValue(v);
+      s.notify(v ? `Quick add: ${v.replace("CommandOrControl", "Ctrl")}` : "Global shortcut turned off");
+    }
+  };
+  const record = (e: React.KeyboardEvent) => {
+    e.preventDefault();
+    e.stopPropagation();
+    if (e.key === "Escape") return setRecording(false);
+    if (["Control", "Shift", "Alt", "Meta"].includes(e.key)) return;
+    const mods = [e.ctrlKey && "CommandOrControl", e.altKey && "Alt", e.shiftKey && "Shift"].filter(Boolean);
+    if (!mods.length) return;
+    const key = e.code.startsWith("Key") ? e.code.slice(3) : e.code.startsWith("Digit") ? e.code.slice(5) : e.key.length === 1 ? e.key.toUpperCase() : e.code;
+    setRecording(false);
+    save([...mods, key].join("+"));
+  };
+  if (value === null) return null;
+  return (
+    <div className="flex items-center gap-2">
+      <button
+        onClick={() => setRecording(true)}
+        onKeyDown={recording ? record : undefined}
+        onBlur={() => setRecording(false)}
+        className={cn("h-8 min-w-40 rounded-md border px-3 font-mono text-xs", recording ? "border-accent text-accent" : "border-line-strong bg-card")}
+      >
+        {recording ? "Press keys…" : value ? value.replace("CommandOrControl", "Ctrl").replace(/\+/g, " + ") : "Off"}
+      </button>
+      {value && <Button size="sm" variant="ghost" onClick={() => save("")}>Turn off</Button>}
+    </div>
   );
 }
 

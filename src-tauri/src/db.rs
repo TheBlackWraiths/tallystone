@@ -304,6 +304,33 @@ fn migration_v5() -> String {
          ALTER TABLE cards ADD COLUMN is_template INTEGER NOT NULL DEFAULT 0;
          ALTER TABLE cards ADD COLUMN remind_at INTEGER;
          ALTER TABLE cards ADD COLUMN snoozed_until INTEGER;
+         ALTER TABLE cards ADD COLUMN remind_repeat TEXT NOT NULL DEFAULT '';
+         CREATE TABLE IF NOT EXISTS goals (
+           id INTEGER PRIMARY KEY AUTOINCREMENT,
+           workspace_id INTEGER NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE,
+           title TEXT NOT NULL,
+           description TEXT NOT NULL DEFAULT '',
+           due_date TEXT,
+           color TEXT NOT NULL DEFAULT 'sky',
+           position INTEGER NOT NULL DEFAULT 0,
+           created_at INTEGER NOT NULL
+         );
+         CREATE TABLE IF NOT EXISTS key_results (
+           id INTEGER PRIMARY KEY AUTOINCREMENT,
+           goal_id INTEGER NOT NULL REFERENCES goals(id) ON DELETE CASCADE,
+           title TEXT NOT NULL,
+           kind TEXT NOT NULL DEFAULT 'number',
+           start_value REAL NOT NULL DEFAULT 0,
+           target REAL NOT NULL DEFAULT 100,
+           current REAL NOT NULL DEFAULT 0,
+           unit TEXT NOT NULL DEFAULT '',
+           position INTEGER NOT NULL DEFAULT 0
+         );
+         CREATE TABLE IF NOT EXISTS key_result_cards (
+           key_result_id INTEGER NOT NULL REFERENCES key_results(id) ON DELETE CASCADE,
+           card_id INTEGER NOT NULL REFERENCES cards(id) ON DELETE CASCADE,
+           PRIMARY KEY (key_result_id, card_id)
+         );
          ALTER TABLE attachments ADD COLUMN uid TEXT;
          ALTER TABLE attachments ADD COLUMN blob TEXT NOT NULL DEFAULT '';
          ALTER TABLE attachments ADD COLUMN mime TEXT NOT NULL DEFAULT '';

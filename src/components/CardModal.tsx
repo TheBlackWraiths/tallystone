@@ -3,7 +3,7 @@ import {
   Activity as ActivityIcon, AlignLeft, Archive, ArrowRight, Ban, Bold, CalendarDays, CalendarPlus, Check, CheckCircle2,
   Circle, Clock, Code, Copy, CornerDownRight, Diamond, File, Italic, Link2, List as ListIcon, ListChecks, MessageSquare,
   Paperclip, Pencil, Play, Plus, Repeat, Square, SquareStack, Tag, Timer, Trash2, Users, X, Heading, ListTodo, SlidersHorizontal,
-  PanelTop, LayoutTemplate,
+  PanelTop, LayoutTemplate, BellRing,
 } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { api, type CardDetail, type CardPatch, type CardRef, type ChecklistItem, type CustomField, type Label } from "../lib/api";
@@ -11,7 +11,7 @@ import { Markdown, toggleTaskLine } from "../lib/markdown";
 import { useCanEdit, useStore } from "../lib/store";
 import {
   cn, DUE_STYLES, dueState, errMsg, formatClock, formatMinutes, formatSize, LABEL_COLORS, labelColor, parseDuration,
-  PRIORITIES, RECURRENCES, SWATCH_NAMES, swatch, timeAgo, todayStr,
+  PRIORITIES, RECURRENCES, SWATCH_NAMES, swatch, timeAgo, todayStr, snoozeTimes, formatWhen,
 } from "../lib/utils";
 import { attachmentUrl, useImage } from "../lib/images";
 import { ActivityItem } from "./ActivityPanel";
@@ -295,6 +295,7 @@ export function CardModal() {
                     </Popover>
                     <DateField label="Start" icon={CalendarDays} value={card.startDate} onChange={(v) => patch({ startDate: v }, "Set start date")} />
                     <DateField label="Due" icon={CalendarDays} value={card.dueDate} onChange={(v) => patch({ dueDate: v }, "Set due date")} />
+                    <ReminderField card={card} onChange={(at, repeat) => act(() => api.setCardReminder(card.id, at, repeat))} />
                     <label className="flex h-8 items-center gap-2 rounded-md border border-line-strong bg-card px-2 text-[13px]" title="Repeat">
                       <Repeat size={15} className="shrink-0 text-muted" />
                       <select value={card.recurrence} onChange={(e) => patch({ recurrence: e.target.value }, "Set repeat")} className="min-w-0 flex-1 bg-transparent text-[13px] outline-none">
@@ -882,6 +883,54 @@ function Section({ icon: Icon, title, aside, children }: { icon: React.ElementTy
       </div>
       <div className="pl-[23px]">{children}</div>
     </section>
+  );
+}
+
+const REMIND_REPEATS: [string, string][] = [["", "Once"], ["daily", "Every day"], ["weekdays", "Weekdays"], ["weekly", "Every week"], ["monthly", "Every month"]];
+
+const toLocalInput = (ms: number) => {
+  const d = new Date(ms);
+  d.setMinutes(d.getMinutes() - d.getTimezoneOffset());
+  return d.toISOString().slice(0, 16);
+};
+
+function ReminderField({ card, onChange }: { card: { remindAt: number | null; remindRepeat: string }; onChange: (at: number | null, repeat: string) => void }) {
+  const [custom, setCustom] = useState(card.remindAt ? toLocalInput(card.remindAt) : "");
+  return (
+    <Popover
+      width="w-64"
+      align="right"
+      trigger={({ toggle }) => (
+        <button onClick={toggle} className={cn("flex h-8 w-full items-center gap-2 rounded-md border border-line-strong bg-card px-2 text-left text-[13px] hover:bg-hover", card.remindAt && "text-accent")}>
+          <BellRing size={15} className="shrink-0" />
+          <span className="min-w-0 flex-1 truncate">{card.remindAt ? formatWhen(card.remindAt) : <span className="text-muted">Remind me</span>}</span>
+          {card.remindRepeat && <Repeat size={12} className="shrink-0 text-muted" />}
+        </button>
+      )}
+    >
+      {(close) => (
+        <div className="space-y-2 p-2">
+          <div className="text-[11px] font-semibold uppercase tracking-wide text-subtle">Remind me</div>
+          {snoozeTimes().map(([label, t]) => (
+            <MenuItem key={label} onClick={() => { close(); onChange(t, card.remindRepeat); }} hint={<span className="text-[11px]">{formatWhen(t)}</span>}>{label}</MenuItem>
+          ))}
+          <MenuSeparator />
+          <input
+            type="datetime-local"
+            value={custom}
+            onChange={(e) => setCustom(e.target.value)}
+            className="h-8 w-full rounded-md border border-line-strong bg-card px-2 text-[13px] outline-none focus:border-subtle"
+          />
+          <Select value={card.remindRepeat} onChange={(e) => card.remindAt && onChange(card.remindAt, e.target.value)} className="w-full" disabled={!card.remindAt}>
+            {REMIND_REPEATS.map(([v, l]) => <option key={v} value={v}>{l}</option>)}
+          </Select>
+          <div className="flex gap-1.5">
+            <Button size="sm" variant="primary" className="flex-1" disabled={!custom} onClick={() => { close(); onChange(new Date(custom).getTime(), card.remindRepeat); }}>Set</Button>
+            {card.remindAt && <Button size="sm" variant="ghost" onClick={() => { close(); onChange(null, ""); }}>Clear</Button>}
+          </div>
+        </div>
+      )}
+    </Popover>
   );
 }
 

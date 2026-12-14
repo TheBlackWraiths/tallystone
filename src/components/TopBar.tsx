@@ -163,13 +163,15 @@ export function BoardToolbar() {
   const [archivedOpen, setArchivedOpen] = useState(false);
   const [templateOpen, setTemplateOpen] = useState(false);
   const [dupOpen, setDupOpen] = useState(false);
-  const exportFile = async (kind: "json" | "csv") => {
+  const exportFile = async (kind: "json" | "csv" | "ics") => {
     const path = await saveDialog({
       defaultPath: `${board.name.replace(/[\\/:*?"<>|]/g, "_")}.${kind}`,
-      filters: [{ name: kind.toUpperCase(), extensions: [kind] }],
+      filters: [{ name: kind === "ics" ? "Calendar" : kind.toUpperCase(), extensions: [kind] }],
     });
     if (!path) return;
-    const ok = await s.run(() => (kind === "json" ? api.exportBoard(board.id, path) : api.exportBoardCsv(board.id, path)).then(() => true));
+    const ok = await s.run(() =>
+      (kind === "json" ? api.exportBoard(board.id, path) : kind === "csv" ? api.exportBoardCsv(board.id, path) : api.exportIcs(board.id, path)).then(() => true),
+    );
     if (ok) s.notify(`Exported to ${path}`);
   };
   return (
@@ -215,6 +217,7 @@ export function BoardToolbar() {
             <MenuItem icon={LayoutTemplate} onClick={() => (close(), setTemplateOpen(true))}>Save as template</MenuItem>
             <MenuItem icon={Download} onClick={() => (close(), exportFile("json"))}>Export / share board file</MenuItem>
             <MenuItem icon={FileSpreadsheet} onClick={() => (close(), exportFile("csv"))}>Export as CSV</MenuItem>
+            <MenuItem icon={CalendarDays} onClick={() => (close(), exportFile("ics"))}>Export calendar (.ics)</MenuItem>
             {s.community?.connected && !s.community.revoked && (
               <>
                 <MenuSeparator />

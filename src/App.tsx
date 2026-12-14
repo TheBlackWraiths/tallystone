@@ -5,6 +5,7 @@ import { useEffect, useRef, useState } from "react";
 import { BoardView } from "./components/board/BoardView";
 import { CardModal } from "./components/CardModal";
 import { AnalyticsView, InboxView, MyTasksView, PlannerView, SearchView, WorkspaceView } from "./components/Pages";
+import { GoalsView } from "./components/Goals";
 import { FocusMode, QuickCapture, usePomodoroTicker } from "./components/Productivity";
 import { SearchPalette } from "./components/SearchPalette";
 import { SettingsView } from "./components/SettingsView";
@@ -112,6 +113,7 @@ export default function App() {
 
   // Community sync: refresh when other members change shared boards.
   useEffect(() => {
+    const quick = listen("quick-add", () => useStore.setState({ captureOpen: true }));
     const changed = listen<{ boardIds: number[]; unlinked: number[] }>("community-changed", async (e) => {
       const st = useStore.getState();
       await st.refreshNav().catch(() => {});
@@ -125,6 +127,7 @@ export default function App() {
     const status = listen("community-status", () => useStore.getState().refreshCommunity());
     return () => {
       changed.then((f) => f());
+      quick.then((f) => f());
       status.then((f) => f());
     };
   }, []);
@@ -233,6 +236,7 @@ export default function App() {
     s.view === "analytics" ? <AnalyticsView /> :
     s.view === "search" ? <SearchView /> :
     s.view === "workspace" ? <WorkspaceView /> :
+    s.view === "goals" ? <GoalsView /> :
     <HomeView />;
 
   return (

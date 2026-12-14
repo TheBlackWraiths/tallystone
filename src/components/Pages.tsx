@@ -1,6 +1,6 @@
 import {
   ArrowDown, ArrowUp, Bell, BookmarkPlus, CalendarCheck, CheckCheck, CheckCircle2, ChevronLeft, ChevronRight, Circle,
-  Inbox as InboxIcon, Play, Plus, Search as SearchIcon, Trash2, X, Users, Bookmark,
+  AlarmClock, Inbox as InboxIcon, Play, Plus, Search as SearchIcon, Trash2, X, Users, Bookmark,
 } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
 import {
@@ -8,11 +8,11 @@ import {
 } from "../lib/api";
 import { useStore } from "../lib/store";
 import {
-  addDays, cn, DUE_STYLES, dueState, formatDue, formatMinutes, parseDate, PRIORITIES, swatch, SWATCH_NAMES, timeAgo, todayStr,
+  addDays, cn, DUE_STYLES, dueState, formatDue, formatMinutes, formatWhen, parseDate, snoozeTimes, PRIORITIES, swatch, SWATCH_NAMES, timeAgo, todayStr,
 } from "../lib/utils";
 import { AnalyticsPanel } from "./Analytics";
 import { PriorityBars } from "./board/CardItem";
-import { Avatar, Button, EmptyState, Field, IconButton, Input, Select, Tabs, Textarea } from "./ui";
+import { Avatar, Button, EmptyState, Field, IconButton, Input, MenuItem, Popover, Select, Tabs, Textarea } from "./ui";
 
 const Page = ({ children, wide }: { children: React.ReactNode; wide?: boolean }) => (
   <div className="min-h-0 flex-1 overflow-y-auto">
@@ -276,7 +276,42 @@ export function PlannerView() {
 
 // ---------- Inbox (notifications) ----------
 
-const KIND_LABEL: Record<string, string> = { due: "Due", overdue: "Overdue", mention: "Mention", assigned: "Assigned", automation: "Automation", unblocked: "Unblocked" };
+const KIND_LABEL: Record<string, string> = { reminder: "Reminder", due: "Due", overdue: "Overdue", mention: "Mention", assigned: "Assigned", automation: "Automation", unblocked: "Unblocked" };
+
+function SnoozeMenu({ n, onDone }: { n: Notification; onDone: () => void }) {
+  const s = useStore();
+  return (
+    <span onClick={(e) => e.stopPropagation()}>
+      <Popover
+        width="w-48"
+        align="right"
+        trigger={({ toggle }) => (
+          <span role="button" tabIndex={0} onClick={toggle} className="inline-flex h-6 items-center gap-1 rounded px-1.5 text-[11px] text-muted hover:bg-hover hover:text-fg" title="Snooze">
+            <AlarmClock size={13} /> Snooze
+          </span>
+        )}
+      >
+        {(close) => (
+          <div className="p-1">
+            {snoozeTimes().map(([label, t]) => (
+              <MenuItem
+                key={label}
+                onClick={async () => {
+                  close();
+                  await s.run(() => api.snoozeCard(n.cardId!, t, n.id));
+                  s.notify(`Snoozed until ${formatWhen(t)}`);
+                  onDone();
+                }}
+              >
+                {label}
+              </MenuItem>
+            ))}
+          </div>
+        )}
+      </Popover>
+    </span>
+  );
+}
 
 export function InboxView() {
   const s = useStore();
@@ -313,16 +348,24 @@ export function InboxView() {
       {shown.length > 0 && (
         <div className="rounded-xl border border-line bg-panel">
           {shown.map((n) => (
-            <button key={n.id} onClick={() => open(n)} className="flex w-full items-start gap-3 border-b border-line px-4 py-3 text-left last:border-b-0 hover:bg-hover/50">
+            <div
+              key={n.id}
+              role="button"
+              tabIndex={0}
+              onClick={() => open(n)}
+              onKeyDown={(e) => e.key === "Enter" && open(n)}
+              className="flex w-full cursor-pointer items-start gap-3 border-b border-line px-4 py-3 text-left last:border-b-0 hover:bg-hover/50"
+            >
               <span className={cn("mt-1.5 h-2 w-2 shrink-0 rounded-full", n.read ? "bg-transparent" : "bg-accent")} />
               <Bell size={15} className="mt-0.5 shrink-0 text-muted" />
               <span className="min-w-0 flex-1">
                 <span className="block text-[13px] font-medium">{n.title}</span>
                 {n.body && <span className="block truncate text-xs text-muted">{n.body}</span>}
               </span>
+              {n.cardId && ["due", "overdue", "reminder"].includes(n.kind) && <SnoozeMenu n={n} onDone={() => { s.refreshUnread(); load(); }} />}
               <span className="shrink-0 rounded bg-hover px-1.5 py-0.5 text-[11px] text-muted">{KIND_LABEL[n.kind] ?? n.kind}</span>
               <span className="w-16 shrink-0 text-right text-[11px] text-subtle">{timeAgo(n.createdAt)}</span>
-            </button>
+            </div>
           ))}
         </div>
       )}

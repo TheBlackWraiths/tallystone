@@ -140,7 +140,33 @@ pub fn check_reminders(db: State<'_, Db>) -> AppResult<Vec<Notification>> {
     )?;
     let me = db::current_member(&conn);
     let mut created = Vec::new();
+    let now = db::now();
+    let mut push = |conn: &rusqlite::Connection, ok: bool, m: Option<i64>| -> AppResult<()> {
+        if ok && (m.is_none() || m == me) {
+            let id = conn.last_insert_rowid();
+            created.push(conn.query_row(&format!("SELECT {} FROM notifications WHERE id = ?1", Notification::COLS), [id], Notification::from_row)?);
+        }
+        Ok(())
+    };
+    // Custom reminders ("remind me at ..."), optionally repeating.
+    let due_reminders = db::query_cards(&conn, "c.archived = 0 AND c.completed = 0 AND c.remind_at IS NOT NULL AND c.remind_at <= ?1", [now])?;
+    for c in due_reminders {
+        let at = c.remind_at.unwrap_or(now);
+        for m in ops::recipients(&c) {
+            let key = format!("reminder:{}:{}:{at}", c.id, m.unwrap_or(0));
+            let ok = db::notify(&conn, "reminder", &format!("Reminder: {}", c.title), "", Some(c.board_id), Some(c.id), m, Some(key))?;
+            push(&conn, ok, m)?;
+        }
+        let next = crate::commands::look::next_reminder(at, &c.remind_repeat, now);
+        conn.execute("UPDATE cards SET remind_at = ?1 WHERE id = ?2", rusqlite::params![next, c.id])?;
+    }
     for c in cards {
+        // Snoozed due-date alerts come back once the snooze ends.
+        let snooze = match c.snoozed_until {
+            Some(t) if t > now => continue,
+            Some(t) => format!(":s{t}"),
+            None => String::new(),
+        };
         let due = c.due_date.clone().unwrap_or_default();
         let (kind, title) = if due < today {
             ("overdue", format!("Overdue: {}", c.title))
@@ -150,11 +176,9 @@ pub fn check_reminders(db: State<'_, Db>) -> AppResult<Vec<Notification>> {
             ("due", format!("Due {due}: {}", c.title))
         };
         for m in ops::recipients(&c) {
-            let key = format!("{kind}:{}:{}:{today}", c.id, m.unwrap_or(0));
-            if db::notify(&conn, kind, &title, "", Some(c.board_id), Some(c.id), m, Some(key))? && (m.is_none() || m == me) {
-                let id = conn.last_insert_rowid();
-                created.push(conn.query_row(&format!("SELECT {} FROM notifications WHERE id = ?1", Notification::COLS), [id], Notification::from_row)?);
-            }
+            let key = format!("{kind}:{}:{}:{today}{snooze}", c.id, m.unwrap_or(0));
+            let ok = db::notify(&conn, kind, &title, "", Some(c.board_id), Some(c.id), m, Some(key))?;
+            push(&conn, ok, m)?;
         }
     }
     Ok(created)

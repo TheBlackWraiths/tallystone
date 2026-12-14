@@ -7,12 +7,13 @@ mod error;
 mod models;
 mod ops;
 mod sync;
+mod tray;
 mod tunnel;
 mod webhooks;
 
 use api::*;
 use automation::*;
-use commands::{analytics::*, board::*, data::*, dev::*, extras::*, look::*, people::*, workspace::*};
+use commands::{analytics::*, board::*, data::*, dev::*, extras::*, goals::*, look::*, people::*, workspace::*};
 use std::sync::Mutex;
 use tauri::Manager;
 use sync::*;
@@ -64,6 +65,7 @@ pub fn run() {
         .plugin(tauri_plugin_notification::init())
         .plugin(tauri_plugin_updater::Builder::new().build())
         .plugin(tauri_plugin_process::init())
+        .plugin(tauri_plugin_global_shortcut::Builder::new().build())
         .setup(|app| {
             let dir = data_dir(app)?;
             let migrated_from = if std::env::var_os("TALLYSTONE_DATA_DIR").is_some() { None } else { migrate_legacy_data(&dir) };
@@ -81,13 +83,22 @@ pub fn run() {
                 eprintln!("auto backup failed: {e}");
             }
             api::autostart(&conn);
+            let shortcut = sync::meta(&conn, "quickAddShortcut").unwrap_or_else(|| tray::DEFAULT_SHORTCUT.into());
             app.manage(db::Db(Mutex::new(conn)));
+            if let Err(e) = tray::setup(app.handle()) {
+                eprintln!("tray icon unavailable: {e}");
+            }
+            if let Err(e) = tray::register_shortcut(app.handle(), &shortcut) {
+                eprintln!("quick-add shortcut: {e}");
+            }
             sync::start_loop(app.handle().clone());
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
             // board look, covers, templates
             set_board_wallpaper, get_blob, update_board_display, set_card_cover, set_card_template, create_from_template, attachment_image,
+            set_card_reminder, snooze_card, export_ics, tray::set_quick_add_shortcut, tray::get_quick_add_shortcut,
+            list_goals, save_goal, delete_goal, save_key_result, set_key_result_value, delete_key_result, toggle_key_result_card,
             // workspaces & boards
             list_workspaces, create_workspace, rename_workspace, update_workspace, toggle_star_workspace, delete_workspace,
             list_boards, create_board, update_board, update_board_layout, toggle_star_board, archive_board, duplicate_board,

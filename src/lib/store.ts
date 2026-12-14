@@ -5,7 +5,7 @@ import {
 } from "./api";
 import { dueState, errMsg, todayStr } from "./utils";
 
-export type View = "home" | "board" | "templates" | "settings" | "mytasks" | "planner" | "inbox" | "analytics" | "search" | "workspace";
+export type View = "home" | "board" | "templates" | "settings" | "mytasks" | "planner" | "inbox" | "analytics" | "search" | "workspace" | "goals";
 export type DueFilter = "any" | "overdue" | "today" | "week" | "none";
 export type StatusFilter = "all" | "open" | "done";
 

@@ -138,6 +138,7 @@ pub struct Card {
     pub is_template: bool,
     pub remind_at: Option<i64>,
     pub snoozed_until: Option<i64>,
+    pub remind_repeat: String,
 }
 
 impl Card {
@@ -151,7 +152,7 @@ impl Card {
         (SELECT COALESCE(SUM(t.ended_at - t.started_at), 0) / 60000 FROM time_entries t WHERE t.card_id = c.id AND t.ended_at IS NOT NULL), \
         (SELECT t.started_at FROM time_entries t WHERE t.card_id = c.id AND t.ended_at IS NULL LIMIT 1), \
         (SELECT COUNT(*) FROM card_dependencies d JOIN cards x ON x.id = d.depends_on_id WHERE d.card_id = c.id AND x.completed = 0), \
-        c.cover, c.is_template, c.remind_at, c.snoozed_until \
+        c.cover, c.is_template, c.remind_at, c.snoozed_until, c.remind_repeat \
         FROM cards c JOIN lists l ON l.id = c.list_id";
     pub fn from_row(r: &Row) -> rusqlite::Result<Self> {
         Ok(Card {
@@ -185,6 +186,7 @@ impl Card {
             is_template: r.get(25)?,
             remind_at: r.get(26)?,
             snoozed_until: r.get(27)?,
+            remind_repeat: r.get(28)?,
         })
     }
 }

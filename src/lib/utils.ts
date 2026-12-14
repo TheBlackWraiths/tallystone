@@ -67,6 +67,27 @@ export function formatSize(b: number) {
   return `${(b / 1024 / 1024).toFixed(1)} MB`;
 }
 
+/** Common snooze / remind-me times, as [label, epoch ms]. */
+export function snoozeTimes(now = new Date()): [string, number][] {
+  const at = (days: number, hour: number) => {
+    const d = new Date(now);
+    d.setDate(d.getDate() + days);
+    d.setHours(hour, 0, 0, 0);
+    return d.getTime();
+  };
+  const toMonday = ((8 - now.getDay()) % 7) || 7;
+  const evening = at(0, 18);
+  return [
+    ["In 1 hour", now.getTime() + 3_600_000],
+    ...(evening - now.getTime() > 2 * 3_600_000 ? ([["This evening", evening]] as [string, number][]) : []),
+    ["Tomorrow morning", at(1, 9)],
+    ["Next week", at(toMonday, 9)],
+  ];
+}
+
+export const formatWhen = (ms: number) =>
+  new Date(ms).toLocaleString(undefined, { weekday: "short", month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });
+
 export const errMsg = (e: unknown) => (typeof e === "string" ? e : e instanceof Error ? e.message : "Something went wrong");
 
 export const isTyping = (e: KeyboardEvent) => {
