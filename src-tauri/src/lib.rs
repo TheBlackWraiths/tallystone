@@ -71,6 +71,7 @@ pub fn run() {
             let dir = data_dir(app)?;
             let migrated_from = if std::env::var_os("TALLYSTONE_DATA_DIR").is_some() { None } else { migrate_legacy_data(&dir) };
             std::fs::create_dir_all(&dir)?;
+            sync::install_crash_hook(dir.join("crash.txt"));
             let path = dir.join("data.db");
             let conn = db::open(&path)?;
             sync::install_change_hook(&conn);
@@ -100,7 +101,8 @@ pub fn run() {
             // board look, covers, templates
             set_board_wallpaper, get_blob, update_board_display, set_card_cover, set_card_template, create_from_template, attachment_image,
             digest::get_digest, digest::save_digest, digest::send_digest_now, digest::preview_digest,
-            reply_comment, toggle_reaction, sync::community_presence, sync::community_activity, sync::community_select, sync::community_add, sync::community_board_access, sync::community_set_board_access,
+            reply_comment, toggle_reaction, sync::community_presence, sync::community_activity, sync::community_select, sync::community_add, sync::community_extra, sync::community_mobile_link,
+            sync::discord_register, sync::get_crash_reports, sync::set_crash_reports, sync::card_code, sync::board_list_uids, sync::community_board_access, sync::community_set_board_access,
             sync::community_modlog, sync::community_settings, sync::community_set_approval, sync::community_pending, sync::community_review_join,
             set_card_reminder, snooze_card, export_ics, tray::set_quick_add_shortcut, tray::get_quick_add_shortcut,
             list_goals, save_goal, delete_goal, save_key_result, set_key_result_value, delete_key_result, toggle_key_result_card,

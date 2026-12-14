@@ -1441,6 +1441,11 @@ pub fn start_loop(app: AppHandle) {
             }
         };
     }
+    let crash_app = app.clone();
+    std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_secs(15));
+        send_crash_report(&crash_app);
+    });
     std::thread::spawn(move || loop {
         let list = app.state::<Db>().conn().map(|c| communities(&c)).unwrap_or_default();
         let live = LIVE_SET.lock().map(|l| !list.is_empty() && list.iter().all(|c| l.contains(c))).unwrap_or(false);
@@ -2069,6 +2074,128 @@ pub async fn community_review_join(db: State<'_, Db>, uid: String, approve: bool
     let action = if approve { "approve" } else { "deny" };
     api(&db, "POST", format!("/api/v1/pending/{uid}/{action}"), Some(json!({}))).await?;
     Ok(())
+}
+
+/// Server extras (calendar feed, webhooks, GitHub, Discord, email, crash reports)
+/// are plain API calls; only these paths may be used.
+#[tauri::command]
+pub async fn community_extra(db: State<'_, Db>, method: String, path: String, body: Option<Value>) -> AppResult<Value> {
+    const ALLOWED: &[&str] = &["/api/v1/extras", "/api/v1/hooks", "/api/v1/me/feed", "/api/v1/crashes", "/api/v1/me"];
+    if !ALLOWED.iter().any(|p| path == *p || path.starts_with(&format!("{p}/"))) || path.contains("..") {
+        return Err(bad("Not allowed"));
+    }
+    let m: &'static str = match method.as_str() {
+        "GET" => "GET",
+        "POST" => "POST",
+        "PATCH" => "PATCH",
+        "DELETE" => "DELETE",
+        _ => return Err(bad("Not allowed")),
+    };
+    api(&db, m, path, body).await
+}
+
+/// Link that opens the phone-friendly page signed in as you.
+#[tauri::command]
+pub fn community_mobile_link(db: State<'_, Db>) -> AppResult<String> {
+    let conn = db.conn()?;
+    let sess = session(&conn).ok_or_else(|| bad("Not connected to a community"))?;
+    if meta(&conn, "peer").is_some() {
+        return Err(bad("The phone page needs a community server with a web address"));
+    }
+    Ok(format!("{}/m#t={}", sess.url.trim_end_matches('/'), sess.token))
+}
+
+/// Register the /tally slash command with Discord (the bot token is used once and not stored).
+#[tauri::command]
+pub async fn discord_register(app_id: String, bot_token: String) -> AppResult<()> {
+    if app_id.trim().is_empty() || !app_id.trim().chars().all(|c| c.is_ascii_digit()) {
+        return Err(bad("The Application ID is a long number from the Discord developer portal"));
+    }
+    let body = json!([{
+        "name": "tally", "description": "Tallystone board", "type": 1,
+        "options": [
+            { "type": 1, "name": "add", "description": "Add a card", "options": [{ "type": 3, "name": "title", "description": "Card title", "required": true }] },
+            { "type": 1, "name": "list", "description": "Show open cards" }
+        ]
+    }]);
+    let url = format!("https://discord.com/api/v10/applications/{}/commands", app_id.trim());
+    let token = bot_token.trim().to_string();
+    blocking(move || {
+        ureq::put(&url)
+            .set("Authorization", &format!("Bot {token}"))
+            .timeout(Duration::from_secs(15))
+            .send_json(body)
+            .map(|_| ())
+            .map_err(|e| match e {
+                ureq::Error::Status(401, _) => bad("Discord rejected the bot token"),
+                ureq::Error::Status(code, r) => bad(format!("Discord said {code}: {}", r.into_string().unwrap_or_default())),
+                e => bad(format!("Couldn't reach Discord: {e}")),
+            })
+    })
+    .await
+}
+
+/// Shared lists of a board with their global ids (for picking where integrations add cards).
+#[tauri::command]
+pub fn board_list_uids(db: State<'_, Db>, board_uid: String) -> AppResult<Vec<Value>> {
+    let conn = db.conn()?;
+    let mut st = conn.prepare(
+        "SELECT l.uid, l.name FROM lists l JOIN boards b ON b.id = l.board_id WHERE b.uid = ?1 AND l.uid IS NOT NULL AND l.archived = 0 ORDER BY l.position",
+    )?;
+    let v = st.query_map([board_uid], |r| Ok(json!({ "uid": r.get::<_, String>(0)?, "name": r.get::<_, String>(1)? })))?.collect::<Result<_, _>>()?;
+    Ok(v)
+}
+
+/// Card code used to link GitHub pull requests (TS- plus the start of the card's id).
+#[tauri::command]
+pub fn card_code(db: State<'_, Db>, card_id: i64) -> AppResult<Option<String>> {
+    let conn = db.conn()?;
+    let uid: Option<String> = conn.query_row("SELECT uid FROM cards WHERE id = ?1", [card_id], |r| r.get(0)).optional()?.flatten();
+    Ok(uid.map(|u| format!("TS-{}", &u[..8.min(u.len())])))
+}
+
+static CRASH_FILE: OnceLock<std::path::PathBuf> = OnceLock::new();
+
+/// Write a crash note on panic so it can be sent to your community next time.
+pub fn install_crash_hook(path: std::path::PathBuf) {
+    let _ = CRASH_FILE.set(path.clone());
+    let prev = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        let msg = format!("{info}\n\n{}", std::backtrace::Backtrace::force_capture());
+        let _ = std::fs::write(&path, msg.chars().take(8000).collect::<String>());
+        prev(info);
+    }));
+}
+
+#[tauri::command]
+pub fn get_crash_reports(db: State<'_, Db>) -> AppResult<bool> {
+    Ok(raw_meta(&*db.conn()?, "crashReports").as_deref() == Some("1"))
+}
+
+#[tauri::command]
+pub fn set_crash_reports(db: State<'_, Db>, on: bool) -> AppResult<()> {
+    set_raw_meta(&*db.conn()?, "crashReports", if on { "1" } else { "0" })
+}
+
+/// Send a crash from the last run to your first community, if you allowed it.
+fn send_crash_report(app: &AppHandle) {
+    let Some(path) = CRASH_FILE.get() else { return };
+    let Ok(message) = std::fs::read_to_string(path) else { return };
+    let state = app.state::<Db>();
+    let sess = {
+        let Ok(conn) = state.conn() else { return };
+        if raw_meta(&conn, "crashReports").as_deref() != Some("1") {
+            return;
+        }
+        let Some(cid) = communities(&conn).first().copied() else { return };
+        let _c = InCommunity::new(cid);
+        session(&conn)
+    };
+    let Some(sess) = sess else { return };
+    let body = json!({ "version": app.package_info().version.to_string(), "os": std::env::consts::OS, "message": message });
+    if http("POST", &format!("{}/api/v1/crash", sess.url), Some(&sess.token), Some(body)).is_ok() {
+        let _ = std::fs::remove_file(path);
+    }
 }
 
 /// Recent changes on shared boards, newest first.

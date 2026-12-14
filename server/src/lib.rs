@@ -5,6 +5,7 @@
 //! Run it standalone (`tallystone-server`) or embedded inside the desktop app.
 
 pub mod store;
+mod extras;
 
 use rusqlite::Connection;
 use serde::Deserialize;
@@ -215,6 +216,7 @@ pub fn start(cfg: &Config) -> Result<Running, String> {
             })
         })
         .collect();
+    extras::digest_loop(ctx.clone());
     Ok(Running { server, ctx, threads, port })
 }
 
@@ -224,14 +226,18 @@ pub fn start(cfg: &Config) -> Result<Running, String> {
 struct Reply {
     status: u16,
     body: String,
-    html: bool,
+    ctype: &'static str,
 }
 
+const JSON: &str = "application/json";
+const HTML: &str = "text/html; charset=utf-8";
+const ICS: &str = "text/calendar; charset=utf-8";
+
 fn ok(v: Value) -> Reply {
-    Reply { status: 200, body: v.to_string(), html: false }
+    Reply { status: 200, body: v.to_string(), ctype: JSON }
 }
 fn err(status: u16, msg: &str) -> Reply {
-    Reply { status, body: json!({ "error": msg }).to_string(), html: false }
+    Reply { status, body: json!({ "error": msg }).to_string(), ctype: JSON }
 }
 
 fn header(req: &Request, name: &str) -> Option<String> {
@@ -265,7 +271,7 @@ fn handle(ctx: &Ctx, mut req: Request) {
         }
         reply
     };
-    let ctype = if reply.html { "text/html; charset=utf-8" } else { "application/json" };
+    let ctype = reply.ctype;
     let resp = Response::from_string(reply.body)
         .with_status_code(reply.status)
         .with_header(Header::from_bytes("Content-Type", ctype).unwrap());
@@ -422,7 +428,7 @@ fn page(title: &str, inner: &str) -> Reply {
          <body><main>{inner}</main></body></html>",
         t = esc(title)
     );
-    Reply { status: 200, body, html: true }
+    Reply { status: 200, body, ctype: HTML }
 }
 
 #[derive(Deserialize)]
@@ -496,6 +502,9 @@ struct ProfileReq {
     avatar: Option<String>,
     #[serde(default)]
     bio: Option<String>,
+    /// Address for the daily email digest ("" to stop).
+    #[serde(default)]
+    email: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -527,6 +536,9 @@ fn route(ctx: &Ctx, req: &Request, method: &Method, path: &str, body: &str) -> R
     };
     let conn = &*conn;
     let seg: Vec<&str> = path.split('/').filter(|s| !s.is_empty()).collect();
+    if let Some(r) = extras::route(ctx, conn, req, method, &seg, body) {
+        return r.unwrap_or_else(|e| e);
+    }
     let result: Result<Reply, Reply> = (|| {
         match (method, seg.as_slice()) {
             (Method::Get, []) => {
@@ -567,7 +579,8 @@ fn route(ctx: &Ctx, req: &Request, method: &Method, path: &str, body: &str) -> R
             }
             (Method::Get, ["api", "v1", "me"]) => {
                 let u = auth_any(conn, req)?;
-                Ok(ok(json!({ "user": u, "community": { "name": store::community_name(conn), "version": VERSION } })))
+                let email: String = conn.query_row("SELECT email FROM users WHERE uid = ?1", [&u.uid], |r| r.get(0)).unwrap_or_default();
+                Ok(ok(json!({ "user": u, "email": email, "community": { "name": store::community_name(conn), "version": VERSION } })))
             }
             (Method::Patch, ["api", "v1", "me"]) => {
                 let u = auth(conn, req)?;
@@ -581,6 +594,12 @@ fn route(ctx: &Ctx, req: &Request, method: &Method, path: &str, body: &str) -> R
                 }
                 if let Some(c) = r.color.as_deref().filter(|c| c.len() <= 20) {
                     conn.execute("UPDATE users SET color = ?1 WHERE uid = ?2", [c, &u.uid]).map_err(db)?;
+                }
+                if let Some(e) = r.email.as_deref().map(str::trim) {
+                    if !e.is_empty() && (!e.contains('@') || e.len() > 200 || e.contains(char::is_whitespace)) {
+                        return Err(err(400, "That doesn't look like an email address"));
+                    }
+                    conn.execute("UPDATE users SET email = ?1 WHERE uid = ?2", [e, &u.uid]).map_err(db)?;
                 }
                 if let Some(b) = r.bio.as_deref() {
                     let b: String = b.chars().take(160).collect();

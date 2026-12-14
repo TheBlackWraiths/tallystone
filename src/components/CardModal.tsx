@@ -106,6 +106,7 @@ export function CardModal() {
                   in <span className="font-medium text-fg">{board.board.name}</span> / <span className="font-medium text-fg">{d.listName}</span>
                   {card.archived && <span className="ml-2 rounded bg-hover px-1.5 py-0.5">Archived</span>}
                   {!canEdit && <span className="ml-2 rounded bg-hover px-1.5 py-0.5">View only</span>}
+                  <CardCode boardId={board.board.id} cardId={card.id} />
                 </p>
               </div>
               <TimerButton cardId={card.id} started={card.timerStarted} disabled={!canEdit} onChange={() => Promise.all([load(), s.reloadBoard(), s.refreshTimer()])} />
@@ -1316,5 +1317,26 @@ function LabelPicker({ boardId, labels, selected, onToggle, onChanged }: {
       {labels.length > 0 && <MenuSeparator />}
       <MenuItem icon={Plus} onClick={() => startEdit("new")}>Create label</MenuItem>
     </>
+  );
+}
+
+/** Code for linking GitHub pull requests to a shared card (click to copy). */
+function CardCode({ boardId, cardId }: { boardId: number; cardId: number }) {
+  const shared = useStore((s) => !!s.community?.linkedBoardIds.includes(boardId));
+  const notify = useStore((s) => s.notify);
+  const [code, setCode] = useState<string | null>(null);
+  useEffect(() => {
+    if (shared) api.cardCode(cardId).then(setCode).catch(() => setCode(null));
+  }, [shared, cardId]);
+  if (!shared || !code) return null;
+  return (
+    <button
+      type="button"
+      title="Card code: put it in a GitHub pull request to link it here. Click to copy."
+      onClick={() => navigator.clipboard.writeText(code).then(() => notify(`Copied ${code}`))}
+      className="ml-2 rounded bg-hover px-1.5 py-0.5 font-mono text-[11px] hover:text-fg"
+    >
+      {code}
+    </button>
   );
 }

@@ -120,6 +120,7 @@ pub fn open(dir: &Path) -> rusqlite::Result<Connection> {
     let conn = Connection::open(dir.join("community.db"))?;
     conn.execute_batch("PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL; PRAGMA foreign_keys = ON;")?;
     conn.execute_batch(SCHEMA)?;
+    conn.execute_batch(crate::extras::SCHEMA)?;
     // Columns added after the first release.
     let cols: Vec<String> = conn.prepare("PRAGMA table_info(users)")?.query_map([], |r| r.get(1))?.collect::<Result<_, _>>()?;
     for (col, ddl) in [
@@ -128,6 +129,8 @@ pub fn open(dir: &Path) -> rusqlite::Result<Connection> {
         ("bio", "ALTER TABLE users ADD COLUMN bio TEXT NOT NULL DEFAULT ''"),
         ("device_hash", "ALTER TABLE users ADD COLUMN device_hash TEXT"),
         ("status", "ALTER TABLE users ADD COLUMN status TEXT NOT NULL DEFAULT 'active'"),
+        ("email", "ALTER TABLE users ADD COLUMN email TEXT NOT NULL DEFAULT ''"),
+        ("feed_token", "ALTER TABLE users ADD COLUMN feed_token TEXT"),
     ] {
         if !cols.iter().any(|c| c == col) {
             conn.execute_batch(ddl)?;

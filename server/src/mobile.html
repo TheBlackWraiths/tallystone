@@ -1,0 +1,154 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="theme-color" content="#111111">
+<title>Tallystone</title>
+<style>
+  :root { color-scheme: dark; --bg:#111; --panel:#181818; --card:#202020; --line:#2c2c2c; --muted:#9a9a9a; --fg:#ececec; --accent:#3b82f6; }
+  * { box-sizing: border-box; }
+  body { margin:0; background:var(--bg); color:var(--fg); font:15px/1.45 system-ui,-apple-system,Segoe UI,sans-serif; -webkit-tap-highlight-color:transparent; }
+  header { position:sticky; top:0; z-index:2; display:flex; gap:8px; align-items:center; padding:12px 14px calc(12px); padding-top:max(12px, env(safe-area-inset-top)); background:rgba(17,17,17,.92); backdrop-filter:blur(8px); border-bottom:1px solid var(--line); }
+  header h1 { font-size:16px; margin:0; flex:1; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+  select, input, button { font:inherit; color:inherit; }
+  select { background:var(--panel); border:1px solid var(--line); border-radius:8px; padding:6px 8px; max-width:55vw; }
+  main { padding:12px; display:flex; flex-direction:column; gap:12px; padding-bottom:calc(24px + env(safe-area-inset-bottom)); }
+  .list { background:var(--panel); border:1px solid var(--line); border-radius:12px; overflow:hidden; }
+  .list > h2 { font-size:14px; margin:0; padding:10px 12px; display:flex; justify-content:space-between; cursor:pointer; }
+  .list > h2 span { color:var(--muted); font-weight:500; }
+  .cards { display:flex; flex-direction:column; gap:6px; padding:0 8px 8px; }
+  .card { background:var(--card); border:1px solid var(--line); border-radius:9px; padding:10px; display:flex; gap:10px; align-items:flex-start; }
+  .card .t { flex:1; min-width:0; word-wrap:break-word; }
+  .card .t small { display:block; color:var(--muted); margin-top:2px; }
+  .card.done .t { color:var(--muted); text-decoration:line-through; }
+  .card .desc { display:none; color:var(--muted); white-space:pre-wrap; margin-top:6px; font-size:13px; }
+  .card.open .desc { display:block; }
+  .check { width:22px; height:22px; flex:none; border-radius:50%; border:2px solid #555; background:none; padding:0; }
+  .done .check { background:var(--accent); border-color:var(--accent); }
+  form.add { display:flex; gap:6px; padding:0 8px 10px; }
+  form.add input { flex:1; min-width:0; background:var(--card); border:1px solid var(--line); border-radius:8px; padding:8px 10px; }
+  form.add button, .btn { background:var(--accent); border:0; border-radius:8px; padding:8px 12px; color:#fff; font-weight:600; }
+  .collapsed .cards, .collapsed form { display:none; }
+  .msg { color:var(--muted); text-align:center; padding:40px 20px; }
+  .msg code { display:block; margin-top:12px; color:var(--fg); }
+</style>
+</head>
+<body>
+<header><h1 id="title">Tallystone</h1><select id="board" hidden></select></header>
+<main id="main"><p class="msg">Loading…</p></main>
+<script>
+(() => {
+  const $ = (id) => document.getElementById(id);
+  const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
+  const fromHash = new URLSearchParams(location.hash.slice(1)).get("t");
+  if (fromHash) { localStorage.setItem("ts-token", fromHash); history.replaceState(null, "", location.pathname); }
+  const token = localStorage.getItem("ts-token");
+  const main = $("main");
+  if (!token) {
+    main.innerHTML = '<p class="msg">Open this page from the link in Tallystone on your computer: <b>Settings → Community → Open on your phone</b>.</p>';
+    return;
+  }
+  const api = async (method, path, body) => {
+    const r = await fetch(path, { method, headers: { "Content-Type": "application/json", Authorization: "Bearer " + token }, body: body ? JSON.stringify(body) : undefined });
+    const j = await r.json().catch(() => ({}));
+    if (!r.ok) throw new Error(j.error || "HTTP " + r.status);
+    return j;
+  };
+  const rid = () => [...crypto.getRandomValues(new Uint8Array(16))].map((b) => b.toString(16).padStart(2, "0")).join("");
+  let board = localStorage.getItem("ts-board") || "";
+  let items = new Map(), cursor = 0, readOnly = false;
+  const closed = new Set(JSON.parse(localStorage.getItem("ts-closed") || "[]"));
+
+  async function pull() {
+    for (let i = 0; i < 50; i++) {
+      const r = await api("POST", "/api/v1/sync", { boards: { [board]: cursor }, changes: [] });
+      readOnly = r.access?.[board] === "view";
+      for (const e of r.changes) if (e.boardUid === board) items.set(e.kind + ":" + e.uid, e);
+      cursor = r.boards?.[board] ?? cursor;
+      if (!r.more) return r;
+    }
+  }
+  function live(kind) { return [...items.values()].filter((e) => e.kind === kind && !e.deleted && !e.data.archived); }
+  function render() {
+    const lists = live("list").sort((a, b) => (a.data.position ?? 0) - (b.data.position ?? 0));
+    const cards = live("card").filter((c) => !c.data.isTemplate);
+    if (!lists.length) { main.innerHTML = '<p class="msg">This board has no lists yet.</p>'; return; }
+    main.innerHTML = lists.map((l) => {
+      const mine = cards.filter((c) => c.data.listUid === l.uid).sort((a, b) => (a.data.position ?? 0) - (b.data.position ?? 0));
+      return `<section class="list ${closed.has(l.uid) ? "collapsed" : ""}" data-list="${l.uid}">
+        <h2 data-toggle="${l.uid}">${esc(l.data.name)} <span>${mine.length}</span></h2>
+        <div class="cards">${mine.map((c) => `<div class="card ${c.data.completed ? "done" : ""}" data-card="${c.uid}">
+          ${readOnly ? "" : `<button class="check" data-check="${c.uid}" aria-label="Mark done"></button>`}
+          <div class="t">${esc(c.data.title)}${c.data.dueDate ? `<small>Due ${esc(String(c.data.dueDate).slice(0, 10))}</small>` : ""}
+          ${c.data.description ? `<div class="desc">${esc(c.data.description)}</div>` : ""}</div></div>`).join("")}</div>
+        ${readOnly ? "" : `<form class="add" data-add="${l.uid}"><input placeholder="Add a card" maxlength="300"><button>Add</button></form>`}
+      </section>`;
+    }).join("");
+  }
+  async function send(change) {
+    const r = await api("POST", "/api/v1/sync", { boards: {}, changes: [change] });
+    const res = r.results?.[0];
+    if (res && !res.ok && res.error !== "stale") alert(res.error);
+    await pull(); render();
+  }
+  main.addEventListener("click", (e) => {
+    const t = e.target.closest("[data-toggle],[data-check],[data-card]");
+    if (!t) return;
+    if (t.dataset.toggle) {
+      const id = t.dataset.toggle;
+      closed.has(id) ? closed.delete(id) : closed.add(id);
+      localStorage.setItem("ts-closed", JSON.stringify([...closed]));
+      render();
+    } else if (t.dataset.check) {
+      const c = items.get("card:" + t.dataset.check);
+      const done = !c.data.completed;
+      send({ kind: "card", uid: c.uid, boardUid: board, data: { ...c.data, completed: done, completedAt: done ? Date.now() : null }, updatedAt: Date.now() });
+    } else {
+      t.classList.toggle("open");
+    }
+  });
+  main.addEventListener("submit", (e) => {
+    e.preventDefault();
+    const f = e.target.closest("[data-add]"), input = f.querySelector("input"), title = input.value.trim();
+    if (!title) return;
+    const list = f.dataset.add;
+    const pos = Math.max(-1, ...live("card").filter((c) => c.data.listUid === list).map((c) => c.data.position ?? 0)) + 1;
+    input.value = "";
+    send({ kind: "card", uid: rid(), boardUid: board, data: { listUid: list, title, description: "", priority: 0, position: pos, createdAt: Date.now(), completed: false, archived: false }, updatedAt: Date.now() });
+  });
+  $("board").addEventListener("change", async (e) => {
+    board = e.target.value; localStorage.setItem("ts-board", board);
+    items = new Map(); cursor = 0; main.innerHTML = '<p class="msg">Loading…</p>';
+    await pull(); render();
+  });
+  async function watch() {
+    let since = 0;
+    for (;;) {
+      try {
+        const w = await api("GET", "/api/v1/wait?since=" + since);
+        if (since && w.version !== since && board) { await pull(); render(); }
+        since = w.version;
+      } catch { await new Promise((r) => setTimeout(r, 5000)); }
+    }
+  }
+  (async () => {
+    try {
+      const me = await api("GET", "/api/v1/me");
+      $("title").textContent = me.community?.name || "Tallystone";
+      const r = await api("POST", "/api/v1/sync", { boards: {}, changes: [] });
+      const boards = r.shared || [];
+      if (!boards.length) { main.innerHTML = '<p class="msg">No shared boards yet.</p>'; return; }
+      if (!boards.some((b) => b.uid === board)) board = boards[0].uid;
+      const sel = $("board");
+      sel.innerHTML = boards.map((b) => `<option value="${b.uid}" ${b.uid === board ? "selected" : ""}>${esc(b.name)}</option>`).join("");
+      sel.hidden = false;
+      await pull(); render(); watch();
+    } catch (err) {
+      main.innerHTML = `<p class="msg">${esc(err.message)}<br><br><button class="btn" onclick="localStorage.removeItem('ts-token');location.reload()">Sign out</button></p>`;
+    }
+  })();
+})();
+</script>
+</body>
+</html>

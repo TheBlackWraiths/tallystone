@@ -4,6 +4,7 @@ import { api, type CommunityActivity, type CommunityBan, type CommunityInvite, t
 import { useStore } from "../lib/store";
 import { cn, errMsg, timeAgo } from "../lib/utils";
 import { Card, Dot, Page } from "./settings/kit";
+import { ServerExtras } from "./ServerExtras";
 import { Avatar, Button, IconButton, Input, MenuItem, MenuSeparator, Popover, Select, Toggle } from "./ui";
 
 const ROLES: [CommunityRole, string][] = [["owner", "Owner"], ["admin", "Admin"], ["member", "Member"], ["viewer", "Viewer"]];
@@ -329,6 +330,7 @@ function Connected() {
         </Panel>
       )}
       {!c.revoked && <ActivityFeed />}
+      {!c.revoked && <ServerExtras isAdmin={isAdmin} />}
       {!c.revoked && isAdmin && <Bans key={bansKey} />}
       {!c.revoked && isAdmin && <ModLog />}
       <div className="flex justify-end gap-2 py-4">
