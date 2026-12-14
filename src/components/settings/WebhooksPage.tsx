@@ -5,6 +5,7 @@ import { useStore } from "../../lib/store";
 import { cn, timeAgo } from "../../lib/utils";
 import { Button, IconButton, Input, Modal, Toggle } from "../ui";
 import { Card, Dot, Page } from "./kit";
+import { t as tr } from "../../lib/i18n";
 
 const EVENTS: [string, string, string][] = [
   ["card.created", "Card created", "A new card is added"],
@@ -102,7 +103,7 @@ function TestButton({ id, onDone }: { id: number; onDone: () => void }) {
         {state.ok ? `Delivered · ${state.durationMs} ms` : state.status}
       </span>
     );
-  return <Button size="sm" icon={Send} className="press" onClick={run}>Send test</Button>;
+  return <Button size="sm" icon={Send} className="press" onClick={run}>{tr("Send test")}</Button>;
 }
 
 function History({ hook }: { hook: Webhook }) {
@@ -414,7 +415,7 @@ function DigestCard() {
           </select>
           <span className="flex-1" />
           <Button size="sm" variant="ghost" onClick={async () => setPreview(await api.previewDigest(cfg.frequency, cfg.workspaceId))}>Preview</Button>
-          <Button size="sm" icon={busy ? Loader2 : Send} disabled={busy || !/^https?:\/\//.test(cfg.url)} onClick={test}>Send now</Button>
+          <Button size="sm" icon={busy ? Loader2 : Send} disabled={busy || !/^https?:\/\//.test(cfg.url)} onClick={test}>{tr("Send now")}</Button>
         </div>
         {preview && <pre className="anim-drop max-h-64 overflow-auto whitespace-pre-wrap rounded-lg border border-line bg-card p-3 text-xs text-muted">{preview}</pre>}
       </div>
@@ -432,12 +433,12 @@ export function WebhooksPage() {
   return (
     <Page
       icon={Plug}
-      title="Integrations"
+      title={tr("Integrations")}
       description="Send board updates to Discord, Slack or your own tools, and script Tallystone locally."
       actions={<Button variant="primary" icon={Plus} className="press" onClick={() => setEditing("new")}>Add webhook</Button>}
     >
       <DigestCard />
-      <Card title="Webhooks" description="A webhook is a web address another app gives you. Tallystone posts a message to it whenever something you choose happens.">
+      <Card title={tr("Webhooks")} description="A webhook is a web address another app gives you. Tallystone posts a message to it whenever something you choose happens.">
         <HowItWorks />
         <div className="space-y-2 pb-4">
           {hooks === null && <div className="shimmer h-16 rounded-xl" />}

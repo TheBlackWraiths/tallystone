@@ -4,6 +4,7 @@ import { api, type Goal, type KeyResult, type TaskRow } from "../lib/api";
 import { useStore } from "../lib/store";
 import { cn, formatDue, swatch, SWATCH_NAMES } from "../lib/utils";
 import { Button, EmptyState, Field, IconButton, Input, MenuItem, Modal, Popover, Select, Textarea } from "./ui";
+import { t as tr } from "../lib/i18n";
 
 const RING: Record<string, string> = {
   slate: "#737373", red: "#ef4444", amber: "#f59e0b", emerald: "#10b981", sky: "#0ea5e9", violet: "#8b5cf6", rose: "#f43f5e", teal: "#14b8a6",
@@ -197,14 +198,14 @@ function GoalDialog({ workspaceId, goal, onClose, onSaved }: { workspaceId: numb
       open
       onClose={onClose}
       title={goal ? "Edit goal" : "New goal"}
-      footer={<><Button variant="ghost" onClick={onClose}>Cancel</Button><Button variant="primary" onClick={save} disabled={!title.trim()}>Save</Button></>}
+      footer={<><Button variant="ghost" onClick={onClose}>{tr("Cancel")}</Button><Button variant="primary" onClick={save} disabled={!title.trim()}>{tr("Save")}</Button></>}
     >
       <div className="space-y-4 p-5">
         <Field label="Objective"><Input value={title} onChange={(e) => setTitle(e.target.value)} placeholder="Launch the mobile beta" autoFocus /></Field>
         <Field label="Why it matters"><Textarea rows={2} value={desc} onChange={(e) => setDesc(e.target.value)} /></Field>
         <div className="grid grid-cols-2 gap-4">
           <Field label="Target date"><Input type="date" value={due} onChange={(e) => setDue(e.target.value)} /></Field>
-          <Field label="Color">
+          <Field label={tr("Color")}>
             <div className="flex flex-wrap gap-1.5 pt-1">
               {SWATCH_NAMES.map((c) => (
                 <button key={c} onClick={() => setColor(c)} title={c} className={cn("flex h-6 w-6 items-center justify-center rounded-full", swatch(c))}>
@@ -239,7 +240,7 @@ function KeyResultDialog({ goal, kr, onClose, onSaved }: { goal: Goal; kr: KeyRe
       open
       onClose={onClose}
       title={kr ? "Edit key result" : `Key result for “${goal.title}”`}
-      footer={<><Button variant="ghost" onClick={onClose}>Cancel</Button><Button variant="primary" onClick={save} disabled={!title.trim()}>Save</Button></>}
+      footer={<><Button variant="ghost" onClick={onClose}>{tr("Cancel")}</Button><Button variant="primary" onClick={save} disabled={!title.trim()}>{tr("Save")}</Button></>}
     >
       <div className="space-y-4 p-5">
         <Field label="Key result"><Input value={title} onChange={(e) => setTitle(e.target.value)} placeholder="Reach 500 beta testers" autoFocus /></Field>
@@ -251,7 +252,7 @@ function KeyResultDialog({ goal, kr, onClose, onSaved }: { goal: Goal; kr: KeyRe
         </Field>
         {kind === "number" ? (
           <div className="grid grid-cols-4 gap-3">
-            <Field label="Start"><Input type="number" value={start} onChange={(e) => setStart(e.target.value)} /></Field>
+            <Field label={tr("Start")}><Input type="number" value={start} onChange={(e) => setStart(e.target.value)} /></Field>
             <Field label="Current"><Input type="number" value={current} onChange={(e) => setCurrent(e.target.value)} /></Field>
             <Field label="Target"><Input type="number" value={target} onChange={(e) => setTarget(e.target.value)} /></Field>
             <Field label="Unit"><Input value={unit} onChange={(e) => setUnit(e.target.value)} placeholder="%" /></Field>
@@ -286,7 +287,7 @@ function LinkCardsDialog({ kr, onClose }: { kr: KeyResult; onClose: () => void }
     });
   };
   return (
-    <Modal open onClose={onClose} title={`Cards for “${kr.title}”`} width="max-w-lg" footer={<Button variant="primary" onClick={onClose}>Done</Button>}>
+    <Modal open onClose={onClose} title={`Cards for “${kr.title}”`} width="max-w-lg" footer={<Button variant="primary" onClick={onClose}>{tr("Done")}</Button>}>
       <div className="border-b border-line px-4 py-2.5">
         <Input value={q} onChange={(e) => setQ(e.target.value)} placeholder="Search cards…" autoFocus />
       </div>

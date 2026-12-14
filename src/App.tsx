@@ -19,6 +19,7 @@ import { ConfirmDialog, HomeView, NewBoardDialog, ShortcutsModal, TemplatesView 
 import { api, type BoardViewKind, type Presence } from "./lib/api";
 import { bindings, comboFromEvent, SHORTCUT_DEFS } from "./lib/shortcuts";
 import { THEME_TOKENS, useStore } from "./lib/store";
+import { Tour } from "./components/Tour";
 import { ACCENTS, isTyping } from "./lib/utils";
 
 function useSystemDark() {
@@ -276,6 +277,7 @@ export default function App() {
       <ConfirmDialog />
       <ContextMenuHost />
       <UpdateBanner />
+      <Tour />
 
       {s.toast && (
         <div key={s.toast} className="anim-rise fixed bottom-5 left-1/2 z-[60] flex -translate-x-1/2 items-center gap-3 rounded-lg border border-line-strong bg-card py-2 pl-4 pr-2 text-[13px] shadow-lg shadow-black/25">

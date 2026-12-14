@@ -4,6 +4,7 @@ import { THEME_PRESETS, THEME_TOKENS, useStore, type CustomTheme, type Settings,
 import { ACCENTS, cn } from "../../lib/utils";
 import { Button } from "../ui";
 import { BoolSetting, Card, Page, Row, Segmented } from "./kit";
+import { language, LANGUAGES, setLanguage, t as tr } from "../../lib/i18n";
 
 const DARK = THEME_PRESETS.Graphite.colors;
 const LIGHT: CustomTheme["colors"] = { app: "#fafafa", panel: "#ffffff", card: "#ffffff", hover: "#f0f0f0", line: "#e5e5e5", "line-strong": "#d4d4d4", fg: "#171717", muted: "#525252", subtle: "#a3a3a3", accent: "#171717" };
@@ -88,7 +89,7 @@ function CustomEditor() {
   const activePreset = Object.entries(THEME_PRESETS).find(([, p]) => JSON.stringify(p) === JSON.stringify(ct))?.[0];
   return (
     <Card
-      title="Custom colors"
+      title={tr("Custom colors")}
       description="Change any color. Updates apply instantly across the app."
       actions={
         <div className="flex gap-1">
@@ -161,13 +162,26 @@ function CustomEditor() {
 export function AppearancePage() {
   const { settings, setSetting } = useStore();
   return (
-    <Page icon={Palette} title="Appearance" description="Pick a theme or design your own, and tune how dense the app feels.">
-      <Card title="Theme">
+    <Page icon={Palette} title={tr("Appearance")} description="Pick a theme or design your own, and tune how dense the app feels.">
+      <Card title={tr("Language")} description="Menus and common buttons are translated; anything not translated yet stays in English.">
+        <div className="flex flex-wrap gap-2 pb-4 pt-1">
+          {LANGUAGES.map((l) => (
+            <button
+              key={l.id}
+              onClick={() => l.id !== language() && setLanguage(l.id)}
+              className={cn("h-8 rounded-lg border px-3 text-[13px] transition-colors", l.id === language() ? "border-accent bg-accent/10 font-medium" : "border-line text-muted hover:bg-hover/40 hover:text-fg")}
+            >
+              {l.name}
+            </button>
+          ))}
+        </div>
+      </Card>
+      <Card title={tr("Theme")}>
         <div className="grid grid-cols-4 gap-3 pb-4 pt-2">
-          <ThemeTile id="dark" label="Dark" icon={Moon} colors={DARK} />
-          <ThemeTile id="light" label="Light" icon={Sun} colors={LIGHT} />
-          <ThemeTile id="system" label="System" icon={Monitor} colors={window.matchMedia("(prefers-color-scheme: dark)").matches ? DARK : LIGHT} />
-          <ThemeTile id="custom" label="Custom" icon={Palette} colors={settings.customTheme.colors} />
+          <ThemeTile id="dark" label={tr("Dark")} icon={Moon} colors={DARK} />
+          <ThemeTile id="light" label={tr("Light")} icon={Sun} colors={LIGHT} />
+          <ThemeTile id="system" label={tr("System")} icon={Monitor} colors={window.matchMedia("(prefers-color-scheme: dark)").matches ? DARK : LIGHT} />
+          <ThemeTile id="custom" label={tr("Custom")} icon={Palette} colors={settings.customTheme.colors} />
         </div>
       </Card>
       {settings.theme === "custom" ? (
@@ -191,7 +205,7 @@ export function AppearancePage() {
           </Row>
         </Card>
       )}
-      <Card title="Layout">
+      <Card title={tr("Layout")}>
         <Row title="Card density" desc="Compact cards show more per list.">
           <div className="w-56"><Segmented k="density" options={[["comfortable", "Comfortable"], ["compact", "Compact"]]} /></div>
         </Row>

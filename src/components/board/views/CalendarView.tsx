@@ -6,6 +6,7 @@ import { addDays, cn, dateStr, labelColor, parseDate, todayStr } from "../../../
 import { Button, IconButton, useContextMenu } from "../../ui";
 import { cardMenuItems } from "../CardItem";
 import { useVisibleCards } from "./shared";
+import { t as tr } from "../../../lib/i18n";
 
 const DAY_NAMES = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
 
@@ -87,8 +88,8 @@ export function CalendarView() {
           <h2 className="min-w-40 text-[15px] font-semibold">
             {month.toLocaleDateString(undefined, { month: "long", year: "numeric" })}
           </h2>
-          <IconButton icon={ChevronLeft} label="Previous month" onClick={() => setMonth(new Date(month.getFullYear(), month.getMonth() - 1, 1))} />
-          <IconButton icon={ChevronRight} label="Next month" onClick={() => setMonth(new Date(month.getFullYear(), month.getMonth() + 1, 1))} />
+          <IconButton icon={ChevronLeft} label={tr("Previous month")} onClick={() => setMonth(new Date(month.getFullYear(), month.getMonth() - 1, 1))} />
+          <IconButton icon={ChevronRight} label={tr("Next month")} onClick={() => setMonth(new Date(month.getFullYear(), month.getMonth() + 1, 1))} />
           <Button size="sm" onClick={() => setMonth(new Date(new Date().getFullYear(), new Date().getMonth(), 1))}>Today</Button>
         </div>
         <div className="grid grid-cols-7 border-l border-t border-line text-xs text-muted">

@@ -6,6 +6,7 @@ import { useStore } from "../lib/store";
 import { bindings, SHORTCUT_DEFS } from "../lib/shortcuts";
 import { cn, errMsg, swatch, timeAgo } from "../lib/utils";
 import { Button, EmptyState, IconButton, Input, Kbd, Modal, useContextMenu } from "./ui";
+import { t as tr } from "../lib/i18n";
 
 // ---------- Home (workspace boards) ----------
 
@@ -147,7 +148,7 @@ export function HomeView() {
                   </Button>
                   <IconButton
                     icon={Trash2}
-                    label="Delete permanently"
+                    label={tr("Delete permanently")}
                     size={14}
                     className="h-7 w-7"
                     onClick={() =>

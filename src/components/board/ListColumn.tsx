@@ -7,6 +7,7 @@ import { useCanEdit, useStore } from "../../lib/store";
 import { cn, swatch, SWATCH_NAMES } from "../../lib/utils";
 import { Button, Field, IconButton, InlineEdit, Input, MenuItem, Modal, Popover, Toggle, useContextMenu, type CtxItem } from "../ui";
 import { SortableCard } from "./CardItem";
+import { t as tr } from "../../lib/i18n";
 
 interface Props {
   list: List;
@@ -114,7 +115,7 @@ export function ListColumn({ list, cards, labels, lists, index, totalInList }: P
         </span>
         {canEdit && <IconButton
           icon={MoreHorizontal}
-          label="List actions"
+          label={tr("List actions")}
           className="h-7 w-7"
           onPointerDown={(e) => e.stopPropagation()}
           onClick={(e) => {
@@ -133,7 +134,7 @@ export function ListColumn({ list, cards, labels, lists, index, totalInList }: P
         </SortableContext>
         {cards.length === 0 && !composing && (
           <div className="rounded-lg border border-dashed border-line-strong/70 py-5 text-center text-xs text-subtle">
-            {totalInList > 0 ? "No cards match the filters" : "Drop cards here"}
+            {totalInList > 0 ? tr("No cards match the filters") : tr("Drop cards here")}
           </div>
         )}
         {composing && s.settings.newCardPosition === "bottom" && <Composer listId={list.id} />}
@@ -147,7 +148,7 @@ export function ListColumn({ list, cards, labels, lists, index, totalInList }: P
             className="flex h-8 w-full items-center gap-2 rounded-md px-2 text-[13px] text-muted transition-colors hover:bg-hover hover:text-fg"
           >
             <Plus size={15} />
-            Add card
+            {tr("Add card")}
           </button>
         </div>
       )}
@@ -192,9 +193,9 @@ function Composer({ listId, top }: { listId: number; top?: boolean }) {
       />
       <div className="flex items-center gap-1">
         <Button variant="primary" size="sm" onMouseDown={(e) => e.preventDefault()} onClick={submit}>
-          Add card
+          {tr("Add card")}
         </Button>
-        <IconButton icon={X} label="Cancel" className="h-7 w-7" onClick={close} />
+        <IconButton icon={X} label={tr("Cancel")} className="h-7 w-7" onClick={close} />
         <span className="flex-1" />
         <TemplateMenu listId={listId} top={top} />
       </div>
@@ -211,7 +212,7 @@ function TemplateMenu({ listId, top }: { listId: number; top?: boolean }) {
       width="w-60"
       align="right"
       trigger={({ toggle }) => (
-        <IconButton icon={LayoutTemplate} label="From template" className="h-7 w-7" onMouseDown={(e) => e.preventDefault()} onClick={toggle} />
+        <IconButton icon={LayoutTemplate} label={tr("From template")} className="h-7 w-7" onMouseDown={(e) => e.preventDefault()} onClick={toggle} />
       )}
     >
       {(closeP) => (
@@ -266,7 +267,7 @@ export function AddListColumn({ boardId }: { boardId: number }) {
         style={{ width: s.board?.board.listWidth ?? 272 }} className="flex h-11 shrink-0 items-center gap-2 rounded-xl border border-dashed border-line-strong px-3 text-[13px] text-muted transition-colors hover:border-subtle hover:text-fg"
       >
         <Plus size={15} />
-        Add list
+        {tr("Add list")}
       </button>
     );
   return (
@@ -286,9 +287,9 @@ export function AddListColumn({ boardId }: { boardId: number }) {
       />
       <div className="flex items-center gap-1">
         <Button variant="primary" size="sm" onMouseDown={(e) => e.preventDefault()} onClick={submit}>
-          Add list
+          {tr("Add list")}
         </Button>
-        <IconButton icon={X} label="Cancel" className="h-7 w-7" onClick={() => setOpen(false)} />
+        <IconButton icon={X} label={tr("Cancel")} className="h-7 w-7" onClick={() => setOpen(false)} />
       </div>
     </div>
   );
@@ -313,8 +314,8 @@ function ListSettings({ list, onClose }: { list: List; onClose: () => void }) {
       title={`List settings · ${list.name}`}
       footer={
         <>
-          <Button variant="ghost" onClick={onClose}>Cancel</Button>
-          <Button variant="primary" onClick={save}>Save</Button>
+          <Button variant="ghost" onClick={onClose}>{tr("Cancel")}</Button>
+          <Button variant="primary" onClick={save}>{tr("Save")}</Button>
         </>
       }
     >

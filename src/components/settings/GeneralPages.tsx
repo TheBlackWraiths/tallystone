@@ -8,10 +8,12 @@ import { useStore } from "../../lib/store";
 import { cn, formatSize, timeAgo } from "../../lib/utils";
 import { Button, IconButton, Kbd, Select, Toggle } from "../ui";
 import { BoolSetting, Card, NumberSetting, Page, Row, Segmented } from "./kit";
+import { startTour } from "../Tour";
+import { t as tr } from "../../lib/i18n";
 
 export function BehaviorPage() {
   return (
-    <Page icon={SlidersHorizontal} title="Behavior" description="How cards are added, confirmations, and calendar defaults.">
+    <Page icon={SlidersHorizontal} title={tr("Behavior")} description="How cards are added, confirmations, and calendar defaults." actions={<Button size="sm" onClick={startTour}>{tr("Take the tour")}</Button>}>
       <Card>
         <Row title="New card position" desc="Where cards are added within a list.">
           <div className="w-40"><Segmented k="newCardPosition" options={[["bottom", "Bottom"], ["top", "Top"]]} /></div>
@@ -35,7 +37,7 @@ export function NotificationsPage() {
   return (
     <Page
       icon={Bell}
-      title="Notifications"
+      title={tr("Notifications")}
       description="Choose what reaches your inbox and Windows notifications."
       actions={
         <Button
@@ -98,12 +100,12 @@ export function ProductivityPage() {
     setData(id ? await api.getBoardData(id) : null);
   };
   return (
-    <Page icon={Timer} title="Productivity" description="Focus sessions and where quick capture puts new cards.">
-      <Card title="Focus timer">
+    <Page icon={Timer} title={tr("Productivity")} description="Focus sessions and where quick capture puts new cards.">
+      <Card title={tr("Focus timer")}>
         <Row title="Focus length"><NumberSetting k="pomodoroWork" min={5} max={120} suffix="minutes" /></Row>
         <Row title="Break length"><NumberSetting k="pomodoroBreak" min={1} max={60} suffix="minutes" /></Row>
       </Card>
-      <Card title="Quick capture" description="Where Ctrl+Shift+Space adds cards by default.">
+      <Card title={tr("Quick capture")} description="Where Ctrl+Shift+Space adds cards by default.">
         <Row title="Destination">
           <div className="flex gap-2">
             <Select value={boardId} onChange={(e) => pickBoard(Number(e.target.value))} className="w-40">
@@ -193,7 +195,7 @@ export function KeyboardPage() {
   return (
     <Page
       icon={KeyboardIcon}
-      title="Keyboard"
+      title={tr("Keyboard")}
       description="Click a shortcut, then press the keys you want."
       actions={
         Object.keys(settings.shortcuts).length > 0 && (
@@ -220,7 +222,7 @@ export function KeyboardPage() {
                 </button>
                 <IconButton
                   icon={RotateCcw}
-                  label="Reset to default"
+                  label={tr("Reset to default")}
                   size={13}
                   className={cn("h-7 w-7", !custom && "invisible")}
                   onClick={() => {
@@ -254,12 +256,12 @@ export function DataPage() {
   return (
     <Page
       icon={Database}
-      title="Data & backups"
+      title={tr("Data & backups")}
       description="Everything lives on this computer. Back it up, move it, or start over."
       actions={<Button size="sm" variant="ghost" icon={FolderOpen} onClick={() => s.run(() => api.openDataFolder())}>Open folder</Button>}
     >
       <Card
-        title="Backups"
+        title={tr("Backups")}
         description="Point-in-time copies of your data."
         actions={<Button size="sm" variant="primary" icon={Database} className="press" onClick={async () => { const n = await s.run(() => api.createBackup()); if (n) s.notify(`Backup created: ${n}`); load(); }}>Back up now</Button>}
       >

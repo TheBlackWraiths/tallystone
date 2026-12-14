@@ -151,3 +151,17 @@ input[type="checkbox"] {
 .markdown-editor {
   font-family: ui-monospace, "Cascadia Code", Consolas, monospace;
 }
+
+/* Accessibility: a visible keyboard focus ring everywhere, and calmer motion when asked for. */
+:where(button, a, [role="button"], [tabindex]):focus-visible {
+  outline: 2px solid color-mix(in srgb, var(--c-accent) 80%, transparent);
+  outline-offset: 2px;
+}
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}

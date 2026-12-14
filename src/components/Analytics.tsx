@@ -4,6 +4,7 @@ import { api, type Analytics, type Bucket } from "../lib/api";
 import { useStore } from "../lib/store";
 import { cn, formatMinutes, labelColor, parseDate, PRIORITIES, swatch } from "../lib/utils";
 import { MemberAvatar, Tabs } from "./ui";
+import { t as tr } from "../lib/i18n";
 
 /** Analytics panel scoped to a board, a workspace, or everything (both null). */
 export function AnalyticsPanel({ workspaceId, boardId }: { workspaceId: number | null; boardId: number | null }) {
@@ -77,8 +78,8 @@ export function AnalyticsPanel({ workspaceId, boardId }: { workspaceId: number |
         <div className="mt-1.5 flex justify-between text-[10.5px] text-subtle">
           <span>{parseDate(data.daily[0]?.date ?? "2000-01-01").toLocaleDateString(undefined, { month: "short", day: "numeric" })}</span>
           <span className="flex gap-3">
-            <Legend className="bg-line-strong" label="Created" />
-            <Legend className="bg-accent" label="Completed" />
+            <Legend className="bg-line-strong" label={tr("Created")} />
+            <Legend className="bg-accent" label={tr("Completed")} />
           </span>
           <span>Today</span>
         </div>

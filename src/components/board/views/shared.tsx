@@ -4,6 +4,7 @@ import { api, type Action, type Card } from "../../../lib/api";
 import { matchesFilters, useCanEdit, useStore } from "../../../lib/store";
 import { cn, labelColor, PRIORITIES, swatch } from "../../../lib/utils";
 import { AvatarStack, Button, MenuItem, MenuLabel, Popover } from "../../ui";
+import { t as tr } from "../../../lib/i18n";
 
 /** Cards on the open board after applying the board filters. */
 export function useVisibleCards(): Card[] {
@@ -61,21 +62,21 @@ export function BulkBar() {
     <div className="flex flex-wrap items-center gap-1.5 border-b border-line bg-panel px-4 py-2">
       <span className="mr-2 text-[13px] font-medium">{sel.length} selected</span>
       <Button size="sm" icon={CheckCircle2} onClick={() => apply({ type: "set_complete", value: true }, "Completed")}>Complete</Button>
-      <Popover width="w-48" trigger={({ toggle }) => <Button size="sm" icon={Flag} onClick={toggle}>Priority</Button>}>
+      <Popover width="w-48" trigger={({ toggle }) => <Button size="sm" icon={Flag} onClick={toggle}>{tr("Priority")}</Button>}>
         {(close) =>
           PRIORITIES.map((p, i) => (
             <MenuItem key={p} onClick={() => { close(); apply({ type: "set_priority", value: i }, `Priority ${p}`); }}>{p}</MenuItem>
           ))
         }
       </Popover>
-      <Popover width="w-52" trigger={({ toggle }) => <Button size="sm" icon={ArrowRight} onClick={toggle}>Move</Button>}>
+      <Popover width="w-52" trigger={({ toggle }) => <Button size="sm" icon={ArrowRight} onClick={toggle}>{tr("Move")}</Button>}>
         {(close) =>
           board.lists.map((l) => (
             <MenuItem key={l.id} onClick={() => { close(); apply({ type: "move_to_list", listId: l.id }, `Moved to ${l.name}`); }}>{l.name}</MenuItem>
           ))
         }
       </Popover>
-      <Popover width="w-52" trigger={({ toggle }) => <Button size="sm" icon={Tag} onClick={toggle}>Label</Button>}>
+      <Popover width="w-52" trigger={({ toggle }) => <Button size="sm" icon={Tag} onClick={toggle}>{tr("Label")}</Button>}>
         {(close) => (
           <>
             <MenuLabel>Add label</MenuLabel>
@@ -89,7 +90,7 @@ export function BulkBar() {
         )}
       </Popover>
       {board.members.length > 0 && (
-        <Popover width="w-52" trigger={({ toggle }) => <Button size="sm" icon={UserPlus} onClick={toggle}>Assign</Button>}>
+        <Popover width="w-52" trigger={({ toggle }) => <Button size="sm" icon={UserPlus} onClick={toggle}>{tr("Assign")}</Button>}>
           {(close) =>
             board.members.map((m) => (
               <MenuItem key={m.member.id} onClick={() => { close(); apply({ type: "assign_member", memberId: m.member.id }, `Assigned ${m.member.name}`); }}>
@@ -99,7 +100,7 @@ export function BulkBar() {
           }
         </Popover>
       )}
-      <Popover width="w-48" trigger={({ toggle }) => <Button size="sm" icon={CalendarDays} onClick={toggle}>Due</Button>}>
+      <Popover width="w-48" trigger={({ toggle }) => <Button size="sm" icon={CalendarDays} onClick={toggle}>{tr("Due")}</Button>}>
         {(close) => (
           <>
             {[[0, "Today"], [1, "Tomorrow"], [7, "In a week"]].map(([d, label]) => (

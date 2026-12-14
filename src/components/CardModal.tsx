@@ -17,6 +17,7 @@ import { attachmentUrl, useImage } from "../lib/images";
 import { ActivityItem } from "./ActivityPanel";
 import { PriorityBars, TypingDots } from "./board/CardItem";
 import { Avatar, Button, MemberAvatar, IconButton, Input, MenuItem, MenuSeparator, Popover, Select, Tabs, Textarea } from "./ui";
+import { t as tr } from "../lib/i18n";
 
 export function CardModal() {
   const s = useStore();
@@ -84,7 +85,7 @@ export function CardModal() {
       className="fixed inset-0 z-40 flex items-start justify-center overflow-y-auto bg-overlay px-4 py-[5vh]"
       onMouseDown={(e) => e.target === e.currentTarget && close()}
     >
-      <div className="w-full max-w-4xl rounded-xl border border-line-strong bg-panel shadow-xl shadow-black/25">
+      <div role="dialog" aria-modal="true" aria-label={card ? `Card: ${card.title}` : "Card"} className="w-full max-w-4xl rounded-xl border border-line-strong bg-panel shadow-xl shadow-black/25">
         {!card || !d || !board ? (
           <div className="h-64" />
         ) : (
@@ -110,7 +111,7 @@ export function CardModal() {
                 </p>
               </div>
               <TimerButton cardId={card.id} started={card.timerStarted} disabled={!canEdit} onChange={() => Promise.all([load(), s.reloadBoard(), s.refreshTimer()])} />
-              <IconButton icon={X} label="Close (Esc)" onClick={close} />
+              <IconButton icon={X} label={tr("Close (Esc)")} onClick={close} />
             </div>
 
             <fieldset disabled={!canEdit} className="contents">
@@ -171,12 +172,12 @@ export function CardModal() {
                     )}
                   </div>
 
-                  <Section icon={AlignLeft} title="Description">
+                  <Section icon={AlignLeft} title={tr("Description")}>
                     <DescriptionEditor value={card.description} readOnly={!canEdit} onSave={(description) => patch({ description }, "Edit description")} />
                   </Section>
 
                   {board.fields.length > 0 && (
-                    <Section icon={SlidersHorizontal} title="Custom fields">
+                    <Section icon={SlidersHorizontal} title={tr("Custom fields")}>
                       <div className="grid grid-cols-2 gap-3">
                         {board.fields.map((f) => (
                           <FieldInput
@@ -196,7 +197,7 @@ export function CardModal() {
 
                   <Section
                     icon={Paperclip}
-                    title="Attachments"
+                    title={tr("Attachments")}
                     aside={
                       <Button
                         size="sm"
@@ -295,8 +296,8 @@ export function CardModal() {
                         ))
                       }
                     </Popover>
-                    <DateField label="Start" icon={CalendarDays} value={card.startDate} onChange={(v) => patch({ startDate: v }, "Set start date")} />
-                    <DateField label="Due" icon={CalendarDays} value={card.dueDate} onChange={(v) => patch({ dueDate: v }, "Set due date")} />
+                    <DateField label={tr("Start")} icon={CalendarDays} value={card.startDate} onChange={(v) => patch({ startDate: v }, "Set start date")} />
+                    <DateField label={tr("Due")} icon={CalendarDays} value={card.dueDate} onChange={(v) => patch({ dueDate: v }, "Set due date")} />
                     <ReminderField card={card} onChange={(at, repeat) => act(() => api.setCardReminder(card.id, at, repeat))} />
                     <label className="flex h-8 items-center gap-2 rounded-md border border-line-strong bg-card px-2 text-[13px]" title="Repeat">
                       <Repeat size={15} className="shrink-0 text-muted" />
@@ -433,7 +434,7 @@ function TimeSection({ d, act, onEstimate }: { d: CardDetail; act: (fn: () => Pr
     setNote("");
   };
   return (
-    <Section icon={Clock} title="Time tracking" aside={<span className="text-xs text-muted">{formatMinutes(spent)} logged{d.card.estimate > 0 && ` of ${formatMinutes(d.card.estimate)}`}</span>}>
+    <Section icon={Clock} title={tr("Time tracking")} aside={<span className="text-xs text-muted">{formatMinutes(spent)} logged{d.card.estimate > 0 && ` of ${formatMinutes(d.card.estimate)}`}</span>}>
       {d.card.estimate > 0 && (
         <div className="mb-3 h-1.5 overflow-hidden rounded-full bg-hover">
           <div className={cn("h-full rounded-full", spent > d.card.estimate ? "bg-rose-400/70" : "bg-accent")} style={{ width: `${Math.min(100, (spent / d.card.estimate) * 100)}%` }} />
@@ -508,7 +509,7 @@ function Checklist({ items, cardId, act, onOpenCard }: { items: ChecklistItem[];
       </div>
     ));
   return (
-    <Section icon={ListChecks} title="Checklist & subtasks" aside={items.length > 0 && <span className="text-xs text-muted">{done}/{items.length}</span>}>
+    <Section icon={ListChecks} title={tr("Checklist & subtasks")} aside={items.length > 0 && <span className="text-xs text-muted">{done}/{items.length}</span>}>
       {items.length > 0 && (
         <div className="mb-2 h-1 overflow-hidden rounded-full bg-line">
           <div className="h-full rounded-full bg-accent transition-[width]" style={{ width: `${(done / items.length) * 100}%` }} />
@@ -560,10 +561,10 @@ function ChecklistRow({ item, depth, onToggle, onRename, onDelete, onAddSub, onC
       )}
       {!editing && (
         <div className="flex opacity-0 group-hover:opacity-100">
-          {depth < 3 && <IconButton icon={Plus} label="Add subtask" className="h-6 w-6" size={13} onClick={onAddSub} />}
-          <IconButton icon={SquareStack} label="Convert to card" className="h-6 w-6" size={13} onClick={onConvert} />
-          <IconButton icon={Pencil} label="Edit" className="h-6 w-6" size={13} onClick={() => setEditing(true)} />
-          <IconButton icon={Trash2} label="Delete" className="h-6 w-6" size={13} onClick={onDelete} />
+          {depth < 3 && <IconButton icon={Plus} label={tr("Add subtask")} className="h-6 w-6" size={13} onClick={onAddSub} />}
+          <IconButton icon={SquareStack} label={tr("Convert to card")} className="h-6 w-6" size={13} onClick={onConvert} />
+          <IconButton icon={Pencil} label={tr("Edit")} className="h-6 w-6" size={13} onClick={() => setEditing(true)} />
+          <IconButton icon={Trash2} label={tr("Delete")} className="h-6 w-6" size={13} onClick={onDelete} />
         </div>
       )}
     </div>
@@ -621,7 +622,7 @@ function Relations({ d, act }: { d: CardDetail; act: (fn: () => Promise<unknown>
         {r.title}
       </button>
       <span className="truncate text-[11px] text-subtle">{r.boardName} / {r.listName}</span>
-      <IconButton icon={X} label="Remove" size={12} className="h-6 w-6 opacity-0 group-hover:opacity-100" onClick={onRemove} />
+      <IconButton icon={X} label={tr("Remove")} size={12} className="h-6 w-6 opacity-0 group-hover:opacity-100" onClick={onRemove} />
     </div>
   );
   const empty = !d.blockedBy.length && !d.blocking.length && !d.links.length;
@@ -778,7 +779,7 @@ function Discussion({ d, act }: { d: CardDetail; act: (fn: () => Promise<unknown
           onChange={setTab}
           items={[
             { id: "comments", label: `Comments${d.comments.length ? ` · ${d.comments.length}` : ""}` },
-            { id: "activity", label: "Activity", icon: ActivityIcon },
+            { id: "activity", label: tr("Activity"), icon: ActivityIcon },
           ]}
         />
       </div>
@@ -1216,7 +1217,7 @@ function DescriptionEditor({ value, onSave, readOnly }: { value: string; onSave:
         </div>
       )}
       <div className="flex items-center gap-1">
-        <Tabs value={preview ? "preview" : "write"} onChange={(x) => setPreview(x === "preview")} items={[{ id: "write", label: "Write" }, { id: "preview", label: "Preview" }]} />
+        <Tabs value={preview ? "preview" : "write"} onChange={(x) => setPreview(x === "preview")} items={[{ id: "write", label: "Write" }, { id: "preview", label: tr("Preview") }]} />
         {!preview && (
           <div className="ml-2 flex">
             {TOOLBAR.map((t) => (
@@ -1250,7 +1251,7 @@ function DescriptionEditor({ value, onSave, readOnly }: { value: string; onSave:
         />
       )}
       <div className="flex items-center gap-2">
-        <Button size="sm" variant="primary" onClick={save}>Save</Button>
+        <Button size="sm" variant="primary" onClick={save}>{tr("Save")}</Button>
         <Button size="sm" variant="ghost" onClick={() => { setV(value); setEditing(false); setPreview(false); }}>Cancel</Button>
         <span className="ml-auto text-[11px] text-subtle">Ctrl+Enter to save</span>
       </div>
@@ -1288,12 +1289,12 @@ function LabelPicker({ boardId, labels, selected, onToggle, onChanged }: {
           ))}
         </div>
         <div className="flex gap-1.5">
-          <Button size="sm" variant="primary" className="flex-1" onClick={save}>Save</Button>
+          <Button size="sm" variant="primary" className="flex-1" onClick={save}>{tr("Save")}</Button>
           {editing !== "new" && (
             <IconButton icon={Trash2} label="Delete label" className="h-7 w-7" size={14}
               onClick={async () => { await run(() => api.deleteLabel(editing.id)); setEditing(null); onChanged(); }} />
           )}
-          <IconButton icon={X} label="Cancel" className="h-7 w-7" size={14} onClick={() => setEditing(null)} />
+          <IconButton icon={X} label={tr("Cancel")} className="h-7 w-7" size={14} onClick={() => setEditing(null)} />
         </div>
       </div>
     );

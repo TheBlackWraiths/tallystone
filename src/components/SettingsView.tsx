@@ -13,6 +13,7 @@ import { ProfilePage } from "./settings/ProfilePage";
 import { UpdatesPage } from "./settings/UpdatesPage";
 import { WebhooksPage } from "./settings/WebhooksPage";
 import { Avatar, Button } from "./ui";
+import { t as tr } from "../lib/i18n";
 
 type PageId = "profile" | "appearance" | "behavior" | "notifications" | "productivity" | "keyboard" | "community" | "integrations" | "data" | "updates" | "dev";
 
@@ -27,18 +28,18 @@ interface PageDef {
 }
 
 const PAGES: PageDef[] = [
-  { id: "profile", label: "Profile", icon: User, group: "You", keywords: "name picture photo avatar pfp bio color people profiles person", render: () => <ProfilePage /> },
-  { id: "appearance", label: "Appearance", icon: Palette, group: "You", keywords: "theme dark light custom colors accent density badges motion animation", render: () => <AppearancePage /> },
-  { id: "notifications", label: "Notifications", icon: Bell, group: "You", keywords: "desktop reminders due mentions assigned alerts", render: () => <NotificationsPage /> },
-  { id: "behavior", label: "Behavior", icon: SlidersHorizontal, group: "Workflow", keywords: "new card position confirm delete week start monday sunday", render: () => <BehaviorPage /> },
-  { id: "productivity", label: "Productivity", icon: Timer, group: "Workflow", keywords: "pomodoro focus timer break quick capture", render: () => <ProductivityPage /> },
-  { id: "keyboard", label: "Keyboard", icon: Keyboard, group: "Workflow", keywords: "shortcuts hotkeys keys bindings", render: () => <KeyboardPage /> },
-  { id: "community", label: "Community", icon: Users, group: "Connect", keywords: "share sync team friends invite host server join members roles", render: () => <CommunitySettings /> },
-  { id: "integrations", label: "Integrations", icon: Plug, group: "Connect", keywords: "webhooks discord slack zapier api rest token automation", render: () => <WebhooksPage /> },
-  { id: "data", label: "Data & backups", icon: Database, group: "System", keywords: "backup restore export import json folder", render: () => <DataPage /> },
-  { id: "updates", label: "About & updates", icon: Sparkles, group: "System", keywords: "version update upgrade release about license", render: () => <UpdatesPage /> },
+  { id: "profile", label: tr("Profile"), icon: User, group: tr("You"), keywords: "name picture photo avatar pfp bio color people profiles person", render: () => <ProfilePage /> },
+  { id: "appearance", label: tr("Appearance"), icon: Palette, group: tr("You"), keywords: "theme dark light custom colors accent density badges motion animation", render: () => <AppearancePage /> },
+  { id: "notifications", label: tr("Notifications"), icon: Bell, group: tr("You"), keywords: "desktop reminders due mentions assigned alerts", render: () => <NotificationsPage /> },
+  { id: "behavior", label: tr("Behavior"), icon: SlidersHorizontal, group: tr("Workflow"), keywords: "new card position confirm delete week start monday sunday", render: () => <BehaviorPage /> },
+  { id: "productivity", label: tr("Productivity"), icon: Timer, group: tr("Workflow"), keywords: "pomodoro focus timer break quick capture", render: () => <ProductivityPage /> },
+  { id: "keyboard", label: tr("Keyboard"), icon: Keyboard, group: tr("Workflow"), keywords: "shortcuts hotkeys keys bindings", render: () => <KeyboardPage /> },
+  { id: "community", label: tr("Community"), icon: Users, group: tr("Connect"), keywords: "share sync team friends invite host server join members roles", render: () => <CommunitySettings /> },
+  { id: "integrations", label: tr("Integrations"), icon: Plug, group: tr("Connect"), keywords: "webhooks discord slack zapier api rest token automation", render: () => <WebhooksPage /> },
+  { id: "data", label: tr("Data & backups"), icon: Database, group: tr("System"), keywords: "backup restore export import json folder", render: () => <DataPage /> },
+  { id: "updates", label: tr("About & updates"), icon: Sparkles, group: tr("System"), keywords: "version update upgrade release about license", render: () => <UpdatesPage /> },
 ];
-if (import.meta.env.DEV) PAGES.push({ id: "dev", label: "Developer", icon: FlaskConical, group: "System", keywords: "demo mock data seed", render: () => <DevPage /> });
+if (import.meta.env.DEV) PAGES.push({ id: "dev", label: tr("Developer"), icon: FlaskConical, group: tr("System"), keywords: "demo mock data seed", render: () => <DevPage /> });
 
 let requested: PageId | null = null;
 /** Open Settings on a specific page (from anywhere in the app). */
@@ -137,7 +138,7 @@ function DevPage() {
     if (ok) s.notify(msg);
   };
   return (
-    <Page icon={FlaskConical} title="Developer" description="Only shown in development builds.">
+    <Page icon={FlaskConical} title={tr("Developer")} description="Only shown in development builds.">
       <Card>
         <Row title="Mock data" desc='Creates or replaces a "Demo" workspace with sample boards, people, due dates and checklists.'>
           <div className="flex gap-2">

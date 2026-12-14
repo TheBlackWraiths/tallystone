@@ -13,6 +13,7 @@ import {
 import { AnalyticsPanel } from "./Analytics";
 import { PriorityBars } from "./board/CardItem";
 import { Avatar, Button, EmptyState, Field, IconButton, Input, MenuItem, Popover, Select, Tabs, Textarea } from "./ui";
+import { t as tr } from "../lib/i18n";
 
 const Page = ({ children, wide }: { children: React.ReactNode; wide?: boolean }) => (
   <div className="min-h-0 flex-1 overflow-y-auto">
@@ -95,7 +96,7 @@ export function MyTasksView() {
                 <input type="checkbox" checked={showDone} onChange={(e) => setShowDone(e.target.checked)} /> Show recently completed
               </label>
             )}
-            <Tabs value={scope} onChange={setScope} items={[{ id: "mine", label: "Assigned to me" }, { id: "upcoming", label: "Due soon" }]} />
+            <Tabs value={scope} onChange={setScope} items={[{ id: "mine", label: tr("Assigned to me") }, { id: "upcoming", label: tr("Due soon") }]} />
           </>
         }
       />
@@ -177,9 +178,9 @@ export function PlannerView() {
         desc="Pick what you will work on each day. Unfinished items can be carried over."
         actions={
           <>
-            <IconButton icon={ChevronLeft} label="Previous day" onClick={() => setDate(addDays(date, -1))} />
+            <IconButton icon={ChevronLeft} label={tr("Previous day")} onClick={() => setDate(addDays(date, -1))} />
             <Button size="sm" onClick={() => setDate(todayStr())} disabled={isToday}>Today</Button>
-            <IconButton icon={ChevronRight} label="Next day" onClick={() => setDate(addDays(date, 1))} />
+            <IconButton icon={ChevronRight} label={tr("Next day")} onClick={() => setDate(addDays(date, 1))} />
           </>
         }
       />
@@ -240,9 +241,9 @@ export function PlannerView() {
                   onChanged={load}
                   extra={
                     <span className="flex opacity-0 group-hover:opacity-100">
-                      <IconButton icon={ArrowUp} label="Move up" size={13} className="h-7 w-7" onClick={() => reorder(i, -1)} />
-                      <IconButton icon={ArrowDown} label="Move down" size={13} className="h-7 w-7" onClick={() => reorder(i, 1)} />
-                      <IconButton icon={Play} label="Focus" size={13} className="h-7 w-7" onClick={() => s.set({ focusOpen: true, pomodoro: { ...s.pomodoro, cardId: t.card.id } })} />
+                      <IconButton icon={ArrowUp} label={tr("Move up")} size={13} className="h-7 w-7" onClick={() => reorder(i, -1)} />
+                      <IconButton icon={ArrowDown} label={tr("Move down")} size={13} className="h-7 w-7" onClick={() => reorder(i, 1)} />
+                      <IconButton icon={Play} label={tr("Focus")} size={13} className="h-7 w-7" onClick={() => s.set({ focusOpen: true, pomodoro: { ...s.pomodoro, cardId: t.card.id } })} />
                       <IconButton icon={X} label="Remove from plan" size={13} className="h-7 w-7" onClick={async () => { await s.run(() => api.planRemove(date, t.card.id)); load(); }} />
                     </span>
                   }
@@ -263,7 +264,7 @@ export function PlannerView() {
                     {t.card.dueDate && ` · due ${formatDue(t.card.dueDate)}`}
                   </div>
                 </button>
-                <IconButton icon={Plus} label="Add to plan" size={14} className="h-7 w-7" onClick={async () => { await s.run(() => api.planAdd(date, t.card.id)); load(); }} />
+                <IconButton icon={Plus} label={tr("Add to plan")} size={14} className="h-7 w-7" onClick={async () => { await s.run(() => api.planAdd(date, t.card.id)); load(); }} />
               </div>
             ))}
             {!suggest.length && <p className="px-3 py-6 text-center text-xs text-subtle">No suggestions</p>}
@@ -336,7 +337,7 @@ export function InboxView() {
         desc="Mentions, assignments, due reminders and automation messages for your profile."
         actions={
           <>
-            <Tabs value={filter} onChange={setFilter} items={[{ id: "unread", label: "Unread" }, { id: "all", label: "All" }]} />
+            <Tabs value={filter} onChange={setFilter} items={[{ id: "unread", label: tr("Unread") }, { id: "all", label: tr("All") }]} />
             <Button size="sm" icon={CheckCheck} onClick={async () => { await s.run(() => api.markNotificationsRead()); s.refreshUnread(); load(); }}>Mark all read</Button>
             <Button size="sm" variant="ghost" icon={Trash2} onClick={async () => { await s.run(() => api.clearNotifications()); load(); }}>Clear read</Button>
           </>
@@ -459,12 +460,12 @@ export function SearchView() {
               ))}
             </Select>
           </Field>
-          <Field label="Priority">
+          <Field label={tr("Priority")}>
             <div className="flex flex-wrap gap-1">
               {PRIORITIES.map((p, i) => <Chip key={p} on={!!q.priorities?.includes(i)} onClick={() => set({ priorities: toggle(q.priorities, i) })}>{p}</Chip>)}
             </div>
           </Field>
-          <Field label="Assignee">
+          <Field label={tr("Assignee")}>
             <div className="flex flex-wrap gap-1">
               {s.members.map((m) => <Chip key={m.id} on={!!q.memberIds?.includes(m.id)} onClick={() => set({ memberIds: toggle(q.memberIds, m.id) })}>{m.name}</Chip>)}
             </div>
@@ -490,7 +491,7 @@ export function SearchView() {
               }}
             />
           </Field>
-          <Field label="Due">
+          <Field label={tr("Due")}>
             <Select className="w-full" value={q.due} onChange={(e) => set({ due: e.target.value })}>
               <option value="any">Any time</option>
               <option value="overdue">Overdue</option>
@@ -499,7 +500,7 @@ export function SearchView() {
               <option value="none">No due date</option>
             </Select>
           </Field>
-          <Field label="Status">
+          <Field label={tr("Status")}>
             <Select className="w-full" value={q.status} onChange={(e) => set({ status: e.target.value })}>
               <option value="all">All</option>
               <option value="open">Open</option>
@@ -513,7 +514,7 @@ export function SearchView() {
             <div className="flex gap-1.5">
               <Input autoFocus value={saveName} placeholder="Search name" className="h-7" onChange={(e) => setSaveName(e.target.value)}
                 onKeyDown={(e) => { if (e.key === "Enter") saveCurrent(); if (e.key === "Escape") setSaveName(null); }} />
-              <Button size="sm" variant="primary" onClick={saveCurrent} disabled={!saveName.trim()}>Save</Button>
+              <Button size="sm" variant="primary" onClick={saveCurrent} disabled={!saveName.trim()}>{tr("Save")}</Button>
             </div>
           ) : (
             <div className="flex gap-2">
@@ -603,9 +604,9 @@ export function WorkspaceView() {
       <div className="space-y-6">
         <section className="space-y-4 rounded-xl border border-line bg-panel p-5">
           <fieldset disabled={!canManage} className="contents">
-            <Field label="Name"><Input value={name} onChange={(e) => setName(e.target.value)} onBlur={() => name.trim() && save()} /></Field>
-            <Field label="Description"><Textarea rows={2} value={desc} onChange={(e) => setDesc(e.target.value)} onBlur={() => save()} placeholder="What does this workspace hold?" /></Field>
-            <Field label="Color">
+            <Field label={tr("Name")}><Input value={name} onChange={(e) => setName(e.target.value)} onBlur={() => name.trim() && save()} /></Field>
+            <Field label={tr("Description")}><Textarea rows={2} value={desc} onChange={(e) => setDesc(e.target.value)} onBlur={() => save()} placeholder="What does this workspace hold?" /></Field>
+            <Field label={tr("Color")}>
               <div className="flex gap-1.5">
                 {SWATCH_NAMES.map((c) => (
                   <button key={c} title={c} onClick={() => save(c)} className={cn("h-6 w-6 rounded-md border-2", swatch(c), ws.color === c ? "border-fg" : "border-transparent")} />

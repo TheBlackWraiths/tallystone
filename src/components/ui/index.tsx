@@ -12,6 +12,7 @@ import React, {
   type ReactNode,
 } from "react";
 import { cn } from "../../lib/utils";
+import { t as tr } from "../../lib/i18n";
 
 // ---------- Buttons ----------
 
@@ -141,6 +142,42 @@ export function InlineEdit({
 
 // ---------- Modal ----------
 
+const FOCUSABLE = "a[href], button:not([disabled]), input:not([disabled]), textarea:not([disabled]), select:not([disabled]), [tabindex]:not([tabindex='-1'])";
+
+/** Keep keyboard focus inside a dialog while it's open, and give it back afterwards. */
+export function useFocusTrap(ref: React.RefObject<HTMLElement | null>, active: boolean) {
+  useEffect(() => {
+    if (!active) return;
+    const before = document.activeElement as HTMLElement | null;
+    const el = ref.current;
+    // Focus the first field (or the dialog) unless something inside already has focus.
+    const t = window.setTimeout(() => {
+      if (!el || el.contains(document.activeElement)) return;
+      const first = el.querySelector<HTMLElement>("input:not([disabled]), textarea:not([disabled]), select:not([disabled])") ?? el.querySelector<HTMLElement>(FOCUSABLE);
+      (first ?? el).focus({ preventScroll: true });
+    }, 0);
+    const key = (e: KeyboardEvent) => {
+      if (e.key !== "Tab" || !el) return;
+      const items = [...el.querySelectorAll<HTMLElement>(FOCUSABLE)].filter((x) => x.offsetParent !== null);
+      if (!items.length) return;
+      const first = items[0]!, last = items[items.length - 1]!;
+      if (e.shiftKey && (document.activeElement === first || !el.contains(document.activeElement))) {
+        e.preventDefault();
+        last.focus();
+      } else if (!e.shiftKey && document.activeElement === last) {
+        e.preventDefault();
+        first.focus();
+      }
+    };
+    document.addEventListener("keydown", key);
+    return () => {
+      window.clearTimeout(t);
+      document.removeEventListener("keydown", key);
+      if (before && document.contains(before)) before.focus({ preventScroll: true });
+    };
+  }, [active]);
+}
+
 export function Modal({
   open,
   onClose,
@@ -156,6 +193,7 @@ export function Modal({
   width?: string;
   footer?: ReactNode;
 }) {
+  const box = useRef<HTMLDivElement>(null);
   useEffect(() => {
     if (!open) return;
     const h = (e: KeyboardEvent) => {
@@ -167,17 +205,24 @@ export function Modal({
     window.addEventListener("keydown", h, true);
     return () => window.removeEventListener("keydown", h, true);
   }, [open, onClose]);
+  useFocusTrap(box, open);
   if (!open) return null;
   return (
     <div
       className="anim-fade fixed inset-0 z-40 flex items-start justify-center overflow-y-auto bg-overlay px-4 py-[8vh]"
       onMouseDown={(e) => e.target === e.currentTarget && onClose()}
     >
-      <div className={cn("anim-scale w-full rounded-xl border border-line-strong bg-panel shadow-2xl shadow-black/40", width)}>
+      <div
+        ref={box}
+        role="dialog"
+        aria-modal="true"
+        aria-label={typeof title === "string" ? title : undefined}
+        className={cn("anim-scale w-full rounded-xl border border-line-strong bg-panel shadow-2xl shadow-black/40", width)}
+      >
         {title && (
           <div className="flex items-center justify-between border-b border-line px-5 py-3.5">
             <h2 className="text-sm font-semibold">{title}</h2>
-            <IconButton icon={X} label="Close" onClick={onClose} className="-mr-2 h-7 w-7" />
+            <IconButton icon={X} label={tr("Close")} onClick={onClose} className="-mr-2 h-7 w-7" />
           </div>
         )}
         {children}

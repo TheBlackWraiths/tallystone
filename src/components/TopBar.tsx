@@ -9,6 +9,7 @@ import { api, type BoardViewKind, type Card, type CommunityMember, type List } f
 import { EMPTY_FILTERS, filtersActive, useCanEdit, useIsShared, usePresence, useStore, type DueFilter, type StatusFilter } from "../lib/store";
 import { cn, errMsg, formatClock, labelColor, PRIORITIES } from "../lib/utils";
 import { Avatar, Button, EmptyState, IconButton, InlineEdit, Input, Kbd, MenuItem, MenuLabel, MenuSeparator, Modal, Popover } from "./ui";
+import { t as tr } from "../lib/i18n";
 
 const TITLES: Record<string, string> = {
   templates: "Templates", settings: "Settings", home: "Boards", mytasks: "My tasks", planner: "Planner",
@@ -65,28 +66,29 @@ export function TopBar() {
       </div>
 
       <button
+        data-tour="search"
         onClick={() => s.set({ searchOpen: true })}
         className="flex h-8 w-72 items-center gap-2 rounded-md border border-line-strong bg-panel px-2.5 text-[13px] text-subtle transition-colors hover:border-subtle"
       >
         <Search size={14} />
-        <span className="flex-1 text-left">Search or run a command…</span>
+        <span className="flex-1 text-left">{tr("Search or run a command…")}</span>
         <Kbd>Ctrl K</Kbd>
       </button>
 
       <div className="flex flex-1 items-center justify-end gap-1">
         <RunningTimer />
         <PomodoroChip />
-        <IconButton icon={Undo2} label="Undo (Ctrl+Z)" onClick={() => s.undo()} />
-        <IconButton icon={Redo2} label="Redo (Ctrl+Shift+Z)" onClick={() => s.redo()} />
+        <IconButton icon={Undo2} label={tr("Undo (Ctrl+Z)")} onClick={() => s.undo()} />
+        <IconButton icon={Redo2} label={tr("Redo (Ctrl+Shift+Z)")} onClick={() => s.redo()} />
         <div className="relative">
-          <IconButton icon={Bell} label="Inbox" active={s.view === "inbox"} onClick={() => s.setView("inbox")} />
+          <IconButton icon={Bell} label={tr("Inbox")} active={s.view === "inbox"} onClick={() => s.setView("inbox")} />
           {s.unread > 0 && (
             <span className="pointer-events-none absolute right-1 top-1 flex h-3.5 min-w-3.5 items-center justify-center rounded-full bg-accent px-0.5 text-[9px] font-bold text-app">
               {s.unread > 9 ? "9+" : s.unread}
             </span>
           )}
         </div>
-        <IconButton icon={Keyboard} label="Keyboard shortcuts (?)" onClick={() => s.set({ shortcutsOpen: true })} />
+        <IconButton icon={Keyboard} label={tr("Keyboard shortcuts (?)")} onClick={() => s.set({ shortcutsOpen: true })} />
       </div>
     </header>
   );
@@ -145,13 +147,13 @@ function PomodoroChip() {
 }
 
 const VIEWS: { id: BoardViewKind; label: string; icon: typeof Kanban }[] = [
-  { id: "kanban", label: "Board", icon: Kanban },
-  { id: "table", label: "Table", icon: Table2 },
-  { id: "list", label: "List", icon: ListIcon },
-  { id: "calendar", label: "Calendar", icon: CalendarDays },
-  { id: "timeline", label: "Timeline", icon: GanttChart },
-  { id: "dashboard", label: "Dashboard", icon: LayoutDashboard },
-  { id: "workload", label: "Workload", icon: Users },
+  { id: "kanban", label: tr("Board"), icon: Kanban },
+  { id: "table", label: tr("Table"), icon: Table2 },
+  { id: "list", label: tr("List"), icon: ListIcon },
+  { id: "calendar", label: tr("Calendar"), icon: CalendarDays },
+  { id: "timeline", label: tr("Timeline"), icon: GanttChart },
+  { id: "dashboard", label: tr("Dashboard"), icon: LayoutDashboard },
+  { id: "workload", label: tr("Workload"), icon: Users },
 ];
 
 /** Second header row for boards: view switcher and board actions. */
@@ -198,7 +200,7 @@ export function BoardToolbar() {
   };
   return (
     <div className="flex h-11 shrink-0 items-center gap-2 border-b border-line bg-app px-3">
-      <div className="flex min-w-0 items-center gap-0.5 overflow-x-auto">
+      <div data-tour="views" className="flex min-w-0 items-center gap-0.5 overflow-x-auto">
         {VIEWS.map((v) => (
           <button
             key={v.id}
@@ -222,14 +224,14 @@ export function BoardToolbar() {
           className="mr-1 inline-flex h-7 items-center gap-1.5 rounded-md border border-line px-2 text-xs text-muted hover:bg-hover hover:text-fg"
         >
           {s.community?.lastError ? <CloudOff size={13} className="text-amber-500" /> : <Cloud size={13} />}
-          Shared
+          {tr("Shared")}
         </button>
       )}
       <BoardMembers />
       <FilterMenu />
       <IconButton icon={Activity} label="Activity (A)" active={s.activityOpen} onClick={() => s.set({ activityOpen: !s.activityOpen })} />
-      {canEdit && <IconButton icon={Workflow} label="Automations" onClick={() => s.set({ boardSettings: "automations" })} />}
-      <Popover align="right" width="w-60" trigger={({ toggle }) => <IconButton icon={MoreHorizontal} label="Board menu" onClick={toggle} />}>
+      {canEdit && <IconButton icon={Workflow} label={tr("Automations")} onClick={() => s.set({ boardSettings: "automations" })} />}
+      <Popover align="right" width="w-60" trigger={({ toggle }) => <IconButton icon={MoreHorizontal} label={tr("Board menu")} onClick={toggle} />}>
         {(close) => (
           <>
             {canEdit && <MenuItem icon={Settings2} onClick={() => (close(), s.set({ boardSettings: "general" }))}>Board settings</MenuItem>}
@@ -402,7 +404,7 @@ function FilterMenu() {
       onOpenChange={(o) => set({ filterOpen: o })}
       trigger={({ toggle: t, open }) => (
         <Button variant={active ? "secondary" : "ghost"} icon={Filter} onClick={t} className={cn(open && "bg-hover")}>
-          Filter{count > 0 && <span className="ml-0.5 rounded bg-primary px-1.5 text-[11px] text-primary-fg">{count}</span>}
+          {tr("Filter")}{count > 0 && <span className="ml-0.5 rounded bg-primary px-1.5 text-[11px] text-primary-fg">{count}</span>}
         </Button>
       )}
     >
@@ -501,7 +503,7 @@ function BoardAccessModal({ boardId, onClose }: { boardId: number; onClose: () =
       onClose={onClose}
       title="Who has access"
       width="max-w-lg"
-      footer={manage ? <><Button variant="ghost" onClick={onClose}>Cancel</Button><Button variant="primary" onClick={save}>Save</Button></> : <Button onClick={onClose}>Close</Button>}
+      footer={manage ? <><Button variant="ghost" onClick={onClose}>{tr("Cancel")}</Button><Button variant="primary" onClick={save}>{tr("Save")}</Button></> : <Button onClick={onClose}>{tr("Close")}</Button>}
     >
       {!info ? (
         <div className="shimmer m-5 h-32 rounded-lg" />
@@ -600,7 +602,7 @@ function ArchivedModal({ boardId, onClose }: { boardId: number; onClose: () => v
             <Button size="sm" icon={RotateCcw} onClick={() => after(() => api.archiveList(l.id, false))}>Restore</Button>
             <IconButton
               icon={Trash2}
-              label="Delete permanently"
+              label={tr("Delete permanently")}
               className="h-7 w-7"
               size={14}
               onClick={() =>
@@ -624,7 +626,7 @@ function ArchivedModal({ boardId, onClose }: { boardId: number; onClose: () => v
             <Button size="sm" icon={RotateCcw} onClick={() => after(() => api.archiveCard(c.id, false))}>Restore</Button>
             <IconButton
               icon={Trash2}
-              label="Delete permanently"
+              label={tr("Delete permanently")}
               className="h-7 w-7"
               size={14}
               onClick={() =>
@@ -656,7 +658,7 @@ function DuplicateModal({ boardId, defaultName, onClose }: { boardId: number; de
     }
   };
   return (
-    <Modal open onClose={onClose} title="Duplicate board" footer={<><Button variant="ghost" onClick={onClose}>Cancel</Button><Button variant="primary" onClick={go} disabled={!name.trim()}>Duplicate</Button></>}>
+    <Modal open onClose={onClose} title="Duplicate board" footer={<><Button variant="ghost" onClick={onClose}>{tr("Cancel")}</Button><Button variant="primary" onClick={go} disabled={!name.trim()}>{tr("Duplicate")}</Button></>}>
       <div className="space-y-3 p-5">
         <Input value={name} onChange={(e) => setName(e.target.value)} autoFocus onKeyDown={(e) => e.key === "Enter" && go()} />
         <label className="flex items-center gap-2 text-[13px]">
@@ -681,7 +683,7 @@ function SaveTemplateModal({ boardId, defaultName, onClose }: { boardId: number;
     }
   };
   return (
-    <Modal open onClose={onClose} title="Save as template" footer={<><Button variant="ghost" onClick={onClose}>Cancel</Button><Button variant="primary" onClick={save} disabled={!name.trim()}>Save template</Button></>}>
+    <Modal open onClose={onClose} title="Save as template" footer={<><Button variant="ghost" onClick={onClose}>{tr("Cancel")}</Button><Button variant="primary" onClick={save} disabled={!name.trim()}>Save template</Button></>}>
       <div className="space-y-3 p-5">
         <label className="block space-y-1.5">
           <span className="text-xs text-muted">Name</span>

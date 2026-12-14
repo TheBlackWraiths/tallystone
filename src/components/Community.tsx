@@ -6,6 +6,7 @@ import { cn, errMsg, timeAgo } from "../lib/utils";
 import { Card, Dot, Page } from "./settings/kit";
 import { ServerExtras } from "./ServerExtras";
 import { Avatar, Button, IconButton, Input, MenuItem, MenuSeparator, Popover, Select, Toggle } from "./ui";
+import { t as tr } from "../lib/i18n";
 
 const ROLES: [CommunityRole, string][] = [["owner", "Owner"], ["admin", "Admin"], ["member", "Member"], ["viewer", "Viewer"]];
 const RANK: Record<CommunityRole, number> = { owner: 3, admin: 2, member: 1, viewer: 0 };
@@ -37,7 +38,7 @@ export function CommunitySettings() {
     return () => window.clearInterval(t);
   }, []);
   return (
-    <Page icon={Users} title="Community" description="Share boards with friends or a team anywhere in the world. Other boards stay private on this computer.">
+    <Page icon={Users} title={tr("Community")} description="Share boards with friends or a team anywhere in the world. Other boards stay private on this computer.">
       {c && <CommunityPicker />}
       {!c ? (
         <div className="shimmer h-40 rounded-2xl" />
@@ -124,7 +125,7 @@ function NotConnected() {
   };
   return (
     <>
-      <Card title="Join a community" description="Paste the invite link someone sent you. It works from anywhere, no setup needed.">
+      <Card title={tr("Join a community")} description="Paste the invite link someone sent you. It works from anywhere, no setup needed.">
         <div className="space-y-2 pb-4 pt-2">
           <Input value={link} placeholder="tallystone://… or https://…/join/…" onChange={(e) => setLink(e.target.value)} />
           <div className="flex gap-2">
@@ -137,7 +138,7 @@ function NotConnected() {
         </div>
       </Card>
       <Card
-        title="Start a community"
+        title={tr("Start a community")}
         description="Host it right here. Friends anywhere can join with your invite link: connections are encrypted and go directly between computers, with no port forwarding or accounts."
       >
         <div className="flex gap-2 pb-4 pt-2">
@@ -202,7 +203,7 @@ function Connected() {
               }}
             >
               <Input autoFocus value={renaming} className="h-7 flex-1" onChange={(e) => setRenaming(e.target.value)} />
-              <Button size="sm" type="submit" disabled={!renaming.trim()}>Save</Button>
+              <Button size="sm" type="submit" disabled={!renaming.trim()}>{tr("Save")}</Button>
             </form>
           ) : (
             <button
@@ -226,7 +227,7 @@ function Connected() {
             <span className="text-muted">{c.lastSync ? `Synced ${timeAgo(c.lastSync)}` : "Connecting…"}</span>
           )}
         </div>
-        <IconButton icon={RefreshCw} label="Sync now" size={14} className="h-8 w-8" onClick={() => api.communitySyncNow().then(() => setTimeout(() => s.refreshCommunity(), 800))} />
+        <IconButton icon={RefreshCw} label={tr("Sync now")} size={14} className="h-8 w-8" onClick={() => api.communitySyncNow().then(() => setTimeout(() => s.refreshCommunity(), 800))} />
       </div>
       {c.pending && !c.revoked ? (
         <div className="anim-drop my-2 flex items-center gap-2 rounded-lg border border-accent/40 bg-accent/10 px-3 py-2.5 text-[13px]">
@@ -356,7 +357,7 @@ function ActivityFeed() {
   const here = s.presence;
   if (!online && items === null) return null;
   return (
-    <Card title="Activity" description="What's happening on shared boards, and who's online right now.">
+    <Card title={tr("Activity")} description="What's happening on shared boards, and who's online right now.">
       {here.length > 0 && (
         <div className="mb-3 flex flex-wrap gap-2">
           {here.map((p) => (
@@ -409,7 +410,7 @@ function JoinRequests() {
     }
   };
   return (
-    <Card title="Join requests" description="Ask an admin to approve everyone who uses an invite before they can see shared boards.">
+    <Card title={tr("Join requests")} description="Ask an admin to approve everyone who uses an invite before they can see shared boards.">
       <label className="flex items-center gap-3 pb-3">
         <Toggle checked={require} onChange={async (v) => { const r = await s.run(() => api.communitySetApproval(v)); if (r) setRequire(r.requireApproval); }} />
         <span className="text-[13px]">Require approval for new members</span>
@@ -439,7 +440,7 @@ function ModLog() {
     api.communityModlog().then(setLog).catch(() => setLog([]));
   }, []);
   return (
-    <Card title="Moderation log" description="Every role change, removal, ban, invite and access change, with who did it.">
+    <Card title={tr("Moderation log")} description="Every role change, removal, ban, invite and access change, with who did it.">
       <div className="max-h-72 space-y-0.5 overflow-y-auto pb-3">
         {log === null && <div className="shimmer h-12 rounded-lg" />}
         {log?.length === 0 && <p className="py-3 text-center text-[13px] text-muted">Nothing logged yet.</p>}
@@ -658,7 +659,7 @@ function Invites({ myRole }: { myRole: CommunityRole }) {
     load();
   }, []);
   return (
-    <Panel title="Invite people" icon={Link2} desc="Send the link to anyone you want to join. They paste it in Settings → Community.">
+    <Panel title={tr("Invite people")} icon={Link2} desc="Send the link to anyone you want to join. They paste it in Settings → Community.">
       <div className="flex flex-wrap items-center gap-2">
         <Select value={role} onChange={(e) => setRole(e.target.value as CommunityRole)}>
           {ROLES.filter(([r]) => RANK[r] <= RANK[myRole]).map(([r, l]) => <option key={r} value={r}>{l}</option>)}
@@ -686,7 +687,7 @@ function Invites({ myRole }: { myRole: CommunityRole }) {
       {created && (
         <div className="mt-2 flex items-center gap-2">
           <code className="min-w-0 flex-1 truncate rounded bg-app px-2 py-1.5 font-mono text-xs">{created}</code>
-          <IconButton icon={Copy} label="Copy invite link" size={13} className="h-7 w-7" onClick={() => copy(created, s.notify, "Invite link copied")} />
+          <IconButton icon={Copy} label={tr("Copy invite link")} size={13} className="h-7 w-7" onClick={() => copy(created, s.notify, "Invite link copied")} />
         </div>
       )}
       {list.length > 0 && (

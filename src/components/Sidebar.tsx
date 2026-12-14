@@ -27,6 +27,7 @@ import { api } from "../lib/api";
 import { useStore } from "../lib/store";
 import { cn, swatch } from "../lib/utils";
 import { Avatar, IconButton, InlineEdit, MenuItem, Popover, MenuSeparator, Input, useContextMenu } from "./ui";
+import { t as tr } from "../lib/i18n";
 
 function NavItem({
   icon: Icon,
@@ -36,7 +37,9 @@ function NavItem({
   collapsed,
   onContextMenu,
   trailing,
+  tour,
 }: {
+  tour?: string;
   icon: typeof Home;
   label: string;
   active?: boolean;
@@ -47,6 +50,7 @@ function NavItem({
 }) {
   return (
     <button
+      data-tour={tour}
       onClick={onClick}
       onContextMenu={onContextMenu}
       title={collapsed ? label : undefined}
@@ -155,6 +159,7 @@ export function Sidebar() {
   };
   return (
     <aside
+      data-tour="sidebar"
       className={cn(
         "flex h-full shrink-0 flex-col border-r border-line bg-panel transition-[width] duration-150",
         collapsed ? "w-14" : "w-64",
@@ -265,40 +270,40 @@ export function Sidebar() {
                   }}
                 >
                   <Input placeholder="New workspace" value={newWs} onChange={(e) => setNewWs(e.target.value)} className="h-7" />
-                  <IconButton icon={Plus} label="Create workspace" type="submit" className="h-7 w-7" />
+                  <IconButton icon={Plus} label={tr("Create workspace")} type="submit" className="h-7 w-7" />
                 </form>
               </>
             )}
           </Popover>
         )}
-        <IconButton icon={collapsed ? PanelLeftOpen : PanelLeftClose} label="Toggle sidebar (Ctrl+B)" onClick={toggle} />
+        <IconButton icon={collapsed ? PanelLeftOpen : PanelLeftClose} label={tr("Toggle sidebar (Ctrl+B)")} onClick={toggle} />
       </div>
 
       <nav className="flex-1 overflow-y-auto overflow-x-hidden p-2">
         <div className="space-y-0.5">
           <NavItem
             icon={Home}
-            label="Boards"
+            label={tr("Boards")}
             collapsed={collapsed}
             active={s.view === "home"}
             onClick={() => s.setView("home")}
           />
-          <NavItem icon={CheckSquare} label="My tasks" collapsed={collapsed} active={s.view === "mytasks"} onClick={() => s.setView("mytasks")} />
-          <NavItem icon={CalendarCheck} label="Planner" collapsed={collapsed} active={s.view === "planner"} onClick={() => s.setView("planner")} />
-          <NavItem icon={Target} label="Goals" collapsed={collapsed} active={s.view === "goals"} onClick={() => s.setView("goals")} />
+          <NavItem icon={CheckSquare} label={tr("My tasks")} collapsed={collapsed} active={s.view === "mytasks"} onClick={() => s.setView("mytasks")} />
+          <NavItem icon={CalendarCheck} label={tr("Planner")} collapsed={collapsed} active={s.view === "planner"} onClick={() => s.setView("planner")} />
+          <NavItem icon={Target} label={tr("Goals")} collapsed={collapsed} active={s.view === "goals"} onClick={() => s.setView("goals")} />
           <NavItem
             icon={Inbox}
-            label="Inbox"
+            label={tr("Inbox")}
             collapsed={collapsed}
             active={s.view === "inbox"}
             onClick={() => s.setView("inbox")}
             trailing={s.unread > 0 && <span className="rounded bg-hover px-1.5 text-[11px] tabular-nums text-fg">{s.unread}</span>}
           />
-          <NavItem icon={Search} label="Search" collapsed={collapsed} active={s.view === "search"} onClick={() => s.setView("search")} />
-          <NavItem icon={BarChart3} label="Analytics" collapsed={collapsed} active={s.view === "analytics"} onClick={() => s.setView("analytics")} />
+          <NavItem icon={Search} label={tr("Search")} collapsed={collapsed} active={s.view === "search"} onClick={() => s.setView("search")} />
+          <NavItem icon={BarChart3} label={tr("Analytics")} collapsed={collapsed} active={s.view === "analytics"} onClick={() => s.setView("analytics")} />
           <NavItem
             icon={LayoutTemplate}
-            label="Templates"
+            label={tr("Templates")}
             collapsed={collapsed}
             active={s.view === "templates"}
             onClick={() => s.setView("templates")}
@@ -306,7 +311,7 @@ export function Sidebar() {
         </div>
 
         {starred.length > 0 && (
-          <Section title="Starred" collapsed={collapsed}>
+          <Section title={tr("Starred")} collapsed={collapsed}>
             {starred.map((b) => (
               <NavItem
                 key={b.id}
@@ -333,7 +338,7 @@ export function Sidebar() {
             action={
               <IconButton
                 icon={Users}
-                label="Community settings"
+                label={tr("Community settings")}
                 className="h-6 w-6"
                 size={13}
                 onClick={async () => {
@@ -361,10 +366,10 @@ export function Sidebar() {
         })}
 
         <Section
-          title="Boards"
+          title={tr("Boards")}
           collapsed={collapsed}
           action={
-            ws && <IconButton icon={Plus} label="New board" className="h-6 w-6" size={14} onClick={() => s.set({ newBoardOpen: true })} />
+            ws && <IconButton data-tour="new-board" icon={Plus} label={tr("New board")} className="h-6 w-6" size={14} onClick={() => s.set({ newBoardOpen: true })} />
           }
         >
           {wsBoards.map((b) => (
@@ -400,8 +405,9 @@ export function Sidebar() {
           </button>
         )}
         <NavItem
+          tour="settings"
           icon={Settings}
-          label="Settings"
+          label={tr("Settings")}
           collapsed={collapsed}
           active={s.view === "settings"}
           onClick={() => s.setView("settings")}

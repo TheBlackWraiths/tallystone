@@ -7,6 +7,7 @@ import { api, type BoardViewKind, type SearchResult } from "../lib/api";
 import { useStore } from "../lib/store";
 import { cn, errMsg } from "../lib/utils";
 import { Kbd } from "./ui";
+import { t as tr } from "../lib/i18n";
 
 interface Item {
   key: string;
@@ -55,7 +56,7 @@ function useCommands(close: () => void): Item[] {
         { title: "Board settings", icon: Settings, run: go(() => s.set({ boardSettings: "general" })) },
       );
     }
-    return cmds.map((c, i) => ({ ...c, group: "Commands", key: `cmd${i}` }));
+    return cmds.map((c, i) => ({ ...c, group: tr("Commands"), key: `cmd${i}` }));
   }, [s.view, s.board?.board.id, s.settings.theme, s.sidebarCollapsed, s.workspaceId]);
 }
 
@@ -97,11 +98,11 @@ export function SearchPalette() {
     if (!text) {
       const recent = s.boards.filter((b) => !b.archived).sort((a, b) => b.updatedAt - a.updatedAt).slice(0, 5);
       return [
-        ...recent.map((b) => ({ key: `rb${b.id}`, group: "Recent boards", title: b.name, subtitle: s.workspaces.find((w) => w.id === b.workspaceId)?.name, icon: Columns3, run: () => { close(); s.openBoard(b.id); } })),
+        ...recent.map((b) => ({ key: `rb${b.id}`, group: tr("Recent boards"), title: b.name, subtitle: s.workspaces.find((w) => w.id === b.workspaceId)?.name, icon: Columns3, run: () => { close(); s.openBoard(b.id); } })),
         ...cmd.slice(0, 8),
       ];
     }
-    const more: Item = { key: "adv", group: "Search", title: `Search all cards for “${text}”`, subtitle: "Advanced search with filters", icon: Search, run: () => { close(); s.set({ pendingSearch: text }); s.setView("search"); } };
+    const more: Item = { key: "adv", group: tr("Search"), title: `Search all cards for “${text}”`, subtitle: "Advanced search with filters", icon: Search, run: () => { close(); s.set({ pendingSearch: text }); s.setView("search"); } };
     return [...found, ...cmd.slice(0, 6), more];
   }, [commands, results, text, commandMode, s.boards]);
 

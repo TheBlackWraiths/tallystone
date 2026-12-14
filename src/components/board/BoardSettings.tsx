@@ -8,6 +8,7 @@ import {
 import { useStore } from "../../lib/store";
 import { BOARD_BACKGROUNDS, cn, errMsg, PRIORITIES, SWATCH_NAMES, timeAgo } from "../../lib/utils";
 import { Button, EmptyState, Field, IconButton, Input, Modal, Select, Tabs, Textarea, Toggle } from "../ui";
+import { t as tr } from "../../lib/i18n";
 
 type Tab = "general" | "fields" | "milestones" | "automations" | "history";
 
@@ -23,10 +24,10 @@ export function BoardSettings() {
           value={tab}
           onChange={(t) => s.set({ boardSettings: t })}
           items={[
-            { id: "general", label: "General", icon: Settings2 },
-            { id: "fields", label: "Custom fields", icon: SlidersHorizontal },
-            { id: "milestones", label: "Milestones", icon: Diamond },
-            { id: "automations", label: "Automations", icon: Workflow },
+            { id: "general", label: tr("General"), icon: Settings2 },
+            { id: "fields", label: tr("Custom fields"), icon: SlidersHorizontal },
+            { id: "milestones", label: tr("Milestones"), icon: Diamond },
+            { id: "automations", label: tr("Automations"), icon: Workflow },
             { id: "history", label: "Run history", icon: History },
           ]}
         />
@@ -63,13 +64,13 @@ function General({ data }: { data: BoardData }) {
   };
   return (
     <div className="space-y-5">
-      <Field label="Name">
+      <Field label={tr("Name")}>
         <Input value={name} onChange={(e) => setName(e.target.value)} onBlur={() => name.trim() && name !== b.name && saveText()} />
       </Field>
-      <Field label="Description">
+      <Field label={tr("Description")}>
         <Textarea rows={3} value={desc} onChange={(e) => setDesc(e.target.value)} onBlur={() => desc !== b.description && saveText()} placeholder="What is this board for?" />
       </Field>
-      <Field label="Background">
+      <Field label={tr("Background")}>
         <div className="flex flex-wrap gap-2">
           {Object.entries(BOARD_BACKGROUNDS).map(([k, color]) => (
             <button
@@ -84,13 +85,13 @@ function General({ data }: { data: BoardData }) {
       </Field>
       <Wallpaper data={data} />
       <div className="grid grid-cols-2 gap-4">
-        <Field label="Label style" hint="Solid labels use the full color.">
+        <Field label={tr("Label style")} hint="Solid labels use the full color.">
           <Select value={b.labelStyle} onChange={(e) => display({ labelStyle: e.target.value })} className="w-full">
             <option value="subtle">Subtle</option>
             <option value="solid">Full color</option>
           </Select>
         </Field>
-        <Field label="Swimlanes" hint="Split the board into rows.">
+        <Field label={tr("Swimlanes")} hint="Split the board into rows.">
           <Select value={b.swimlanes} onChange={(e) => display({ swimlanes: e.target.value })} className="w-full">
             <option value="">Off</option>
             <option value="member">By assignee</option>
@@ -107,14 +108,14 @@ function General({ data }: { data: BoardData }) {
         </span>
       </label>
       <div className="grid grid-cols-2 gap-4">
-        <Field label="Default view" hint="Opened when you visit this board.">
+        <Field label={tr("Default view")} hint="Opened when you visit this board.">
           <Select value={b.defaultView} onChange={(e) => layout({ defaultView: e.target.value })} className="w-full">
             {["kanban", "table", "list", "calendar", "timeline", "dashboard", "workload"].map((v) => (
               <option key={v} value={v}>{v === "kanban" ? "Board" : v[0].toUpperCase() + v.slice(1)}</option>
             ))}
           </Select>
         </Field>
-        <Field label="List width">
+        <Field label={tr("List width")}>
           <Select value={b.listWidth} onChange={(e) => layout({ listWidth: Number(e.target.value) })} className="w-full">
             <option value={240}>Narrow</option>
             <option value={272}>Normal</option>
@@ -152,7 +153,7 @@ function Wallpaper({ data }: { data: BoardData }) {
     await s.reloadBoard();
   };
   return (
-    <Field label="Wallpaper" hint="A picture behind your lists. Shared boards show it to everyone.">
+    <Field label={tr("Wallpaper")} hint="A picture behind your lists. Shared boards show it to everyone.">
       <div
         className="flex items-center gap-3"
         onDragOver={(e) => e.preventDefault()}
@@ -178,7 +179,7 @@ function Wallpaper({ data }: { data: BoardData }) {
           <div>JPEG, PNG, WebP or GIF. Drop an image here or click to choose one.</div>
           <div className="flex gap-2">
             <Button size="sm" icon={ImagePlus} onClick={() => input.current?.click()} disabled={busy}>{src ? "Change" : "Choose image"}</Button>
-            {b.wallpaper && <Button size="sm" variant="ghost" onClick={clear}>Remove</Button>}
+            {b.wallpaper && <Button size="sm" variant="ghost" onClick={clear}>{tr("Remove")}</Button>}
           </div>
         </div>
         <input ref={input} type="file" accept="image/*" hidden onChange={(e) => { pick(e.target.files?.[0]); e.target.value = ""; }} />
@@ -242,7 +243,7 @@ function Fields({ data }: { data: BoardData }) {
       {edit ? (
         <div className="space-y-3 rounded-lg border border-line-strong p-3">
           <div className="grid grid-cols-2 gap-3">
-            <Field label="Name"><Input autoFocus value={name} onChange={(e) => setName(e.target.value)} /></Field>
+            <Field label={tr("Name")}><Input autoFocus value={name} onChange={(e) => setName(e.target.value)} /></Field>
             <Field label="Type">
               <Select value={kind} onChange={(e) => setKind(e.target.value as FieldKind)} className="w-full">
                 {KINDS.map(([k, l]) => <option key={k} value={k}>{l}</option>)}
@@ -250,7 +251,7 @@ function Fields({ data }: { data: BoardData }) {
             </Field>
           </div>
           {kind === "select" && (
-            <Field label="Options" hint="One per line.">
+            <Field label={tr("Options")} hint="One per line.">
               <Textarea rows={4} value={options} onChange={(e) => setOptions(e.target.value)} />
             </Field>
           )}
@@ -456,7 +457,7 @@ function RuleEditor({ data, initial, onDone }: { data: BoardData; initial: Autom
   const row = "flex flex-wrap items-center gap-2 rounded-lg border border-line bg-app px-3 py-2";
   return (
     <div className="space-y-4">
-      <Field label="Name"><Input autoFocus value={name} onChange={(e) => setName(e.target.value)} placeholder="e.g. Finish cards moved to Done" /></Field>
+      <Field label={tr("Name")}><Input autoFocus value={name} onChange={(e) => setName(e.target.value)} placeholder="e.g. Finish cards moved to Done" /></Field>
       <div>
         <div className="mb-1.5 text-xs font-semibold uppercase tracking-wide text-subtle">When</div>
         <div className={row}>
@@ -522,7 +523,7 @@ function RuleEditor({ data, initial, onDone }: { data: BoardData; initial: Autom
       </div>
       <div className="flex gap-2 border-t border-line pt-3">
         <Button variant="primary" onClick={save} disabled={!name.trim() || !rule.actions.length}>Save automation</Button>
-        <Button variant="ghost" onClick={onDone}>Cancel</Button>
+        <Button variant="ghost" onClick={onDone}>{tr("Cancel")}</Button>
       </div>
     </div>
   );
@@ -556,7 +557,7 @@ function Automations({ data }: { data: BoardData }) {
       )}
       {items?.map((a) => (
         <div key={a.id} className="flex items-center gap-3 rounded-lg border border-line px-3 py-2.5">
-          <Toggle checked={a.enabled} label="Enabled" onChange={async (v) => { await s.run(() => api.toggleAutomation(a.id, v)); load(); }} />
+          <Toggle checked={a.enabled} label={tr("Enabled")} onChange={async (v) => { await s.run(() => api.toggleAutomation(a.id, v)); load(); }} />
           <button className="min-w-0 flex-1 text-left" onClick={() => setEditing(a)}>
             <div className="text-[13px] font-medium">{a.name}</div>
             <div className="truncate text-xs text-muted">{describe(a, data)}</div>

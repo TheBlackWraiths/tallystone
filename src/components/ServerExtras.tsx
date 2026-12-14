@@ -5,6 +5,7 @@ import { useStore } from "../lib/store";
 import { timeAgo } from "../lib/utils";
 import { Card } from "./settings/kit";
 import { Button, IconButton, Input, Select, Toggle } from "./ui";
+import { t as tr } from "../lib/i18n";
 
 /** Server features that need the community server reachable at a web address. */
 export function ServerExtras({ isAdmin }: { isAdmin: boolean }) {
@@ -50,7 +51,7 @@ function PersonalExtras() {
   }, []);
   const copy = (text: string, what: string) => navigator.clipboard.writeText(text).then(() => s.notify(what));
   return (
-    <Card title="Your extras" description="These work when your community server has a public web address.">
+    <Card title={tr("Your extras")} description="These work when your community server has a public web address.">
       <Row icon={CalendarDays} title="Calendar feed" desc="Due dates from shared boards in Google Calendar, Outlook or Apple Calendar. Making a new link turns off the old one.">
         <Button
           size="sm"
@@ -86,11 +87,11 @@ function PersonalExtras() {
             }}
           >
             <Input value={email} onChange={(e) => setEmail(e.target.value)} placeholder="you@example.com" className="h-8 w-52" />
-            <Button size="sm" type="submit">Save</Button>
+            <Button size="sm" type="submit">{tr("Save")}</Button>
           </form>
         )}
       </Row>
-      <Row icon={MessageSquare} title="Crash reports" desc="If Tallystone crashes, send the details to this community's admins next time it starts.">
+      <Row icon={MessageSquare} title={tr("Crash reports")} desc="If Tallystone crashes, send the details to this community's admins next time it starts.">
         <Toggle checked={crash} onChange={async (v) => { await s.run(() => api.setCrashReports(v)); setCrash(v); }} />
       </Row>
     </Card>
@@ -142,7 +143,7 @@ function Integrations() {
   const boardName = (uid: string) => boards.find((b) => b.uid === uid)?.name ?? "a removed board";
   const copy = (text: string) => navigator.clipboard.writeText(text).then(() => s.notify("Copied"));
   return (
-    <Card title="Integrations" description="Let other tools add cards. Your server must be reachable from the internet for these.">
+    <Card title={tr("Integrations")} description="Let other tools add cards. Your server must be reachable from the internet for these.">
       <div className="space-y-2 pb-3">
         <div className="flex flex-wrap items-center gap-2">
           <Select value={kind} onChange={(e) => setKind(e.target.value as "incoming" | "github")} className="h-8">
@@ -172,7 +173,7 @@ function Integrations() {
         {made && (
           <div className="anim-drop space-y-1.5 rounded-lg border border-accent/40 bg-accent/5 p-3 text-xs">
             <div className="font-medium">Copy this now. It won't be shown again.</div>
-            <div className="flex items-center gap-2"><code className="min-w-0 flex-1 truncate rounded bg-card px-2 py-1">{made.url}</code><IconButton icon={Copy} label="Copy URL" onClick={() => copy(made.url)} /></div>
+            <div className="flex items-center gap-2"><code className="min-w-0 flex-1 truncate rounded bg-card px-2 py-1">{made.url}</code><IconButton icon={Copy} label={tr("Copy URL")} onClick={() => copy(made.url)} /></div>
             {made.kind === "github" ? (
               <p className="text-muted">
                 In your GitHub repository: Settings → Webhooks → Add webhook. Paste the URL, set content type to <b>application/json</b>, use <b>{made.secret}</b> as the secret, and pick <b>Pull requests</b>.
@@ -189,7 +190,7 @@ function Integrations() {
             <span className="min-w-0 flex-1 truncate">
               {h.name || (h.kind === "github" ? "GitHub" : "Webhook")} <span className="text-muted">→ {boardName(h.boardUid)}{h.by ? ` · by ${h.by}` : ""} · {timeAgo(h.createdAt)}</span>
             </span>
-            <IconButton icon={Trash2} label="Remove" onClick={async () => { await s.run(() => api.communityExtra("DELETE", `/api/v1/hooks/${h.id}`)); load(); }} />
+            <IconButton icon={Trash2} label={tr("Remove")} onClick={async () => { await s.run(() => api.communityExtra("DELETE", `/api/v1/hooks/${h.id}`)); load(); }} />
           </div>
         ))}
       </div>
@@ -226,7 +227,7 @@ function EmailSettings() {
     <Input value={String(v[k] ?? "")} onChange={(e) => setV({ ...v, [k]: e.target.value })} placeholder={placeholder} className={`h-8 ${w}`} />
   );
   return (
-    <Card title="Email digest" description="The server emails each member who added an address once a day. Uses your own mail provider's SMTP settings.">
+    <Card title={tr("Email digest")} description="The server emails each member who added an address once a day. Uses your own mail provider's SMTP settings.">
       <div className="flex flex-wrap items-center gap-2 pb-3">
         {field("smtpHost", "smtp.example.com")}
         {field("smtpPort", "587", "w-20")}
@@ -261,7 +262,7 @@ function CrashReports() {
   }, []);
   if (!list?.length) return null;
   return (
-    <Card title="Crash reports" description="Sent by members who turned on crash reports.">
+    <Card title={tr("Crash reports")} description="Sent by members who turned on crash reports.">
       <div className="max-h-72 space-y-1 overflow-y-auto pb-3">
         {list.map((r) => (
           <div key={r.id} className="rounded-md px-2 py-1.5 text-[13px] hover:bg-hover/40">
