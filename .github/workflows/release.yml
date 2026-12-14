@@ -35,6 +35,7 @@ jobs:
     runs-on: windows-latest
     outputs:
       tag: ${{ steps.version.outputs.tag }}
+      version: ${{ steps.version.outputs.version }}
     steps:
       - uses: actions/checkout@v4
 
@@ -56,11 +57,11 @@ jobs:
           node-version: 20
           cache: npm
       - uses: dtolnay/rust-toolchain@stable
+      # The app and the setup wizard share src-tauri/target, so one cache covers both.
       - uses: Swatinem/rust-cache@v2
         with:
-          workspaces: |
-            src-tauri
-            installer
+          workspaces: src-tauri -> target
+          shared-key: app-release
       - run: npm ci
 
       - name: Build installers and setup wizard
@@ -78,31 +79,18 @@ jobs:
           node scripts/build-installer.mjs
           ls -la Installers
 
-      - name: Publish release
-        uses: softprops/action-gh-release@v2
+      - uses: actions/upload-artifact@v4
         with:
-          tag_name: ${{ steps.version.outputs.tag }}
-          target_commitish: ${{ github.sha }}
-          name: Tallystone ${{ steps.version.outputs.tag }}
-          prerelease: ${{ inputs.prerelease || false }}
-          draft: false
-          overwrite_files: true
-          fail_on_unmatched_files: false
-          body: |
-            ${{ inputs.notes }}
-
-            **Install:** download `Tallystone_${{ steps.version.outputs.version }}_Setup.exe` below and run it. It installs for your account, no admin needed.
-            Already have Tallystone? It offers this update automatically.
-
-            Also attached: the plain NSIS installer, the MSI and the standalone community server.
-          files: |
+          name: app
+          path: |
             Installers/Tallystone_*_Setup.exe
             Installers/Tallystone_*_x64-setup.exe
             Installers/Tallystone_*.msi
             Installers/latest.json
+          if-no-files-found: error
 
+  # Builds in parallel with the app.
   server:
-    needs: app
     strategy:
       matrix:
         include:
@@ -119,11 +107,42 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: server -> target
       - run: cargo build --release --manifest-path server/Cargo.toml
       - shell: bash
-        run: cp server/target/release/${{ matrix.bin }} ${{ matrix.asset }}
+        run: |
+          mkdir -p out
+          cp server/target/release/${{ matrix.bin }} out/${{ matrix.asset }}
+      - uses: actions/upload-artifact@v4
+        with:
+          name: server-${{ matrix.os }}
+          path: out/${{ matrix.asset }}
+          if-no-files-found: error
+
+  publish:
+    needs: [app, server]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+      - run: ls -la dist
       - uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ needs.app.outputs.tag }}
+          target_commitish: ${{ github.sha }}
+          name: Tallystone ${{ needs.app.outputs.tag }}
+          prerelease: ${{ inputs.prerelease || false }}
+          draft: false
           overwrite_files: true
-          files: ${{ matrix.asset }}
+          body: |
+            ${{ inputs.notes }}
+
+            **Install:** download `Tallystone_${{ needs.app.outputs.version }}_Setup.exe` below and run it. It installs for your account, no admin needed.
+            Already have Tallystone? It offers this update automatically.
+
+            Also attached: the plain NSIS installer, the MSI and the standalone community server.
+          files: dist/*

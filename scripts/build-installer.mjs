@@ -24,8 +24,10 @@ if (!signed) console.warn("\n! No signing key found: building without update fil
 // The JSON override is passed through a file to avoid shell quoting issues.
 const noUpdater = path.join(os.tmpdir(), "tallystone-no-updater.json");
 fs.writeFileSync(noUpdater, JSON.stringify({ bundle: { createUpdaterArtifacts: false } }));
+console.time("app build");
 if (!process.env.SKIP_APP_BUILD) run(signed ? "npx tauri build" : `npx tauri build --config "${noUpdater}"`, root, env);
 
+console.timeEnd("app build");
 const nsisDir = path.join(root, "src-tauri/target/release/bundle/nsis");
 const setup = fs.readdirSync(nsisDir).find((f) => f.endsWith(`${version}_x64-setup.exe`));
 if (!setup) throw new Error(`No NSIS installer for ${version} in ${nsisDir}`);
@@ -40,12 +42,16 @@ const ic = JSON.parse(fs.readFileSync(iconf, "utf8"));
 ic.version = version;
 fs.writeFileSync(iconf, JSON.stringify(ic, null, 2) + "\n");
 
-run("cargo build --release", path.join(root, "installer"));
+// Share the app's build folder so Tauri and its dependencies compile only once.
+const target = path.join(root, "src-tauri/target");
+console.time("setup wizard build");
+run("cargo build --release", path.join(root, "installer"), { CARGO_TARGET_DIR: target });
+console.timeEnd("setup wizard build");
 
 const out = path.join(root, "Installers");
 fs.mkdirSync(out, { recursive: true });
 const wizard = path.join(out, `Tallystone_${version}_Setup.exe`);
-fs.copyFileSync(path.join(root, "installer/target/release/tallystone-setup.exe"), wizard);
+fs.copyFileSync(path.join(target, "release/tallystone-setup.exe"), wizard);
 fs.copyFileSync(path.join(nsisDir, setup), path.join(out, setup));
 const msiDir = path.join(root, "src-tauri/target/release/bundle/msi");
 for (const f of fs.existsSync(msiDir) ? fs.readdirSync(msiDir) : []) if (f.includes(version) && f.endsWith(".msi")) fs.copyFileSync(path.join(msiDir, f), path.join(out, f));
