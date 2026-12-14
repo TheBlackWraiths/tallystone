@@ -1021,7 +1021,7 @@ const IMAGE_EXT = /\.(png|jpe?g|gif|webp)$/i;
 function CoverBanner({ cover }: { cover: string }) {
   const img = cover.startsWith("image:") ? Number(cover.slice(6)) : null;
   const src = useImage(img ? () => attachmentUrl(img) : null, cover);
-  if (!cover) return null;
+  if (!cover || cover.startsWith("image-uid:")) return null;
   if (img) return src ? <img src={src} alt="" className="anim-fade h-44 w-full rounded-t-xl object-cover" /> : <div className="shimmer h-44 w-full rounded-t-xl" />;
   return <div className={cn("h-16 w-full rounded-t-xl", swatch(cover))} />;
 }

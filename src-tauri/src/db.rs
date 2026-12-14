@@ -281,6 +281,8 @@ pub const SYNC_TABLES: &[(&str, &str, &str)] = &[
     ("milestones", "milestone", "name, due_date, completed"),
     ("custom_fields", "field", "name, kind, options, position"),
     ("comment_reactions", "reaction", "emoji"),
+    ("attachments", "attachment", "name, blob"),
+    ("time_entries", "time_entry", "started_at, ended_at, note"),
 ];
 
 /// Insert/delete sync triggers for a table that was created with sync columns.
@@ -330,6 +332,13 @@ fn repair_v5(conn: &Connection) -> AppResult<()> {
         ("attachments", "uid", "TEXT"),
         ("attachments", "blob", "TEXT NOT NULL DEFAULT ''"),
         ("attachments", "mime", "TEXT NOT NULL DEFAULT ''"),
+        ("attachments", "sync_dirty", "INTEGER NOT NULL DEFAULT 0"),
+        ("attachments", "sync_at", "INTEGER NOT NULL DEFAULT 0"),
+        ("attachments", "synced", "INTEGER NOT NULL DEFAULT 0"),
+        ("time_entries", "uid", "TEXT"),
+        ("time_entries", "sync_dirty", "INTEGER NOT NULL DEFAULT 0"),
+        ("time_entries", "sync_at", "INTEGER NOT NULL DEFAULT 0"),
+        ("time_entries", "synced", "INTEGER NOT NULL DEFAULT 0"),
     ];
     let mut changed = false;
     for (t, c, ddl) in columns {
@@ -338,7 +347,8 @@ fn repair_v5(conn: &Connection) -> AppResult<()> {
             changed = true;
         }
     }
-    if !changed && has("comment_reactions", "emoji")? {
+    let triggers: i64 = conn.query_row("SELECT COUNT(*) FROM sqlite_master WHERE type = 'trigger' AND name = 'sync_time_entries_upd'", [], |r| r.get(0))?;
+    if !changed && has("comment_reactions", "emoji")? && triggers == 1 {
         return Ok(());
     }
     // Re-run the idempotent parts of v5 (tables, indexes, triggers).
@@ -349,6 +359,7 @@ fn repair_v5(conn: &Connection) -> AppResult<()> {
         .join("\n");
     conn.execute_batch(&ddl)?;
     conn.execute("UPDATE attachments SET uid = lower(hex(randomblob(16))) WHERE uid IS NULL", [])?;
+    conn.execute("UPDATE time_entries SET uid = lower(hex(randomblob(16))) WHERE uid IS NULL", [])?;
     Ok(())
 }
 
@@ -408,7 +419,16 @@ fn migration_v5() -> String {
          ALTER TABLE attachments ADD COLUMN blob TEXT NOT NULL DEFAULT '';
          ALTER TABLE attachments ADD COLUMN mime TEXT NOT NULL DEFAULT '';
          UPDATE attachments SET uid = lower(hex(randomblob(16)));
+         ALTER TABLE attachments ADD COLUMN sync_dirty INTEGER NOT NULL DEFAULT 0;
+         ALTER TABLE attachments ADD COLUMN sync_at INTEGER NOT NULL DEFAULT 0;
+         ALTER TABLE attachments ADD COLUMN synced INTEGER NOT NULL DEFAULT 0;
          CREATE UNIQUE INDEX IF NOT EXISTS idx_attachments_uid ON attachments(uid);
+         ALTER TABLE time_entries ADD COLUMN uid TEXT;
+         ALTER TABLE time_entries ADD COLUMN sync_dirty INTEGER NOT NULL DEFAULT 0;
+         ALTER TABLE time_entries ADD COLUMN sync_at INTEGER NOT NULL DEFAULT 0;
+         ALTER TABLE time_entries ADD COLUMN synced INTEGER NOT NULL DEFAULT 0;
+         UPDATE time_entries SET uid = lower(hex(randomblob(16)));
+         CREATE UNIQUE INDEX IF NOT EXISTS idx_time_entries_uid ON time_entries(uid);
          CREATE TRIGGER IF NOT EXISTS attachments_uid AFTER INSERT ON attachments WHEN NEW.uid IS NULL BEGIN
            UPDATE attachments SET uid = lower(hex(randomblob(16))) WHERE id = NEW.id;
          END;
@@ -419,6 +439,11 @@ fn migration_v5() -> String {
         sql += &format!("DROP TRIGGER IF EXISTS sync_{t}_upd;\n{}\n", upd_trigger(t, cols));
     }
     sql += &row_triggers("comment_reactions", "reaction");
+    for (t, kind) in [("attachments", "attachment"), ("time_entries", "time_entry")] {
+        let cols = SYNC_TABLES.iter().find(|(x, _, _)| *x == t).unwrap().2;
+        sql += &row_triggers(t, kind);
+        sql += &upd_trigger(t, cols);
+    }
     sql
 }
 
@@ -746,6 +771,11 @@ pub fn remove_attachment_files<P: Params>(conn: &Connection, filter: &str, p: P)
         .query_map(p, |r| r.get::<_, String>(0))?
         .collect::<Result<Vec<_>, _>>()?;
     for path in paths {
+        // Synced files live in the shared, content-addressed blobs folder; keep those.
+        let p = std::path::Path::new(&path);
+        if p.parent().and_then(|d| d.file_name()).is_some_and(|n| n == "blobs") {
+            continue;
+        }
         let _ = std::fs::remove_file(path);
     }
     Ok(())

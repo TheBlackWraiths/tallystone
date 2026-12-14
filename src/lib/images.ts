@@ -24,6 +24,15 @@ export async function shrinkImage(file: File, max = 2560, quality = 0.85): Promi
 
 const cache = new Map<string, Promise<string>>();
 
+/** Bumped when synced files finish downloading, so images that failed retry. */
+let rev = 0;
+const subs = new Set<() => void>();
+export function blobsChanged() {
+  rev++;
+  for (const k of [...cache.keys()]) if (k.startsWith("a")) cache.delete(k);
+  subs.forEach((f) => f());
+}
+
 /** Load a stored file (by hash) once and reuse it. */
 export function blobUrl(hash: string): Promise<string> {
   let p = cache.get(hash);
@@ -52,6 +61,14 @@ import { useEffect, useState } from "react";
 /** React hook: resolves a cached image loader; null while loading or on error. */
 export function useImage(load: (() => Promise<string>) | null, key: string): string | null {
   const [src, setSrc] = useState<string | null>(null);
+  const [r, setR] = useState(rev);
+  useEffect(() => {
+    const f = () => setR(rev);
+    subs.add(f);
+    return () => {
+      subs.delete(f);
+    };
+  }, []);
   useEffect(() => {
     if (!load) return setSrc(null);
     let live = true;
@@ -59,6 +76,6 @@ export function useImage(load: (() => Promise<string>) | null, key: string): str
     return () => {
       live = false;
     };
-  }, [key]);
+  }, [key, r]);
   return src;
 }

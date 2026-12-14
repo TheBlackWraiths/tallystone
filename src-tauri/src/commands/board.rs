@@ -352,11 +352,18 @@ pub fn add_attachment(app: AppHandle, db: State<'_, Db>, card_id: i64, source: S
     let t = db::now();
     let dest = dir.join(format!("{t}_{name}"));
     std::fs::copy(&src, &dest)?;
+    // Content id so shared boards can transfer the file (large files stay local only).
+    let (blob, mime) = if meta.len() as usize <= crate::blobs::MAX_BLOB {
+        let bytes = std::fs::read(&dest)?;
+        (crate::blobs::hash(&bytes), crate::blobs::mime_of(&bytes).to_string())
+    } else {
+        (String::new(), String::new())
+    };
     let conn = db.conn()?;
     let board_id = db::board_of_card(&conn, card_id)?;
     conn.execute(
-        "INSERT INTO attachments (card_id, name, path, size, created_at) VALUES (?1, ?2, ?3, ?4, ?5)",
-        params![card_id, name, dest.to_string_lossy(), meta.len() as i64, t],
+        "INSERT INTO attachments (card_id, name, path, size, created_at, blob, mime) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+        params![card_id, name, dest.to_string_lossy(), meta.len() as i64, t, blob, mime],
     )?;
     db::log(&conn, board_id, Some(card_id), &format!("attached {name}"))?;
     Ok(())
@@ -364,11 +371,28 @@ pub fn add_attachment(app: AppHandle, db: State<'_, Db>, card_id: i64, source: S
 
 #[tauri::command]
 pub fn open_attachment(app: AppHandle, db: State<'_, Db>, id: i64) -> AppResult<()> {
-    let path: String = db.conn()?.query_row("SELECT path FROM attachments WHERE id = ?1", [id], |r| r.get(0))?;
-    if !std::path::Path::new(&path).exists() {
+    let (path, name): (String, String) = db.conn()?.query_row("SELECT path, name FROM attachments WHERE id = ?1", [id], |r| Ok((r.get(0)?, r.get(1)?)))?;
+    if path.is_empty() {
+        return Err(bad("This file is still downloading from the community. Try again in a moment."));
+    }
+    let p = std::path::Path::new(&path);
+    if !p.exists() {
         return Err(bad("Attachment file is missing"));
     }
-    app.opener().open_path(path, None::<&str>).map_err(|e| bad(e.to_string()))
+    // Synced files are stored by content id; open a copy under the real name.
+    let open = if p.parent().and_then(|d| d.file_name()).is_some_and(|n| n == "blobs") {
+        let dir = std::env::temp_dir().join("tallystone-files").join(p.file_name().unwrap_or_default());
+        std::fs::create_dir_all(&dir)?;
+        let safe: String = name.chars().map(|c| if r#"\/:*?"<>|"#.contains(c) { '_' } else { c }).collect();
+        let dest = dir.join(if safe.is_empty() { "file".to_string() } else { safe });
+        if !dest.exists() {
+            std::fs::copy(p, &dest)?;
+        }
+        dest.to_string_lossy().to_string()
+    } else {
+        path
+    };
+    app.opener().open_path(open, None::<&str>).map_err(|e| bad(e.to_string()))
 }
 
 #[tauri::command]

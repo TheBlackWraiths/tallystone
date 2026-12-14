@@ -23,7 +23,7 @@ const LOOP_SECS: u64 = 4;
 const LIVE_LOOP_SECS: u64 = 30;
 /// Short pause after a local edit so a multi-row change (e.g. a drag) goes out as one batch.
 const BATCH_MS: u64 = 25;
-const KIND_ORDER: &[&str] = &["board", "field", "milestone", "label", "list", "card", "checklist", "comment", "reaction"];
+const KIND_ORDER: &[&str] = &["board", "field", "milestone", "label", "list", "card", "checklist", "comment", "reaction", "attachment", "time_entry"];
 
 static WAKE: OnceLock<Mutex<mpsc::Sender<()>>> = OnceLock::new();
 /// True while applying changes from the server (so they don't trigger a push).
@@ -125,6 +125,147 @@ fn http_t(method: &str, url: &str, token: Option<&str>, body: Option<Value>, sec
             Err(bad(format!("Can't reach the community server at {host}: {why}. Check that it is running and the address is right.")))
         }
     }
+}
+
+// ---------------------------------------------------------------------------
+// Shared files (attachments, wallpapers): content-addressed blobs on the server.
+
+fn blob_agent(secs: u64) -> ureq::Agent {
+    ureq::AgentBuilder::new().timeout_connect(Duration::from_secs(5)).timeout(Duration::from_secs(secs)).build()
+}
+
+fn blob_exists(sess: &Session, hash: &str) -> AppResult<bool> {
+    match blob_agent(15).head(&format!("{}/api/v1/blobs/{hash}", sess.url)).set("Authorization", &format!("Bearer {}", sess.token)).call() {
+        Ok(_) => Ok(true),
+        Err(ureq::Error::Status(404, _)) => Ok(false),
+        Err(ureq::Error::Status(code, _)) => Err(bad(format!("File check failed (HTTP {code})"))),
+        Err(e) => Err(bad(format!("Can't reach the community server: {e}"))),
+    }
+}
+
+fn blob_put(sess: &Session, hash: &str, bytes: &[u8]) -> AppResult<()> {
+    match blob_agent(120)
+        .put(&format!("{}/api/v1/blobs/{hash}", sess.url))
+        .set("Authorization", &format!("Bearer {}", sess.token))
+        .set("Content-Type", "application/octet-stream")
+        .send_bytes(bytes)
+    {
+        Ok(_) => Ok(()),
+        Err(ureq::Error::Status(_, r)) => {
+            let v: Value = r.into_json().unwrap_or(Value::Null);
+            Err(bad(format!("File upload failed: {}", v["error"].as_str().unwrap_or("server error"))))
+        }
+        Err(e) => Err(bad(format!("File upload failed: {e}"))),
+    }
+}
+
+fn blob_get(sess: &Session, hash: &str) -> AppResult<Vec<u8>> {
+    let r = blob_agent(120)
+        .get(&format!("{}/api/v1/blobs/{hash}", sess.url))
+        .set("Authorization", &format!("Bearer {}", sess.token))
+        .call()
+        .map_err(|e| bad(format!("File download failed: {e}")))?;
+    let mut bytes = Vec::new();
+    std::io::Read::read_to_end(&mut std::io::Read::take(r.into_reader(), crate::blobs::MAX_BLOB as u64 + 1), &mut bytes)?;
+    if crate::blobs::hash(&bytes) != hash {
+        return Err(bad("A downloaded file was damaged"));
+    }
+    Ok(bytes)
+}
+
+/// Give older attachments on shared boards a content id so they can sync.
+fn backfill_blobs(conn: &Connection) -> AppResult<()> {
+    let mut st = conn.prepare(
+        "SELECT a.id, a.path FROM attachments a JOIN cards c ON c.id = a.card_id JOIN lists l ON l.id = c.list_id \
+         WHERE a.blob = '' AND a.path != '' AND a.size <= ?1 AND l.board_id IN (SELECT board_id FROM sync_boards) LIMIT 20",
+    )?;
+    let rows = st.query_map([crate::blobs::MAX_BLOB as i64], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?)))?.collect::<Result<Vec<_>, _>>()?;
+    for (id, path) in rows {
+        if let Ok(bytes) = std::fs::read(&path) {
+            conn.execute(
+                "UPDATE attachments SET blob = ?1, mime = ?2 WHERE id = ?3",
+                params![crate::blobs::hash(&bytes), crate::blobs::mime_of(&bytes), id],
+            )?;
+        }
+    }
+    Ok(())
+}
+
+/// Make sure the server has every file the outgoing changes refer to.
+fn upload_blobs(app: &AppHandle, db: &Db, sess: &Session, changes: &[Value]) -> AppResult<()> {
+    let mut wanted: Vec<(String, std::path::PathBuf)> = Vec::new();
+    {
+        let conn = db.conn()?;
+        for c in changes {
+            if c["deleted"].as_bool().unwrap_or(false) {
+                continue;
+            }
+            let (hash, path) = match c["kind"].as_str() {
+                Some("attachment") => {
+                    let h = s(&c["data"], "blob");
+                    let p: Option<String> = conn
+                        .query_row("SELECT path FROM attachments WHERE blob = ?1 AND path != '' LIMIT 1", [&h], |r| r.get(0))
+                        .optional()?;
+                    (h, p.map(std::path::PathBuf::from))
+                }
+                Some("board") => {
+                    let h = s(&c["data"], "wallpaper");
+                    let p = crate::blobs::path(app, &h).ok();
+                    (h, p)
+                }
+                _ => continue,
+            };
+            if let Some(p) = path.filter(|p| p.exists()) {
+                if crate::blobs::valid_hash(&hash) && !wanted.iter().any(|(h, _)| *h == hash) {
+                    wanted.push((hash, p));
+                }
+            }
+        }
+    }
+    for (hash, path) in wanted {
+        if !blob_exists(sess, &hash)? {
+            blob_put(sess, &hash, &std::fs::read(&path)?)?;
+        }
+    }
+    Ok(())
+}
+
+/// Fetch files other members shared that this computer doesn't have yet.
+/// Returns the boards whose cards or wallpaper changed.
+fn download_blobs(app: &AppHandle, db: &Db, sess: &Session) -> AppResult<Vec<i64>> {
+    let (attachments, wallpapers): (Vec<(String, i64)>, Vec<(String, i64)>) = {
+        let conn = db.conn()?;
+        let mut st = conn.prepare(
+            "SELECT a.blob, l.board_id, a.path FROM attachments a JOIN cards c ON c.id = a.card_id JOIN lists l ON l.id = c.list_id \
+             WHERE a.blob != '' AND l.board_id IN (SELECT board_id FROM sync_boards)",
+        )?;
+        let rows = st.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?, r.get::<_, String>(2)?)))?.collect::<Result<Vec<_>, _>>()?;
+        let a = rows.into_iter().filter(|(_, _, p)| p.is_empty() || !std::path::Path::new(p).exists()).map(|(h, b, _)| (h, b)).collect();
+        let mut st = conn.prepare("SELECT wallpaper, id FROM boards WHERE wallpaper != '' AND id IN (SELECT board_id FROM sync_boards)")?;
+        let w = st.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?)))?.collect::<Result<Vec<_>, _>>()?;
+        (a, w.into_iter().filter(|(h, _)| crate::blobs::path(app, h).map(|p| !p.exists()).unwrap_or(false)).collect())
+    };
+    let mut boards = Vec::new();
+    // A few files per pass keeps each sync short; the rest come next time.
+    for (hash, board) in attachments.into_iter().chain(wallpapers).take(12) {
+        let path = match crate::blobs::path(app, &hash) {
+            Ok(p) if p.exists() => p,
+            Ok(_) => match blob_get(sess, &hash).and_then(|b| crate::blobs::save(app, &b)) {
+                Ok(_) => crate::blobs::path(app, &hash)?,
+                Err(_) => continue,
+            },
+            Err(_) => continue,
+        };
+        let conn = db.conn()?;
+        conn.execute(
+            "UPDATE attachments SET path = ?1 WHERE blob = ?2 AND (path = '' OR path = ?1)",
+            params![path.to_string_lossy(), hash],
+        )?;
+        boards.push(board);
+    }
+    boards.sort();
+    boards.dedup();
+    Ok(boards)
 }
 
 /// Timeout for requests the UI waits on.
@@ -356,6 +497,23 @@ fn payload(conn: &Connection, kind: &str, id: i64) -> AppResult<Value> {
             v["parentUid"] = uid_of(conn, "comments", parent)?;
             v
         }
+        "attachment" => {
+            let (card_id, name, size, mime, blob, created): (i64, String, i64, String, String, i64) = conn.query_row(
+                "SELECT card_id, name, size, mime, blob, created_at FROM attachments WHERE id = ?1",
+                [id],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?)),
+            )?;
+            json!({ "cardUid": uid_of(conn, "cards", Some(card_id))?, "name": name, "size": size, "mime": mime, "blob": blob, "createdAt": created })
+        }
+        "time_entry" => {
+            let (card_id, member_id, started, ended, note): (i64, Option<i64>, i64, Option<i64>, String) = conn.query_row(
+                "SELECT card_id, member_id, started_at, ended_at, note FROM time_entries WHERE id = ?1",
+                [id],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
+            )?;
+            json!({ "cardUid": uid_of(conn, "cards", Some(card_id))?, "memberUid": uid_of(conn, "members", member_id)?,
+                "startedAt": started, "endedAt": ended, "note": note })
+        }
         "reaction" => {
             let (comment_id, member_id, emoji): (i64, Option<i64>, String) =
                 conn.query_row("SELECT comment_id, member_id, emoji FROM comment_reactions WHERE id = ?1", [id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?;
@@ -376,6 +534,9 @@ fn board_from(kind: &str) -> &'static str {
         "card" => "FROM cards x JOIN lists l ON l.id = x.list_id WHERE l.board_id = ?1",
         "checklist" => "FROM checklist_items x JOIN cards c ON c.id = x.card_id JOIN lists l ON l.id = c.list_id WHERE l.board_id = ?1",
         "comment" => "FROM comments x JOIN cards c ON c.id = x.card_id JOIN lists l ON l.id = c.list_id WHERE l.board_id = ?1",
+        "attachment" => "FROM attachments x JOIN cards c ON c.id = x.card_id JOIN lists l ON l.id = c.list_id WHERE l.board_id = ?1 AND x.blob != ''",
+        // Running timers stay on this computer until they're stopped.
+        "time_entry" => "FROM time_entries x JOIN cards c ON c.id = x.card_id JOIN lists l ON l.id = c.list_id WHERE l.board_id = ?1 AND x.ended_at IS NOT NULL",
         "reaction" => "FROM comment_reactions x JOIN comments m ON m.id = x.comment_id JOIN cards c ON c.id = m.card_id JOIN lists l ON l.id = c.list_id WHERE l.board_id = ?1",
         _ => "FROM boards x WHERE 0",
     }
@@ -668,6 +829,52 @@ fn apply_one(conn: &Connection, e: &Value, unlinked: &mut Vec<i64>) -> AppResult
                 }
             }
         }
+        "attachment" => {
+            let Some(card_id) = id_by_uid(conn, "cards", &d["cardUid"])? else { return Ok(Applied::MissingParent) };
+            let blob = s(d, "blob");
+            if !crate::blobs::valid_hash(&blob) {
+                return Ok(Applied::Done(None));
+            }
+            let id = match existing {
+                Some((id, _)) => {
+                    conn.execute("UPDATE attachments SET name = ?1 WHERE id = ?2", params![s(d, "name"), id])?;
+                    id
+                }
+                None => {
+                    // The file itself is downloaded after the sync (path stays empty until then).
+                    conn.execute(
+                        "INSERT INTO attachments (card_id, name, path, size, created_at, blob, mime, uid) VALUES (?1, ?2, '', ?3, ?4, ?5, ?6, ?7)",
+                        params![card_id, s(d, "name"), i(d, "size"), d["createdAt"].as_i64().unwrap_or(t0), blob, s(d, "mime"), uid],
+                    )?;
+                    conn.last_insert_rowid()
+                }
+            };
+            // A card may have named this image as its cover before it arrived.
+            conn.execute("UPDATE cards SET cover = ?1 WHERE cover = ?2", params![format!("image:{id}"), format!("image-uid:{uid}")])?;
+            id
+        }
+        "time_entry" => {
+            let Some(card_id) = id_by_uid(conn, "cards", &d["cardUid"])? else { return Ok(Applied::MissingParent) };
+            let member = id_by_uid(conn, "members", &d["memberUid"])?;
+            let started = d["startedAt"].as_i64().unwrap_or(t0);
+            let Some(ended) = d["endedAt"].as_i64() else { return Ok(Applied::Done(None)) };
+            match existing {
+                Some((id, _)) => {
+                    conn.execute(
+                        "UPDATE time_entries SET started_at = ?1, ended_at = ?2, note = ?3 WHERE id = ?4",
+                        params![started, ended, s(d, "note"), id],
+                    )?;
+                    id
+                }
+                None => {
+                    conn.execute(
+                        "INSERT INTO time_entries (card_id, member_id, started_at, ended_at, note, uid) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+                        params![card_id, member, started, ended, s(d, "note"), uid],
+                    )?;
+                    conn.last_insert_rowid()
+                }
+            }
+        }
         "reaction" => {
             let Some(comment_id) = id_by_uid(conn, "comments", &d["commentUid"])? else { return Ok(Applied::MissingParent) };
             let member = id_by_uid(conn, "members", &d["memberUid"])?;
@@ -858,6 +1065,9 @@ fn auto_add_boards(conn: &Connection, shared: &Value) -> AppResult<Vec<i64>> {
 /// Card cover as sent to the community: image covers refer to the attachment's
 /// global id (local ids differ between computers).
 fn cover_out(conn: &Connection, cover: &str) -> AppResult<String> {
+    if let Some(uid) = cover.strip_prefix("image-uid:") {
+        return Ok(format!("image:{uid}"));
+    }
     if let Some(id) = cover.strip_prefix("image:").and_then(|v| v.parse::<i64>().ok()) {
         let uid: Option<String> = conn.query_row("SELECT uid FROM attachments WHERE id = ?1", [id], |r| r.get(0)).optional()?.flatten();
         return Ok(uid.map(|u| format!("image:{u}")).unwrap_or_default());
@@ -869,7 +1079,8 @@ fn cover_out(conn: &Connection, cover: &str) -> AppResult<String> {
 fn cover_in(conn: &Connection, cover: &str) -> AppResult<Option<String>> {
     if let Some(uid) = cover.strip_prefix("image:") {
         let id: Option<i64> = conn.query_row("SELECT id FROM attachments WHERE uid = ?1", [uid], |r| r.get(0)).optional()?;
-        return Ok(id.map(|i| format!("image:{i}")));
+        // Not here yet: remember it by global id until the attachment arrives.
+        return Ok(Some(id.map(|i| format!("image:{i}")).unwrap_or_else(|| format!("image-uid:{uid}"))));
     }
     Ok(Some(cover.to_string()))
 }
@@ -916,8 +1127,10 @@ fn sync_once(app: &AppHandle) -> AppResult<bool> {
         }
         let out = {
             let conn = db.conn()?;
+            let _ = backfill_blobs(&conn);
             collect(&conn)?
         };
+        upload_blobs(app, &db, &sess, &out.changes)?;
         let body = json!({ "boards": out.cursors, "changes": out.changes });
         let res = match http("POST", &format!("{}/api/v1/sync", sess.url), Some(&sess.token), Some(body)) {
             Err(AppError::Msg(m)) if m.starts_with("UNAUTHORIZED: ") => {
@@ -972,6 +1185,12 @@ fn sync_once(app: &AppHandle) -> AppResult<bool> {
             tx.commit()?;
         }
         let _ = fetch_avatars(&db, &sess, &res["members"]);
+        if let Ok(b) = download_blobs(app, &db, &sess) {
+            if !b.is_empty() {
+                let _ = app.emit("blobs-ready", ());
+            }
+            touched.extend(b);
+        }
         if !touched.is_empty() || !unlinked.is_empty() {
             any = true;
             let _ = app.emit("community-changed", ChangedEvent { board_ids: touched.into_iter().collect(), unlinked });
