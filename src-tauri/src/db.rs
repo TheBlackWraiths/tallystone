@@ -308,6 +308,50 @@ fn upd_trigger(t: &str, cols: &str) -> String {
     )
 }
 
+/// Pre-release builds created schema v5 before every v5 change existed. Add whatever
+/// is missing; everything here is safe to run again.
+fn repair_v5(conn: &Connection) -> AppResult<()> {
+    let has = |t: &str, c: &str| -> AppResult<bool> {
+        let mut st = conn.prepare(&format!("PRAGMA table_info({t})"))?;
+        let cols = st.query_map([], |r| r.get::<_, String>(1))?.collect::<Result<Vec<_>, _>>()?;
+        Ok(cols.iter().any(|x| x == c))
+    };
+    let columns: &[(&str, &str, &str)] = &[
+        ("boards", "wallpaper", "TEXT NOT NULL DEFAULT ''"),
+        ("boards", "label_style", "TEXT NOT NULL DEFAULT 'subtle'"),
+        ("boards", "card_aging", "INTEGER NOT NULL DEFAULT 0"),
+        ("boards", "swimlanes", "TEXT NOT NULL DEFAULT ''"),
+        ("cards", "cover", "TEXT NOT NULL DEFAULT ''"),
+        ("cards", "is_template", "INTEGER NOT NULL DEFAULT 0"),
+        ("cards", "remind_at", "INTEGER"),
+        ("cards", "snoozed_until", "INTEGER"),
+        ("cards", "remind_repeat", "TEXT NOT NULL DEFAULT ''"),
+        ("comments", "parent_id", "INTEGER REFERENCES comments(id) ON DELETE CASCADE"),
+        ("attachments", "uid", "TEXT"),
+        ("attachments", "blob", "TEXT NOT NULL DEFAULT ''"),
+        ("attachments", "mime", "TEXT NOT NULL DEFAULT ''"),
+    ];
+    let mut changed = false;
+    for (t, c, ddl) in columns {
+        if !has(t, c)? {
+            conn.execute_batch(&format!("ALTER TABLE {t} ADD COLUMN {c} {ddl};"))?;
+            changed = true;
+        }
+    }
+    if !changed && has("comment_reactions", "emoji")? {
+        return Ok(());
+    }
+    // Re-run the idempotent parts of v5 (tables, indexes, triggers).
+    let ddl: String = migration_v5()
+        .lines()
+        .filter(|l| !l.trim_start().starts_with("ALTER TABLE") && l.trim() != "UPDATE attachments SET uid = lower(hex(randomblob(16)));")
+        .collect::<Vec<_>>()
+        .join("\n");
+    conn.execute_batch(&ddl)?;
+    conn.execute("UPDATE attachments SET uid = lower(hex(randomblob(16))) WHERE uid IS NULL", [])?;
+    Ok(())
+}
+
 /// v5: card covers and templates, reminders, board wallpaper and display options.
 fn migration_v5() -> String {
     let mut sql = String::from(
@@ -525,6 +569,7 @@ pub fn migrate(conn: &Connection) -> AppResult<()> {
         tx.execute_batch("PRAGMA user_version = 5")?;
         tx.commit()?;
     }
+    repair_v5(conn)?;
     // First run: add the welcome workspace once the schema is complete.
     if version < 1 {
         seed(conn)?;
@@ -919,4 +964,38 @@ fn seed(conn: &Connection) -> AppResult<()> {
     };
     create_board_from(conn, ws, "Getting Started", &welcome)?;
     Ok(())
+}
+
+#[cfg(test)]
+mod repair_tests {
+    use super::*;
+
+    /// A database stuck on an early draft of v5 (missing later columns/tables) is repaired on open.
+    #[test]
+    fn repairs_partial_v5() {
+        let dir = std::env::temp_dir().join(format!("ts-repair-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("data.db");
+        let _ = std::fs::remove_file(&path);
+        {
+            let conn = open(&path).unwrap();
+            // Simulate the draft: drop what later v5 added.
+            conn.execute_batch(
+                "DROP TABLE comment_reactions; DROP TABLE key_result_cards; DROP TABLE key_results; DROP TABLE goals;
+                 ALTER TABLE comments DROP COLUMN parent_id; ALTER TABLE cards DROP COLUMN remind_repeat;",
+            )
+            .unwrap();
+        }
+        let conn = open(&path).unwrap();
+        conn.query_row("SELECT parent_id FROM comments LIMIT 1", [], |_| Ok(())).ok();
+        conn.prepare("SELECT parent_id FROM comments").unwrap();
+        conn.prepare("SELECT remind_repeat FROM cards").unwrap();
+        conn.prepare("SELECT emoji FROM comment_reactions").unwrap();
+        conn.prepare("SELECT title FROM goals").unwrap();
+        // Attachment insert trigger still works.
+        let n: i64 = conn.query_row("SELECT COUNT(*) FROM sqlite_master WHERE type='trigger' AND name='attachments_uid'", [], |r| r.get(0)).unwrap();
+        assert_eq!(n, 1);
+        drop(conn);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

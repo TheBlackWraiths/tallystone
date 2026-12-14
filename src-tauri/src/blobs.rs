@@ -31,10 +31,6 @@ pub fn path(app: &AppHandle, h: &str) -> AppResult<PathBuf> {
     Ok(dir(app)?.join(h))
 }
 
-pub fn exists(app: &AppHandle, h: &str) -> bool {
-    path(app, h).map(|p| p.exists()).unwrap_or(false)
-}
-
 pub fn save(app: &AppHandle, bytes: &[u8]) -> AppResult<String> {
     if bytes.len() > MAX_BLOB {
         return Err(bad("That file is too large (25 MB max)"));
