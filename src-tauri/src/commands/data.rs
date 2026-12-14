@@ -8,6 +8,9 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Map};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+
+#[path = "importers.rs"]
+mod importers;
 use tauri::{AppHandle, State};
 use tauri_plugin_opener::OpenerExt;
 
@@ -288,6 +291,8 @@ struct CardFile {
     labels: Vec<String>,
     checklist: Vec<(String, bool)>,
     fields: HashMap<String, String>,
+    /// Member names; matched to existing people, others are skipped.
+    assignees: Vec<String>,
 }
 
 #[tauri::command]
@@ -299,6 +304,9 @@ pub fn export_board(db: State<'_, Db>, board_id: i64, path: String) -> AppResult
     let label_names: HashMap<i64, String> = labels.iter().map(|l| (l.id, l.name.clone())).collect();
     let fields = board_fields(&conn, board_id)?;
     let field_names: HashMap<i64, String> = fields.iter().map(|f| (f.id, f.name.clone())).collect();
+    let mut st = conn.prepare("SELECT id, name FROM members")?;
+    let member_names: HashMap<i64, String> = st.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<Result<_, _>>()?;
+    drop(st);
     let mut lists = Vec::new();
     for l in board_lists(&conn, board_id, false)? {
         let mut cards = Vec::new();
@@ -324,6 +332,7 @@ pub fn export_board(db: State<'_, Db>, board_id: i64, path: String) -> AppResult
                 labels: c.label_ids.iter().filter_map(|id| label_names.get(id).cloned()).collect(),
                 checklist,
                 fields: fv,
+                assignees: c.member_ids.iter().filter_map(|id| member_names.get(id).cloned()).collect(),
             });
         }
         lists.push(ListFile { name: l.name, wip_limit: l.wip_limit, color: l.color, is_done: l.is_done, cards });
@@ -376,6 +385,12 @@ fn insert_board_file(conn: &Connection, workspace_id: i64, f: &BoardFile) -> App
                 params![list_id, title, c.description, c.priority.clamp(0, 4), c.due_date, c.start_date, c.completed, if c.completed { Some(t) } else { None }, c.estimate, c.recurrence, ci as i64, t],
             )?;
             let card_id = conn.last_insert_rowid();
+            for name in &c.assignees {
+                conn.execute(
+                    "INSERT OR IGNORE INTO card_members (card_id, member_id) SELECT ?1, id FROM members WHERE lower(name) = lower(?2) LIMIT 1",
+                    params![card_id, name.trim()],
+                )?;
+            }
             for name in &c.labels {
                 if let Some(id) = labels.get(&name.to_lowercase()) {
                     conn.execute("INSERT OR IGNORE INTO card_labels (card_id, label_id) VALUES (?1, ?2)", params![card_id, id])?;
@@ -478,13 +493,23 @@ fn from_trello(v: &serde_json::Value) -> AppResult<BoardFile> {
 /// Import a board file (native format or a Trello JSON export) into a workspace.
 #[tauri::command]
 pub fn import_board(db: State<'_, Db>, workspace_id: i64, path: String) -> AppResult<i64> {
-    let v: serde_json::Value = serde_json::from_slice(&std::fs::read(path)?).map_err(|_| bad("The file is not valid JSON"))?;
-    let file = if v["format"] == "tallystone-board" || v["format"] == "slate-board" {
-        serde_json::from_value(v)?
-    } else if v["lists"].is_array() && v["cards"].is_array() {
-        from_trello(&v)?
+    let bytes = std::fs::read(&path)?;
+    let file_name = std::path::Path::new(&path).file_stem().and_then(|s| s.to_str()).unwrap_or("Imported board").to_string();
+    let file = if path.to_lowercase().ends_with(".csv") {
+        let text = String::from_utf8_lossy(&bytes);
+        let names: Vec<String> = db.conn()?.prepare("SELECT name FROM members")?.query_map([], |r| r.get(0))?.collect::<Result<_, _>>()?;
+        importers::from_csv(&text, &file_name, &names)?
     } else {
-        return Err(bad("Unrecognized board file. Use a Tallystone board export or a Trello JSON export."));
+        let v: serde_json::Value = serde_json::from_slice(&bytes).map_err(|_| bad("The file is not valid JSON or CSV"))?;
+        if v["format"] == "tallystone-board" || v["format"] == "slate-board" {
+            serde_json::from_value(v)?
+        } else if v["lists"].is_array() && v["cards"].is_array() {
+            from_trello(&v)?
+        } else if v["data"].is_array() {
+            importers::from_asana_json(&v, &file_name)?
+        } else {
+            return Err(bad("Unrecognized file. Use a Tallystone or Trello JSON export, an Asana JSON export, or a CSV from Asana, Jira, Notion or a spreadsheet."));
+        }
     };
     let mut conn = db.conn()?;
     let tx = conn.transaction()?;

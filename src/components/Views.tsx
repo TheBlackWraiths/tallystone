@@ -24,7 +24,7 @@ export function HomeView() {
   const boards = s.boards.filter((b) => b.workspaceId === ws.id && !b.archived);
   const archived = s.boards.filter((b) => b.workspaceId === ws.id && b.archived);
   const importBoard = async () => {
-    const path = await openDialog({ multiple: false, directory: false, filters: [{ name: "Board file", extensions: ["json"] }] });
+    const path = await openDialog({ multiple: false, directory: false, filters: [{ name: "Board or spreadsheet", extensions: ["json", "csv"] }] });
     if (!path || Array.isArray(path)) return;
     const id = await s.run(() => api.importBoard(ws.id, path));
     if (id) {
@@ -44,7 +44,7 @@ export function HomeView() {
             </p>
           </div>
           <div className="flex gap-2">
-            <Button icon={Upload} onClick={importBoard} title="Import a Tallystone board file or a Trello JSON export">
+            <Button icon={Upload} onClick={importBoard} title="Import a Tallystone or Trello board, an Asana JSON export, or a CSV from Asana, Jira, Notion or a spreadsheet">
               Import
             </Button>
             <Button variant="primary" icon={Plus} onClick={() => s.set({ newBoardOpen: true })}>
