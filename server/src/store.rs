@@ -25,6 +25,14 @@ CREATE TABLE IF NOT EXISTS users (
   created_at INTEGER NOT NULL,
   last_seen INTEGER NOT NULL DEFAULT 0
 );
+CREATE TABLE IF NOT EXISTS bans (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  device_hash TEXT,
+  name TEXT NOT NULL,
+  banned_by TEXT,
+  created_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_bans_device ON bans(device_hash);
 CREATE TABLE IF NOT EXISTS invites (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   code_hash TEXT NOT NULL UNIQUE,
@@ -99,6 +107,7 @@ pub fn open(dir: &Path) -> rusqlite::Result<Connection> {
         ("avatar", "ALTER TABLE users ADD COLUMN avatar TEXT NOT NULL DEFAULT ''"),
         ("avatar_rev", "ALTER TABLE users ADD COLUMN avatar_rev INTEGER NOT NULL DEFAULT 0"),
         ("bio", "ALTER TABLE users ADD COLUMN bio TEXT NOT NULL DEFAULT ''"),
+        ("device_hash", "ALTER TABLE users ADD COLUMN device_hash TEXT"),
     ] {
         if !cols.iter().any(|c| c == col) {
             conn.execute_batch(ddl)?;
@@ -266,6 +275,8 @@ pub fn invites(conn: &Connection) -> rusqlite::Result<Vec<Invite>> {
 }
 
 pub struct Profile<'a> {
+    /// Random id of the joining app install, used to enforce bans.
+    pub device: &'a str,
     pub name: &'a str,
     pub color: &'a str,
     pub avatar: &'a str,
@@ -274,6 +285,41 @@ pub struct Profile<'a> {
 
 /// Redeem an invite: creates the user and returns (user, token, renamed). When the
 /// requested name is taken, the member gets a random unique name they can change.
+pub fn is_banned(conn: &Connection, device_hash: &str) -> bool {
+    conn.query_row("SELECT COUNT(*) FROM bans WHERE device_hash = ?1", [device_hash], |r| r.get::<_, i64>(0)).unwrap_or(0) > 0
+}
+
+/// Remove a member and stop their app from joining again.
+pub fn ban(conn: &Connection, uid: &str, by: &str) -> rusqlite::Result<()> {
+    let (name, device): (String, Option<String>) =
+        conn.query_row("SELECT name, device_hash FROM users WHERE uid = ?1", [uid], |r| Ok((r.get(0)?, r.get(1)?)))?;
+    let tx = conn.unchecked_transaction()?;
+    tx.execute("INSERT INTO bans (device_hash, name, banned_by, created_at) VALUES (?1, ?2, ?3, ?4)", params![device, name, by, now()])?;
+    tx.execute("DELETE FROM users WHERE uid = ?1", [uid])?;
+    tx.commit()
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Ban {
+    pub id: i64,
+    pub name: String,
+    pub banned_by: Option<String>,
+    pub created_at: i64,
+    /// False for members whose app was too old to identify; they can rejoin.
+    pub enforced: bool,
+}
+
+pub fn bans(conn: &Connection) -> rusqlite::Result<Vec<Ban>> {
+    let mut st = conn.prepare(
+        "SELECT b.id, b.name, u.name, b.created_at, b.device_hash IS NOT NULL FROM bans b LEFT JOIN users u ON u.uid = b.banned_by ORDER BY b.created_at DESC",
+    )?;
+    let v = st
+        .query_map([], |r| Ok(Ban { id: r.get(0)?, name: r.get(1)?, banned_by: r.get(2)?, created_at: r.get(3)?, enforced: r.get(4)? }))?
+        .collect();
+    v
+}
+
 pub fn redeem(conn: &Connection, code: &str, p: &Profile) -> Result<(User, String, bool), String> {
     let tx = conn.unchecked_transaction().map_err(|e| e.to_string())?;
     let inv: Option<(i64, String, i64, Option<i64>)> = tx
@@ -286,6 +332,12 @@ pub fn redeem(conn: &Connection, code: &str, p: &Profile) -> Result<(User, Strin
     if uses <= 0 || expires.is_some_and(|e| e < now()) {
         return Err("This invite has expired or was already used".into());
     }
+    let device_hash = (!p.device.trim().is_empty()).then(|| hash(p.device.trim()));
+    if let Some(d) = &device_hash {
+        if is_banned(&tx, d) {
+            return Err("You've been banned from this community.".into());
+        }
+    }
     let uid = random_hex(12);
     let token = format!("ts_{}", random_hex(32));
     let wanted = clean_name(p.name);
@@ -294,9 +346,9 @@ pub fn redeem(conn: &Connection, code: &str, p: &Profile) -> Result<(User, Strin
     let avatar = if valid_avatar(p.avatar) { p.avatar } else { "" };
     let bio: String = p.bio.chars().take(160).collect();
     tx.execute(
-        "INSERT INTO users (uid, name, color, role, token_hash, created_at, last_seen, avatar, avatar_rev, bio) \
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?6, ?7, ?8, ?9)",
-        params![uid, name, p.color, role, hash(&token), now(), avatar, if avatar.is_empty() { 0 } else { now() }, bio],
+        "INSERT INTO users (uid, name, color, role, token_hash, created_at, last_seen, avatar, avatar_rev, bio, device_hash) \
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?6, ?7, ?8, ?9, ?10)",
+        params![uid, name, p.color, role, hash(&token), now(), avatar, if avatar.is_empty() { 0 } else { now() }, bio, device_hash],
     )
     .map_err(|e| e.to_string())?;
     tx.execute("UPDATE invites SET uses_left = uses_left - 1 WHERE id = ?1", [id]).map_err(|e| e.to_string())?;

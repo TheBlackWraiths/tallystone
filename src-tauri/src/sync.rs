@@ -12,14 +12,24 @@ use rusqlite::{params, Connection, OptionalExtension};
 use serde::Serialize;
 use serde_json::{json, Map, Value};
 use std::collections::{HashMap, HashSet};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{mpsc, Mutex, OnceLock};
 use std::time::Duration;
 use tauri::{AppHandle, Emitter, Manager, State};
 
+/// Fallback poll interval when instant updates aren't available (older servers).
 const LOOP_SECS: u64 = 4;
+/// Safety-net poll interval while instant updates are working.
+const LIVE_LOOP_SECS: u64 = 30;
+/// Short pause after a local edit so a multi-row change (e.g. a drag) goes out as one batch.
+const BATCH_MS: u64 = 25;
 const KIND_ORDER: &[&str] = &["board", "field", "milestone", "label", "list", "card", "checklist", "comment"];
 
 static WAKE: OnceLock<Mutex<mpsc::Sender<()>>> = OnceLock::new();
+/// True while applying changes from the server (so they don't trigger a push).
+static APPLYING: AtomicBool = AtomicBool::new(false);
+/// True while the instant-update connection to the server is working.
+static LIVE: AtomicBool = AtomicBool::new(false);
 static STATUS: Mutex<RunState> = Mutex::new(RunState { last_sync: None, last_error: None });
 static HOST: Mutex<Option<tallystone_server::Running>> = Mutex::new(None);
 
@@ -57,12 +67,14 @@ struct Applying<'a>(&'a Connection);
 impl<'a> Applying<'a> {
     fn new(conn: &'a Connection) -> AppResult<Self> {
         conn.execute("UPDATE sync_ctl SET applying = 1 WHERE id = 1", [])?;
+        APPLYING.store(true, Ordering::SeqCst);
         Ok(Applying(conn))
     }
 }
 impl Drop for Applying<'_> {
     fn drop(&mut self) {
         let _ = self.0.execute("UPDATE sync_ctl SET applying = 0 WHERE id = 1", []);
+        APPLYING.store(false, Ordering::SeqCst);
     }
 }
 
@@ -135,6 +147,50 @@ async fn api(db: &Db, method: &'static str, path: String, body: Option<Value>) -
             .map_err(|e| bad(e.to_string().trim_start_matches("UNAUTHORIZED: ").to_string()))
     })
     .await
+}
+
+/// Push local edits to the community the moment they happen.
+pub fn install_change_hook(conn: &Connection) {
+    conn.update_hook(Some(|_action, _db: &str, table: &str, _row: i64| {
+        if !APPLYING.load(Ordering::Relaxed) && (table == "sync_tombstones" || db::SYNC_TABLES.iter().any(|(t, _, _)| *t == table)) {
+            wake();
+        }
+    }));
+}
+
+/// Hold a request open on the server that returns as soon as anyone changes
+/// something, then sync right away. Falls back to polling on older servers.
+fn watch_changes(app: AppHandle) {
+    let mut last: Option<(String, u64)> = None;
+    loop {
+        let sess = app.state::<Db>().conn().ok().and_then(|c| session(&c));
+        let Some(sess) = sess else {
+            LIVE.store(false, Ordering::SeqCst);
+            last = None;
+            std::thread::sleep(Duration::from_secs(2));
+            continue;
+        };
+        let since = match &last {
+            Some((u, v)) if *u == sess.url => *v,
+            _ => 0,
+        };
+        match http_t("GET", &format!("{}/api/v1/wait?since={since}", sess.url), Some(&sess.token), None, 35) {
+            Ok(v) => {
+                let ver = v["version"].as_u64().unwrap_or(0);
+                if since != 0 && ver != since {
+                    wake();
+                }
+                LIVE.store(true, Ordering::SeqCst);
+                last = Some((sess.url, ver));
+            }
+            Err(e) => {
+                LIVE.store(false, Ordering::SeqCst);
+                last = None;
+                let old_server = e.to_string().contains("Not found");
+                std::thread::sleep(Duration::from_secs(if old_server { 60 } else { 3 }));
+            }
+        }
+    }
 }
 
 pub fn wake() {
@@ -676,6 +732,80 @@ fn apply_members(conn: &Connection, members: &Value, me: &Value) -> AppResult<()
 }
 
 /// Stop syncing a board but keep the local copy.
+/// Workspace that holds boards added from the community (created on first use).
+fn community_workspace(conn: &Connection) -> AppResult<i64> {
+    if let Some(id) = meta(conn, "communityWorkspace").and_then(|v| v.parse::<i64>().ok()) {
+        let exists: bool = conn.query_row("SELECT COUNT(*) > 0 FROM workspaces WHERE id = ?1", [id], |r| r.get(0))?;
+        if exists {
+            return Ok(id);
+        }
+    }
+    let name = meta(conn, "communityName").unwrap_or_else(|| "Community".into());
+    let pos: i64 = conn.query_row("SELECT COALESCE(MAX(position), -1) + 1 FROM workspaces", [], |r| r.get(0))?;
+    conn.execute("INSERT INTO workspaces (name, position, created_at) VALUES (?1, ?2, ?3)", params![name, pos, now()])?;
+    let id = conn.last_insert_rowid();
+    if let Some(me) = db::current_member(conn) {
+        conn.execute("INSERT OR IGNORE INTO workspace_members (workspace_id, member_id, role) VALUES (?1, ?2, 'owner')", params![id, me])?;
+    }
+    set_meta(conn, "communityWorkspace", &id.to_string())?;
+    Ok(id)
+}
+
+fn ignored_boards(conn: &Connection) -> Vec<String> {
+    meta(conn, "ignoredBoards").and_then(|v| serde_json::from_str(&v).ok()).unwrap_or_default()
+}
+
+fn set_ignored(conn: &Connection, uid: &str, ignored: bool) -> AppResult<()> {
+    let mut list = ignored_boards(conn);
+    list.retain(|u| u != uid);
+    if ignored {
+        list.push(uid.to_string());
+    }
+    set_meta(conn, "ignoredBoards", &serde_json::to_string(&list).unwrap_or_default())
+}
+
+/// Link (creating a local copy if needed) a shared board. Call with triggers suppressed.
+fn link_shared_board(conn: &Connection, uid: &str, name: &str, workspace_id: i64) -> AppResult<i64> {
+    let existing: Option<i64> = conn.query_row("SELECT id FROM boards WHERE uid = ?1", [uid], |r| r.get(0)).optional()?;
+    let board_id = match existing {
+        Some(id) => id,
+        None => {
+            let pos: i64 = conn.query_row("SELECT COALESCE(MAX(position), -1) + 1 FROM boards WHERE workspace_id = ?1", [workspace_id], |r| r.get(0))?;
+            let t = now();
+            conn.execute(
+                "INSERT INTO boards (workspace_id, name, position, created_at, updated_at, uid, synced, sync_at) VALUES (?1, ?2, ?3, ?4, ?4, ?5, 1, 1)",
+                params![workspace_id, name, pos, t, uid],
+            )?;
+            conn.last_insert_rowid()
+        }
+    };
+    conn.execute("INSERT OR IGNORE INTO sync_boards (board_id, cursor, linked_at) VALUES (?1, 0, ?2)", params![board_id, now()])?;
+    Ok(board_id)
+}
+
+/// Add every shared board this app doesn't have yet (except ones the user stopped syncing).
+fn auto_add_boards(conn: &Connection, shared: &Value) -> AppResult<Vec<i64>> {
+    let Some(list) = shared.as_array() else { return Ok(vec![]) };
+    let ignored = ignored_boards(conn);
+    let mut added = Vec::new();
+    for b in list {
+        let (uid, name) = (s(b, "uid"), s(b, "name"));
+        if uid.is_empty() || ignored.contains(&uid) {
+            continue;
+        }
+        let linked: bool = conn.query_row(
+            "SELECT COUNT(*) > 0 FROM sync_boards sb JOIN boards x ON x.id = sb.board_id WHERE x.uid = ?1",
+            [&uid],
+            |r| r.get(0),
+        )?;
+        if !linked {
+            let ws = community_workspace(conn)?;
+            added.push(link_shared_board(conn, &uid, if name.is_empty() { "Shared board" } else { &name }, ws)?);
+        }
+    }
+    Ok(added)
+}
+
 pub fn forget_board(conn: &Connection, board_id: i64) -> AppResult<()> {
     let uid: Option<String> = conn.query_row("SELECT uid FROM boards WHERE id = ?1", [board_id], |r| r.get(0)).optional()?.flatten();
     let _g = Applying::new(conn)?;
@@ -732,6 +862,7 @@ fn sync_once(app: &AppHandle) -> AppResult<bool> {
         let mut touched = HashSet::new();
         let mut unlinked = Vec::new();
         let mut rejected = None;
+        let added: Vec<i64>;
         {
             let conn = db.conn()?;
             let tx = conn.unchecked_transaction()?;
@@ -767,6 +898,8 @@ fn sync_once(app: &AppHandle) -> AppResult<bool> {
                 if let Some(name) = res["community"]["name"].as_str() {
                     set_meta(&tx, "communityName", name)?;
                 }
+                added = auto_add_boards(&tx, &res["shared"])?;
+                touched.extend(added.iter().copied());
             }
             tx.commit()?;
         }
@@ -778,7 +911,8 @@ fn sync_once(app: &AppHandle) -> AppResult<bool> {
         if let Some(r) = rejected {
             STATUS.lock().unwrap().last_error = Some(format!("Some changes were not accepted: {r}"));
         }
-        if !res["more"].as_bool().unwrap_or(false) {
+        // Newly added boards start empty: go round again to pull their contents.
+        if !res["more"].as_bool().unwrap_or(false) && added.is_empty() {
             break;
         }
     }
@@ -812,8 +946,13 @@ pub fn start_loop(app: AppHandle) {
             }
         };
     }
+    let watcher = app.clone();
+    std::thread::spawn(move || watch_changes(watcher));
     std::thread::spawn(move || loop {
-        let _ = rx.recv_timeout(Duration::from_secs(LOOP_SECS));
+        let secs = if LIVE.load(Ordering::SeqCst) { LIVE_LOOP_SECS } else { LOOP_SECS };
+        if rx.recv_timeout(Duration::from_secs(secs)).is_ok() {
+            std::thread::sleep(Duration::from_millis(BATCH_MS));
+        }
         while rx.try_recv().is_ok() {}
         let before = STATUS.lock().map(|s| s.last_error.clone()).unwrap_or(None);
         let result = sync_once(&app);
@@ -917,25 +1056,39 @@ pub fn community_status(db: State<'_, Db>) -> AppResult<CommunityStatus> {
 /// The local profile (current member) as sent to a community.
 #[derive(Clone)]
 struct MyProfile {
+    /// Random id of this app install (lets owners ban someone from rejoining).
+    device: String,
     name: String,
     color: String,
     avatar: String,
     bio: String,
 }
 
+fn device_id(conn: &Connection) -> String {
+    if let Some(d) = meta(conn, "deviceId") {
+        return d;
+    }
+    let d: String = conn.query_row("SELECT lower(hex(randomblob(16)))", [], |r| r.get(0)).unwrap_or_default();
+    let _ = set_meta(conn, "deviceId", &d);
+    d
+}
+
 fn my_profile(conn: &Connection) -> MyProfile {
-    db::current_member(conn)
+    let device = device_id(conn);
+    let mut p = db::current_member(conn)
         .and_then(|id| {
             conn.query_row("SELECT name, color, avatar, bio FROM members WHERE id = ?1", [id], |r| {
-                Ok(MyProfile { name: r.get(0)?, color: r.get(1)?, avatar: r.get(2)?, bio: r.get(3)? })
+                Ok(MyProfile { device: String::new(), name: r.get(0)?, color: r.get(1)?, avatar: r.get(2)?, bio: r.get(3)? })
             })
             .ok()
         })
-        .unwrap_or(MyProfile { name: "Member".into(), color: "sky".into(), avatar: String::new(), bio: String::new() })
+        .unwrap_or(MyProfile { device: String::new(), name: "Member".into(), color: "sky".into(), avatar: String::new(), bio: String::new() });
+    p.device = device;
+    p
 }
 
 fn join_request(url: &str, code: &str, name: &str, p: &MyProfile, secs: u64) -> AppResult<Value> {
-    let body = json!({ "invite": code, "name": name, "color": p.color, "avatar": p.avatar, "bio": p.bio });
+    let body = json!({ "invite": code, "name": name, "color": p.color, "avatar": p.avatar, "bio": p.bio, "device": p.device });
     http_t("POST", &format!("{url}/api/v1/join"), None, Some(body), secs)
         .map_err(|e| bad(e.to_string().trim_start_matches("UNAUTHORIZED: ").to_string()))
 }
@@ -1016,6 +1169,7 @@ fn save_connection(conn: &Connection, url: &str, res: &Value) -> AppResult<()> {
     conn.execute("DELETE FROM sync_tombstones", [])?;
     conn.execute("DELETE FROM sync_pending", [])?;
     del_meta(conn, "revoked")?;
+    del_meta(conn, "ignoredBoards")?;
     set_meta(conn, "url", url)?;
     set_meta(conn, "token", token)?;
     set_meta(conn, "communityName", res["community"]["name"].as_str().unwrap_or("Community"))?;
@@ -1137,6 +1291,10 @@ pub async fn community_unlink_board(db: State<'_, Db>, board_id: i64, remove_for
         }
     }
     let conn = db.conn()?;
+    // Don't add it back automatically; the user can add it again from Settings.
+    if let Some(uid) = conn.query_row("SELECT uid FROM boards WHERE id = ?1", [board_id], |r| r.get::<_, Option<String>>(0)).optional()?.flatten() {
+        set_ignored(&conn, &uid, true)?;
+    }
     forget_board(&conn, board_id)
 }
 
@@ -1174,21 +1332,11 @@ pub fn community_join_board(db: State<'_, Db>, uid: String, name: String, worksp
     if session(&conn).is_none() {
         return Err(bad("Not connected to a community"));
     }
-    let existing: Option<i64> = conn.query_row("SELECT id FROM boards WHERE uid = ?1", [&uid], |r| r.get(0)).optional()?;
-    let board_id = match existing {
-        Some(id) => id,
-        None => {
-            let _g = Applying::new(&conn)?;
-            let pos: i64 = conn.query_row("SELECT COALESCE(MAX(position), -1) + 1 FROM boards WHERE workspace_id = ?1", [workspace_id], |r| r.get(0))?;
-            let t = now();
-            conn.execute(
-                "INSERT INTO boards (workspace_id, name, position, created_at, updated_at, uid, synced, sync_at) VALUES (?1, ?2, ?3, ?4, ?4, ?5, 1, 1)",
-                params![workspace_id, name, pos, t, uid],
-            )?;
-            conn.last_insert_rowid()
-        }
+    let board_id = {
+        let _g = Applying::new(&conn)?;
+        link_shared_board(&conn, &uid, &name, workspace_id)?
     };
-    conn.execute("INSERT OR IGNORE INTO sync_boards (board_id, cursor, linked_at) VALUES (?1, 0, ?2)", params![board_id, now()])?;
+    set_ignored(&conn, &uid, false)?;
     drop(conn);
     wake();
     Ok(board_id)
@@ -1229,6 +1377,24 @@ pub async fn community_set_role(db: State<'_, Db>, uid: String, role: String) ->
 #[tauri::command]
 pub async fn community_remove_member(db: State<'_, Db>, uid: String) -> AppResult<()> {
     api(&db, "DELETE", format!("/api/v1/members/{uid}"), None).await?;
+    Ok(())
+}
+
+/// Remove a member and block their app from rejoining.
+#[tauri::command]
+pub async fn community_ban_member(db: State<'_, Db>, uid: String) -> AppResult<()> {
+    api(&db, "POST", format!("/api/v1/members/{uid}/ban"), Some(json!({}))).await?;
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn community_bans(db: State<'_, Db>) -> AppResult<Value> {
+    Ok(api(&db, "GET", "/api/v1/bans".into(), None).await?["bans"].clone())
+}
+
+#[tauri::command]
+pub async fn community_unban(db: State<'_, Db>, id: i64) -> AppResult<()> {
+    api(&db, "DELETE", format!("/api/v1/bans/{id}"), None).await?;
     Ok(())
 }
 

@@ -69,6 +69,7 @@ pub fn run() {
             std::fs::create_dir_all(&dir)?;
             let path = dir.join("data.db");
             let conn = db::open(&path)?;
+            sync::install_change_hook(&conn);
             if let Some(old) = migrated_from {
                 // Attachment paths are absolute; point them at the copied files.
                 let (old, new) = (old.to_string_lossy().to_string(), dir.to_string_lossy().to_string());
@@ -122,7 +123,7 @@ pub fn run() {
             // community sync
             community_status, community_connect, community_disconnect, community_share_board, community_unlink_board,
             community_remote_boards, community_join_board, community_sync_now, community_members, community_set_role,
-            community_remove_member, community_rename, community_create_invite, community_invites, community_revoke_invite,
+            community_remove_member, community_ban_member, community_bans, community_unban, community_rename, community_create_invite, community_invites, community_revoke_invite,
             community_host_start, community_host_stop, community_set_public_url, save_profile, community_set_name,
             community_host_reachable,
         ])

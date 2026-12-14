@@ -138,6 +138,7 @@ export interface CommunityStatus {
 }
 export interface RemoteBoard { uid: string; name: string; cards: number; createdBy: string | null; localBoardId: number | null }
 export interface CommunityMember { uid: string; name: string; color: string; avatar: string; bio: string; role: CommunityRole; createdAt: number; lastSeen: number }
+export interface CommunityBan { id: number; name: string; bannedBy: string | null; createdAt: number; enforced: boolean }
 export interface CommunityInvite { id: number; role: CommunityRole; usesLeft: number; expiresAt: number | null; createdBy: string | null; createdAt: number }
 
 export const api = {
@@ -302,6 +303,9 @@ export const api = {
   communityHostStop: () => call<void>("community_host_stop"),
   communitySetPublicUrl: (url: string) => call<void>("community_set_public_url", { url }),
   communitySetName: (name: string) => call<void>("community_set_name", { name }),
+  communityBanMember: (uid: string) => call<void>("community_ban_member", { uid }),
+  communityBans: () => call<CommunityBan[]>("community_bans"),
+  communityUnban: (id: number) => call<void>("community_unban", { id }),
   communityHostReachable: () => call<boolean>("community_host_reachable"),
   saveProfile: (name: string, color: string, avatar: string, bio: string) => call<void>("save_profile", { name, color, avatar, bio }),
 

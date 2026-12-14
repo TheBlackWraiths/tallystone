@@ -1,5 +1,6 @@
 import {
   ChevronDown,
+  ChevronRight,
   Cloud,
   Columns3,
   LayoutTemplate,
@@ -20,6 +21,7 @@ import {
   Users,
 } from "lucide-react";
 import { useState } from "react";
+import { openSettingsPage } from "./SettingsView";
 import { api } from "../lib/api";
 import { useStore } from "../lib/store";
 import { cn, swatch } from "../lib/utils";
@@ -142,6 +144,12 @@ export function Sidebar() {
     ]);
 
   const linked = s.community?.connected ? s.community.linkedBoardIds : [];
+  const sharedBoards = s.boards.filter((b) => linked.includes(b.id) && !b.archived).sort((a, b) => a.name.localeCompare(b.name));
+  const [sharedOpen, setSharedOpen] = useState(() => localStorage.getItem("sharedOpen") !== "0");
+  const toggleShared = () => {
+    localStorage.setItem("sharedOpen", sharedOpen ? "0" : "1");
+    setSharedOpen(!sharedOpen);
+  };
   return (
     <aside
       className={cn(
@@ -309,6 +317,29 @@ export function Sidebar() {
           </Section>
         )}
 
+        {s.community?.connected && (
+          <Section
+            title={s.community.communityName ? `Shared · ${s.community.communityName}` : "Shared"}
+            collapsed={collapsed}
+            open={sharedOpen}
+            onToggle={toggleShared}
+            action={<IconButton icon={Users} label="Community settings" className="h-6 w-6" size={13} onClick={() => openSettingsPage("community")} />}
+          >
+            {sharedBoards.map((b) => (
+              <NavItem
+                key={b.id}
+                icon={Cloud}
+                label={b.name}
+                collapsed={collapsed}
+                active={s.view === "board" && s.boardId === b.id}
+                onClick={() => s.openBoard(b.id)}
+                onContextMenu={(e) => boardMenu(e, b.id, b.starred)}
+              />
+            ))}
+            {sharedBoards.length === 0 && !collapsed && <p className="px-2.5 py-1.5 text-xs text-subtle">No shared boards yet. Share one from its ⋯ menu.</p>}
+          </Section>
+        )}
+
         <Section
           title="Boards"
           collapsed={collapsed}
@@ -365,11 +396,16 @@ function Section({
   children,
   collapsed,
   action,
+  open = true,
+  onToggle,
 }: {
   title: string;
   children: React.ReactNode;
   collapsed: boolean;
   action?: React.ReactNode;
+  /** Collapsible sections pass open + onToggle. */
+  open?: boolean;
+  onToggle?: () => void;
 }) {
   return (
     <div className="mt-5">
@@ -377,11 +413,18 @@ function Section({
         <div className="mx-2 mb-2 h-px bg-line" />
       ) : (
         <div className="mb-1 flex h-6 items-center justify-between pl-2.5 pr-1">
-          <span className="text-[11px] font-medium uppercase tracking-wide text-subtle">{title}</span>
+          {onToggle ? (
+            <button onClick={onToggle} className="flex min-w-0 items-center gap-1 text-[11px] font-medium uppercase tracking-wide text-subtle hover:text-fg">
+              <ChevronRight size={12} className={cn("shrink-0 transition-transform duration-200", open && "rotate-90")} />
+              <span className="truncate">{title}</span>
+            </button>
+          ) : (
+            <span className="text-[11px] font-medium uppercase tracking-wide text-subtle">{title}</span>
+          )}
           {action}
         </div>
       )}
-      <div className="space-y-0.5">{children}</div>
+      {(open || collapsed) && <div className={cn("space-y-0.5", onToggle && "anim-drop")}>{children}</div>}
     </div>
   );
 }

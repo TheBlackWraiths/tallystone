@@ -1,10 +1,10 @@
-import { Check, Cloud, CloudOff, Copy, Globe, Link2, Loader2, LogOut, Plus, RefreshCw, Server, Trash2, Users } from "lucide-react";
+import { Ban, Check, Cloud, CloudOff, Copy, Globe, Link2, Loader2, LogOut, MoreHorizontal, Plus, RefreshCw, Server, Trash2, UserMinus, Users } from "lucide-react";
 import { useEffect, useState } from "react";
-import { api, type CommunityInvite, type CommunityMember, type CommunityRole, type RemoteBoard } from "../lib/api";
+import { api, type CommunityBan, type CommunityInvite, type CommunityMember, type CommunityRole, type RemoteBoard } from "../lib/api";
 import { useStore } from "../lib/store";
 import { cn, errMsg, timeAgo } from "../lib/utils";
 import { Card, Dot, Page } from "./settings/kit";
-import { Avatar, Button, IconButton, Input, Select } from "./ui";
+import { Avatar, Button, IconButton, Input, MenuItem, MenuSeparator, Popover, Select } from "./ui";
 
 const ROLES: [CommunityRole, string][] = [["owner", "Owner"], ["admin", "Admin"], ["member", "Member"], ["viewer", "Viewer"]];
 const RANK: Record<CommunityRole, number> = { owner: 3, admin: 2, member: 1, viewer: 0 };
@@ -116,6 +116,7 @@ function Connected() {
   const isAdmin = RANK[role] >= 2;
   const [members, setMembers] = useState<CommunityMember[]>([]);
   const [renaming, setRenaming] = useState<string | null>(null);
+  const [bansKey, setBansKey] = useState(0);
 
   const loadMembers = () => api.communityMembers().then(setMembers).catch(() => {});
   useEffect(() => {
@@ -216,23 +217,53 @@ function Connected() {
                       >
                         {ROLES.filter(([r]) => RANK[r] <= RANK[role]).map(([r, l]) => <option key={r} value={r}>{l}</option>)}
                       </Select>
-                      <IconButton
-                        icon={Trash2}
-                        label="Remove member"
-                        size={13}
-                        className="h-7 w-7"
-                        onClick={() =>
-                          s.ask({
-                            title: `Remove ${m.name}?`,
-                            message: "They lose access to every shared board. Their past changes stay.",
-                            action: "Remove",
-                            onConfirm: async () => {
-                              await s.run(() => api.communityRemoveMember(m.uid));
-                              loadMembers();
-                            },
-                          })
-                        }
-                      />
+                      <Popover
+                        align="right"
+                        width="w-52"
+                        trigger={({ toggle }) => <IconButton icon={MoreHorizontal} label="Member options" size={14} className="h-7 w-7" onClick={toggle} />}
+                      >
+                        {(close) => (
+                          <>
+                            <MenuItem
+                              icon={UserMinus}
+                              onClick={() => {
+                                close();
+                                s.ask({
+                                  title: `Remove ${m.name}?`,
+                                  message: "They lose access to every shared board. They can rejoin if someone sends them a new invite. Their past changes stay.",
+                                  action: "Remove",
+                                  onConfirm: async () => {
+                                    await s.run(() => api.communityRemoveMember(m.uid));
+                                    loadMembers();
+                                  },
+                                });
+                              }}
+                            >
+                              Remove
+                            </MenuItem>
+                            <MenuSeparator />
+                            <MenuItem
+                              icon={Ban}
+                              danger
+                              onClick={() => {
+                                close();
+                                s.ask({
+                                  title: `Ban ${m.name}?`,
+                                  message: "They're removed now and can't rejoin from this computer, even with a new invite. You can lift the ban later under Banned. Their past changes stay.",
+                                  action: "Ban",
+                                  onConfirm: async () => {
+                                    await s.run(() => api.communityBanMember(m.uid));
+                                    loadMembers();
+                                    setBansKey((k) => k + 1);
+                                  },
+                                });
+                              }}
+                            >
+                              Ban from community
+                            </MenuItem>
+                          </>
+                        )}
+                      </Popover>
                     </>
                   ) : (
                     <span className="text-xs capitalize text-muted">{m.role}</span>
@@ -243,11 +274,57 @@ function Connected() {
           </div>
         </Panel>
       )}
+      {!c.revoked && isAdmin && <Bans key={bansKey} />}
       <div className="flex justify-end gap-2 py-4">
         {!c.revoked && role !== "owner" && <Button size="sm" variant="ghost" icon={LogOut} onClick={() => disconnect(true)}>Leave community</Button>}
         <Button size="sm" icon={CloudOff} onClick={() => disconnect(false)}>{c.host.running ? "Stop hosting and disconnect" : "Disconnect"}</Button>
       </div>
     </>
+  );
+}
+
+function Bans() {
+  const s = useStore();
+  const [bans, setBans] = useState<CommunityBan[] | null>(null);
+  const load = () => api.communityBans().then(setBans).catch(() => setBans([]));
+  useEffect(() => {
+    load();
+  }, []);
+  if (!bans?.length) return null;
+  return (
+    <Panel title={`Banned (${bans.length})`} icon={Ban} desc="These people can't rejoin, even with a new invite.">
+      <div className="space-y-1">
+        {bans.map((b) => (
+          <div key={b.id} className="anim-rise flex items-center gap-2.5 rounded-md px-1 py-1">
+            <span className="flex h-6 w-6 items-center justify-center rounded-full bg-rose-500/10 text-rose-400"><Ban size={12} /></span>
+            <div className="min-w-0 flex-1">
+              <div className="truncate text-[13px]">{b.name}</div>
+              <div className="text-[11px] text-subtle">
+                Banned {timeAgo(b.createdAt)}{b.bannedBy && ` by ${b.bannedBy}`}
+                {!b.enforced && " · their app was too old to block, so they could rejoin"}
+              </div>
+            </div>
+            <Button
+              size="sm"
+              variant="ghost"
+              onClick={() =>
+                s.ask({
+                  title: `Unban ${b.name}?`,
+                  message: "They'll be able to join again if someone sends them an invite.",
+                  action: "Unban",
+                  onConfirm: async () => {
+                    await s.run(() => api.communityUnban(b.id));
+                    load();
+                  },
+                })
+              }
+            >
+              Unban
+            </Button>
+          </div>
+        ))}
+      </div>
+    </Panel>
   );
 }
 

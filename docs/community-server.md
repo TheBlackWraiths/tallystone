@@ -78,11 +78,13 @@ boards.example.com {
 | Role | Can |
 | --- | --- |
 | Owner | Everything, including renaming the community and making other owners |
-| Admin | Invite people, change roles up to admin, remove members, remove any shared board |
+| Admin | Invite people, change roles up to admin, remove or ban members, remove any shared board |
 | Member | Share boards and edit shared boards |
 | Viewer | See shared boards (read-only) |
 
 The server enforces roles itself; the app just hides actions you can't take.
+
+**Remove vs. ban.** Removing someone takes away their access, but they can come back with a new invite. Banning also blocks their app from joining again, even with a new invite. Each app install has a random device id that it sends when joining; the server stores only a hash of it. Lift a ban under **Settings → Community → Banned**. A ban is tied to the app install, so someone who reinstalls or uses another computer could get back in with a fresh invite. Keep invites limited to the people you trust.
 
 ## What syncs
 
@@ -90,7 +92,9 @@ Synced for shared boards: the board's name and settings, lists, cards (title, de
 
 Kept on each computer: automations, time tracking, attachments, webhooks, notifications, daily plans, the local REST API and app settings.
 
-Sync runs every few seconds. If two people edit the same card at the same time, the most recent edit wins for that card, judged by each computer's clock (keep clocks set automatically).
+Changes are instant. Your app sends an edit the moment you make it. Every app also keeps a request open to the server, which answers as soon as anyone changes something, so others see a moved card within a fraction of a second. If that connection drops, apps fall back to checking every few seconds.
+
+When you join, every shared board is added to a workspace named after the community, and boards shared later appear on their own. They're listed under **Shared** in the sidebar. If you stop syncing a board, it isn't added back unless you add it again under **Settings → Community → Shared boards**. If two people edit the same card at the same time, the most recent edit wins for that card, judged by each computer's clock (keep clocks set automatically).
 
 ## Security notes
 
