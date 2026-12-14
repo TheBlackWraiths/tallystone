@@ -150,7 +150,11 @@ export interface ApiStatus { running: boolean; port: number; token: string }
 const call = <T>(cmd: string, args?: Record<string, unknown>) => invoke<T>(cmd, args);
 
 export type CommunityRole = "owner" | "admin" | "member" | "viewer";
+export interface CommunitySummary { id: number; name: string; connected: boolean; revoked: boolean; role: CommunityRole | null; lastError: string | null; boardIds: number[] }
+
 export interface CommunityStatus {
+  communities: CommunitySummary[];
+  active: number;
   readOnlyBoardIds: number[];
   pending: boolean;
   connected: boolean;
@@ -350,7 +354,9 @@ export const api = {
   communityStatus: () => call<CommunityStatus>("community_status"),
   communityConnect: (link: string, name: string) => call<CommunityStatus>("community_connect", { link, name }),
   communityDisconnect: (leave: boolean) => call<void>("community_disconnect", { leave }),
-  communityShareBoard: (boardId: number) => call<void>("community_share_board", { boardId }),
+  communityShareBoard: (boardId: number, community?: number) => call<void>("community_share_board", { boardId, community: community ?? null }),
+  communitySelect: (id: number) => call<CommunityStatus>("community_select", { id }),
+  communityAdd: () => call<CommunityStatus>("community_add"),
   communityUnlinkBoard: (boardId: number, removeForEveryone: boolean) => call<void>("community_unlink_board", { boardId, removeForEveryone }),
   communityRemoteBoards: () => call<RemoteBoard[]>("community_remote_boards"),
   communityJoinBoard: (uid: string, name: string, workspaceId: number) => call<number>("community_join_board", { uid, name, workspaceId }),

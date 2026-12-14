@@ -241,7 +241,7 @@ export function BoardToolbar() {
             <MenuItem icon={Download} onClick={() => (close(), exportFile("json"))}>Export / share board file</MenuItem>
             <MenuItem icon={FileSpreadsheet} onClick={() => (close(), exportFile("csv"))}>Export as CSV</MenuItem>
             <MenuItem icon={CalendarDays} onClick={() => (close(), exportFile("ics"))}>Export calendar (.ics)</MenuItem>
-            {s.community?.connected && !s.community.revoked && (
+            {(s.community?.communities ?? []).some((x) => x.connected && !x.revoked) && (
               <>
                 <MenuSeparator />
                 {shared ? (
@@ -264,7 +264,7 @@ export function BoardToolbar() {
                     >
                       Stop syncing
                     </MenuItem>
-                    {(s.community.role === "owner" || s.community.role === "admin") && (
+                    {["owner", "admin"].includes(s.community?.communities.find((x) => x.boardIds.includes(board.id))?.role ?? "") && (
                       <MenuItem
                         icon={CloudOff}
                         danger
@@ -286,21 +286,24 @@ export function BoardToolbar() {
                     )}
                   </>
                 ) : (
-                  s.community.role !== "viewer" && (
-                    <MenuItem
-                      icon={Cloud}
-                      onClick={async () => {
-                        close();
-                        const ok = await s.run(() => api.communityShareBoard(board.id).then(() => true));
-                        if (ok) {
-                          await s.refreshCommunity();
-                          s.notify(`Shared with ${s.community?.communityName ?? "your community"}`);
-                        }
-                      }}
-                    >
-                      Share with {s.community.communityName ?? "community"}
-                    </MenuItem>
-                  )
+                  (s.community?.communities ?? [])
+                    .filter((x) => x.connected && !x.revoked && x.role !== "viewer")
+                    .map((x) => (
+                      <MenuItem
+                        key={x.id}
+                        icon={Cloud}
+                        onClick={async () => {
+                          close();
+                          const ok = await s.run(() => api.communityShareBoard(board.id, x.id).then(() => true));
+                          if (ok) {
+                            await s.refreshCommunity();
+                            s.notify(`Shared with ${x.name}`);
+                          }
+                        }}
+                      >
+                        Share with {x.name}
+                      </MenuItem>
+                    ))
                 )}
               </>
             )}

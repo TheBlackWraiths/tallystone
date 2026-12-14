@@ -509,8 +509,8 @@ export function useCanEdit(): boolean {
     if (currentRole(s.board, s.currentMemberId) === "viewer") return false;
     // Community viewers can read shared boards but not change them.
     const c = s.community;
-    if (c?.connected && s.board && c.readOnlyBoardIds?.includes(s.board.board.id) && c.linkedBoardIds.includes(s.board.board.id)) return false;
-    return !(c?.connected && c.role === "viewer" && s.board && c.linkedBoardIds.includes(s.board.board.id));
+    // Read-only shared boards: you're a viewer in that community, or the board is view-only for you.
+    return !(s.board && c?.readOnlyBoardIds?.includes(s.board.board.id));
   });
 }
 

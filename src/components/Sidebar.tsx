@@ -144,12 +144,14 @@ export function Sidebar() {
       },
     ]);
 
-  const linked = s.community?.connected ? s.community.linkedBoardIds : [];
-  const sharedBoards = s.boards.filter((b) => linked.includes(b.id) && !b.archived).sort((a, b) => a.name.localeCompare(b.name));
-  const [sharedOpen, setSharedOpen] = useState(() => localStorage.getItem("sharedOpen") !== "0");
-  const toggleShared = () => {
-    localStorage.setItem("sharedOpen", sharedOpen ? "0" : "1");
-    setSharedOpen(!sharedOpen);
+  const linked = s.community?.linkedBoardIds ?? [];
+  const groups = (s.community?.communities ?? []).filter((c) => c.connected);
+  const openKey = (id: number) => (id === 1 ? "sharedOpen" : `sharedOpen-${id}`);
+  const [closedShared, setClosedShared] = useState<number[]>(() => [1, 2, 3, 4, 5, 6, 7, 8].filter((id) => localStorage.getItem(openKey(id)) === "0"));
+  const toggleShared = (id: number) => {
+    const closed = closedShared.includes(id);
+    localStorage.setItem(openKey(id), closed ? "1" : "0");
+    setClosedShared(closed ? closedShared.filter((x) => x !== id) : [...closedShared, id]);
   };
   return (
     <aside
@@ -319,13 +321,28 @@ export function Sidebar() {
           </Section>
         )}
 
-        {s.community?.connected && (
+        {groups.map((g) => {
+          const sharedBoards = s.boards.filter((b) => g.boardIds.includes(b.id) && !b.archived).sort((a, b) => a.name.localeCompare(b.name));
+          return (
           <Section
-            title={s.community.communityName ? `Shared · ${s.community.communityName}` : "Shared"}
+            key={g.id}
+            title={g.name ? `Shared · ${g.name}` : "Shared"}
             collapsed={collapsed}
-            open={sharedOpen}
-            onToggle={toggleShared}
-            action={<IconButton icon={Users} label="Community settings" className="h-6 w-6" size={13} onClick={() => openSettingsPage("community")} />}
+            open={!closedShared.includes(g.id)}
+            onToggle={() => toggleShared(g.id)}
+            action={
+              <IconButton
+                icon={Users}
+                label="Community settings"
+                className="h-6 w-6"
+                size={13}
+                onClick={async () => {
+                  const st = await api.communitySelect(g.id).catch(() => null);
+                  if (st) useStore.setState({ community: st });
+                  openSettingsPage("community");
+                }}
+              />
+            }
           >
             {sharedBoards.map((b) => (
               <NavItem
@@ -340,7 +357,8 @@ export function Sidebar() {
             ))}
             {sharedBoards.length === 0 && !collapsed && <p className="px-2.5 py-1.5 text-xs text-subtle">No shared boards yet. Share one from its ⋯ menu.</p>}
           </Section>
-        )}
+          );
+        })}
 
         <Section
           title="Boards"

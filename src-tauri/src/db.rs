@@ -339,6 +339,10 @@ fn repair_v5(conn: &Connection) -> AppResult<()> {
         ("time_entries", "sync_dirty", "INTEGER NOT NULL DEFAULT 0"),
         ("time_entries", "sync_at", "INTEGER NOT NULL DEFAULT 0"),
         ("time_entries", "synced", "INTEGER NOT NULL DEFAULT 0"),
+        // Several communities at once: which one a shared board belongs to,
+        // and which communities a delete has reached.
+        ("sync_boards", "community", "INTEGER NOT NULL DEFAULT 1"),
+        ("sync_tombstones", "sent_to", "TEXT NOT NULL DEFAULT ''"),
     ];
     let mut changed = false;
     for (t, c, ddl) in columns {

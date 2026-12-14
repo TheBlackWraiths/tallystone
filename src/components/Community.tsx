@@ -37,6 +37,7 @@ export function CommunitySettings() {
   }, []);
   return (
     <Page icon={Users} title="Community" description="Share boards with friends or a team anywhere in the world. Other boards stay private on this computer.">
+      {c && <CommunityPicker />}
       {!c ? (
         <div className="shimmer h-40 rounded-2xl" />
       ) : c.connected ? (
@@ -45,6 +46,51 @@ export function CommunitySettings() {
         <NotConnected />
       )}
     </Page>
+  );
+}
+
+/** Switch between the communities you're in, or join another. */
+function CommunityPicker() {
+  const s = useStore();
+  const c = s.community!;
+  const joined = c.communities.filter((x) => x.connected || x.revoked);
+  const adding = !joined.some((x) => x.id === c.active);
+  if (joined.length === 0) return null;
+  const pick = async (id: number) => {
+    const st = await s.run(() => api.communitySelect(id));
+    if (st) useStore.setState({ community: st });
+  };
+  return (
+    <div className="mb-4 flex flex-wrap items-center gap-1.5">
+      {joined.map((x) => (
+        <button
+          key={x.id}
+          onClick={() => pick(x.id)}
+          className={cn(
+            "flex h-8 items-center gap-2 rounded-lg border px-3 text-[13px] transition-colors",
+            x.id === c.active ? "border-accent bg-accent/10 font-medium" : "border-line text-muted hover:bg-hover/40 hover:text-fg",
+          )}
+        >
+          <span className={cn("h-1.5 w-1.5 rounded-full", x.revoked ? "bg-red-500" : x.lastError ? "bg-amber-500" : "bg-emerald-500")} />
+          {x.name}
+        </button>
+      ))}
+      {adding ? (
+        <Button size="sm" variant="ghost" onClick={() => pick(joined[0].id)}>Cancel</Button>
+      ) : (
+        <Button
+          size="sm"
+          variant="ghost"
+          icon={Plus}
+          onClick={async () => {
+            const st = await s.run(() => api.communityAdd());
+            if (st) useStore.setState({ community: st });
+          }}
+        >
+          Join another community
+        </Button>
+      )}
+    </div>
   );
 }
 
