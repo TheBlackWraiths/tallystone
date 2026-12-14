@@ -16,6 +16,17 @@ use std::os::windows::process::CommandExt;
 #[cfg(windows)]
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
+/// The user's Desktop folder (it may be redirected, e.g. to OneDrive).
+fn desktop_dir() -> Option<PathBuf> {
+    let mut cmd = Command::new("powershell");
+    cmd.args(["-NoProfile", "-Command", "[Environment]::GetFolderPath('Desktop')"]);
+    #[cfg(windows)]
+    cmd.creation_flags(CREATE_NO_WINDOW);
+    let out = cmd.output().ok()?;
+    let p = String::from_utf8_lossy(&out.stdout).trim().to_string();
+    (!p.is_empty()).then(|| PathBuf::from(p))
+}
+
 fn default_dir() -> PathBuf {
     std::env::var_os("LOCALAPPDATA").map(PathBuf::from).unwrap_or_else(std::env::temp_dir).join("Tallystone")
 }
@@ -59,14 +70,14 @@ async fn install(app: AppHandle, dir: String, desktop: bool) -> Result<(), Strin
             return Err("Choose a full folder path, like C:\\Users\\you\\AppData\\Local\\Tallystone".to_string());
         }
         emit(&app, "Preparing files", 0.08);
+        // Silent NSIS always makes a desktop shortcut; remember whether one was already there.
+        let shortcut = desktop_dir().map(|d| d.join("Tallystone.lnk"));
+        let had_shortcut = shortcut.as_ref().is_some_and(|p| p.exists());
         let tmp = std::env::temp_dir().join(format!("tallystone-setup-{}.exe", std::process::id()));
         std::fs::write(&tmp, PAYLOAD).map_err(|e| format!("Couldn't unpack the installer: {e}"))?;
         emit(&app, "Installing Tallystone", 0.2);
         let mut cmd = Command::new(&tmp);
         cmd.arg("/S");
-        if !desktop {
-            cmd.arg("/NS");
-        }
         // NSIS requires /D to be last and unquoted.
         cmd.arg(format!("/D={dir}"));
         #[cfg(windows)]
@@ -88,6 +99,11 @@ async fn install(app: AppHandle, dir: String, desktop: bool) -> Result<(), Strin
         }
         if !Path::new(&dir).join("tallystone.exe").exists() {
             return Err("Installation finished but Tallystone wasn't found in that folder.".into());
+        }
+        if !desktop && !had_shortcut {
+            if let Some(p) = &shortcut {
+                let _ = std::fs::remove_file(p);
+            }
         }
         emit(&app, "Finishing up", 1.0);
         Ok(())

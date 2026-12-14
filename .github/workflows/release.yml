@@ -45,6 +45,7 @@ jobs:
           files: Installers/Tallystone_*_Setup.exe
 
   server:
+    needs: app
     strategy:
       matrix:
         include:
