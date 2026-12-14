@@ -8,14 +8,14 @@ import {
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { api, type CardDetail, type CardPatch, type CardRef, type ChecklistItem, type CustomField, type Label } from "../lib/api";
 import { Markdown, toggleTaskLine } from "../lib/markdown";
-import { useCanEdit, useStore } from "../lib/store";
+import { reportTyping, useCanEdit, usePresence, useStore } from "../lib/store";
 import {
   cn, DUE_STYLES, dueState, errMsg, formatClock, formatMinutes, formatSize, LABEL_COLORS, labelColor, parseDuration,
   PRIORITIES, RECURRENCES, SWATCH_NAMES, swatch, timeAgo, todayStr, snoozeTimes, formatWhen,
 } from "../lib/utils";
 import { attachmentUrl, useImage } from "../lib/images";
 import { ActivityItem } from "./ActivityPanel";
-import { PriorityBars } from "./board/CardItem";
+import { PriorityBars, TypingDots } from "./board/CardItem";
 import { Avatar, Button, IconButton, Input, MenuItem, MenuSeparator, Popover, Select, Tabs, Textarea } from "./ui";
 
 export function CardModal() {
@@ -90,6 +90,7 @@ export function CardModal() {
         ) : (
           <>
             <CoverBanner cover={card.cover} />
+            <PresenceBanner boardId={board.board.id} cardId={card.id} />
             <div className="flex items-start gap-3 border-b border-line px-6 pb-4 pt-5">
               <button
                 disabled={!canEdit}
@@ -856,7 +857,10 @@ function CommentComposer({ members, onSubmit, autoFocus, placeholder }: {
         placeholder={placeholder ?? "Write a comment… Use @ to mention someone. Markdown supported."}
         onFocus={() => setFocused(true)}
         onBlur={() => setTimeout(() => setFocused(false), 150)}
-        onChange={(e) => setV(e.target.value)}
+        onChange={(e) => {
+          setV(e.target.value);
+          reportTyping();
+        }}
         onKeyDown={(e) => {
           e.stopPropagation();
           if (suggestions.length && (e.key === "Tab" || e.key === "Enter") && !e.ctrlKey) {
@@ -1131,12 +1135,39 @@ const TOOLBAR: { icon: React.ElementType; label: string; wrap: [string, string];
   { icon: ListTodo, label: "Task list", wrap: ["- [ ] ", ""], line: true },
 ];
 
+function PresenceBanner({ boardId, cardId }: { boardId: number; cardId: number }) {
+  const others = usePresence(boardId, cardId);
+  if (!others.length) return null;
+  const typing = others.filter((o) => o.typing);
+  const names = (list: typeof others) => list.map((o) => o.name).join(", ");
+  return (
+    <div className="anim-drop flex items-center gap-2 border-b border-line bg-accent/10 px-6 py-2 text-xs">
+      <span className="flex -space-x-1">{others.slice(0, 3).map((o) => <Avatar key={o.uid} name={o.name} color="sky" size={18} />)}</span>
+      {typing.length ? (
+        <span className="inline-flex items-center gap-1.5"><b>{names(typing)}</b> {typing.length === 1 ? "is" : "are"} typing here <TypingDots /></span>
+      ) : (
+        <span><b>{names(others)}</b> {others.length === 1 ? "has" : "have"} this card open. Edits sync instantly, so coordinate before both changing the description.</span>
+      )}
+    </div>
+  );
+}
+
 function DescriptionEditor({ value, onSave, readOnly }: { value: string; onSave: (v: string) => void; readOnly?: boolean }) {
   const [editing, setEditing] = useState(false);
   const [preview, setPreview] = useState(false);
   const [v, setV] = useState(value);
   const ref = useRef<HTMLTextAreaElement>(null);
-  useEffect(() => setV(value), [value]);
+  // The description you started editing from; if it changes underneath you, warn instead of discarding your draft.
+  const base = useRef(value);
+  const [conflict, setConflict] = useState(false);
+  useEffect(() => {
+    if (editing && v !== base.current && value !== base.current) {
+      setConflict(true);
+      return;
+    }
+    setV(value);
+    base.current = value;
+  }, [value]);
   if (!editing)
     return value ? (
       <div onClick={() => !readOnly && setEditing(true)} className="cursor-text rounded-md px-3 py-2 transition-colors hover:bg-hover/40">
@@ -1150,6 +1181,8 @@ function DescriptionEditor({ value, onSave, readOnly }: { value: string; onSave:
   const save = () => {
     setEditing(false);
     setPreview(false);
+    setConflict(false);
+    base.current = v;
     if (v !== value) onSave(v);
   };
   const format = (wrap: [string, string], line?: boolean) => {
@@ -1174,6 +1207,13 @@ function DescriptionEditor({ value, onSave, readOnly }: { value: string; onSave:
   };
   return (
     <div className="space-y-2">
+      {conflict && (
+        <div className="anim-drop flex items-center gap-2 rounded-md border border-amber-400/40 bg-amber-400/10 px-3 py-2 text-xs">
+          <span className="flex-1">Someone else changed this description while you were editing. Saving will replace their version.</span>
+          <Button size="sm" variant="ghost" onClick={() => { setV(value); base.current = value; setConflict(false); }}>Use theirs</Button>
+          <Button size="sm" variant="ghost" onClick={() => { navigator.clipboard?.writeText(v); setV(value); base.current = value; setConflict(false); }}>Copy mine, use theirs</Button>
+        </div>
+      )}
       <div className="flex items-center gap-1">
         <Tabs value={preview ? "preview" : "write"} onChange={(x) => setPreview(x === "preview")} items={[{ id: "write", label: "Write" }, { id: "preview", label: "Preview" }]} />
         {!preview && (
@@ -1192,7 +1232,10 @@ function DescriptionEditor({ value, onSave, readOnly }: { value: string; onSave:
           autoFocus
           value={v}
           rows={8}
-          onChange={(e) => setV(e.target.value)}
+          onChange={(e) => {
+            setV(e.target.value);
+            reportTyping();
+          }}
           onKeyDown={(e) => {
             if (e.key === "Enter" && e.ctrlKey) save();
             if (e.key === "Escape") {

@@ -301,8 +301,31 @@ pub fn install_change_hook(conn: &Connection) {
 
 /// Hold a request open on the server that returns as soon as anyone changes
 /// something, then sync right away. Falls back to polling on older servers.
+/// Presence list mapped to local board/card ids for the UI.
+fn local_presence(app: &AppHandle, list: &Value) -> Value {
+    let db = app.state::<Db>();
+    let Ok(conn) = db.conn() else { return json!([]) };
+    let me = meta(&conn, "userUid").unwrap_or_default();
+    let id = |t: &str, uid: &Value| -> Option<i64> {
+        uid.as_str().and_then(|u| conn.query_row(&format!("SELECT id FROM {t} WHERE uid = ?1"), [u], |r| r.get(0)).ok())
+    };
+    Value::Array(
+        list.as_array()
+            .into_iter()
+            .flatten()
+            .filter(|p| p["uid"].as_str() != Some(me.as_str()))
+            .map(|p| {
+                let member: Option<i64> = id("members", &p["uid"]);
+                json!({ "uid": p["uid"], "name": p["name"], "memberId": member, "boardId": id("boards", &p["boardUid"]),
+                    "cardId": id("cards", &p["cardUid"]), "typing": p["typing"] })
+            })
+            .collect(),
+    )
+}
+
 fn watch_changes(app: AppHandle) {
     let mut last: Option<(String, u64)> = None;
+    let mut pver: u64 = 0;
     loop {
         let sess = app.state::<Db>().conn().ok().and_then(|c| session(&c));
         let Some(sess) = sess else {
@@ -315,11 +338,18 @@ fn watch_changes(app: AppHandle) {
             Some((u, v)) if *u == sess.url => *v,
             _ => 0,
         };
-        match http_t("GET", &format!("{}/api/v1/wait?since={since}", sess.url), Some(&sess.token), None, 35) {
+        match http_t("GET", &format!("{}/api/v1/wait?since={since}&p={pver}", sess.url), Some(&sess.token), None, 35) {
             Ok(v) => {
                 let ver = v["version"].as_u64().unwrap_or(0);
                 if since != 0 && ver != since {
                     wake();
+                }
+                // Older servers don't send presence.
+                if let Some(pv) = v["presenceVersion"].as_u64() {
+                    if pv != pver {
+                        pver = pv;
+                        let _ = app.emit("community-presence", local_presence(&app, &v["presence"]));
+                    }
                 }
                 LIVE.store(true, Ordering::SeqCst);
                 last = Some((sess.url, ver));
@@ -327,6 +357,7 @@ fn watch_changes(app: AppHandle) {
             Err(e) => {
                 LIVE.store(false, Ordering::SeqCst);
                 last = None;
+                pver = 0;
                 let old_server = e.to_string().contains("Not found");
                 std::thread::sleep(Duration::from_secs(if old_server { 60 } else { 3 }));
             }
@@ -1632,6 +1663,35 @@ pub fn community_join_board(db: State<'_, Db>, uid: String, name: String, worksp
 #[tauri::command]
 pub fn community_sync_now() {
     wake();
+}
+
+/// Tell the community which shared board/card you're looking at (and whether you're typing).
+#[tauri::command]
+pub async fn community_presence(db: State<'_, Db>, board_id: Option<i64>, card_id: Option<i64>, typing: bool, away: bool) -> AppResult<()> {
+    let body = {
+        let conn = db.conn()?;
+        if session(&conn).is_none() {
+            return Ok(());
+        }
+        let linked = |id: i64| -> bool {
+            conn.query_row("SELECT COUNT(*) FROM sync_boards WHERE board_id = ?1", [id], |r| r.get::<_, i64>(0)).unwrap_or(0) > 0
+        };
+        let uid = |t: &str, id: Option<i64>| -> Option<String> {
+            id.and_then(|i| conn.query_row(&format!("SELECT uid FROM {t} WHERE id = ?1"), [i], |r| r.get(0)).ok())
+        };
+        // Only shared boards are visible to others.
+        let shared = board_id.filter(|b| linked(*b));
+        json!({ "boardUid": uid("boards", shared), "cardUid": if shared.is_some() { uid("cards", card_id) } else { None }, "typing": typing && shared.is_some(), "away": away })
+    };
+    // Presence is best-effort: an older server without the route just ignores it.
+    let _ = api(&db, "POST", "/api/v1/presence".into(), Some(body)).await;
+    Ok(())
+}
+
+/// Recent changes on shared boards, newest first.
+#[tauri::command]
+pub async fn community_activity(db: State<'_, Db>) -> AppResult<Value> {
+    Ok(api(&db, "GET", "/api/v1/activity".into(), None).await?["activity"].clone())
 }
 
 #[tauri::command]

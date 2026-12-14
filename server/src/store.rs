@@ -6,7 +6,7 @@
 
 use rusqlite::{params, Connection, OptionalExtension};
 use serde::Serialize;
-use serde_json::Value;
+use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::path::Path;
 
@@ -550,4 +550,33 @@ pub fn apply(conn: &Connection, user: &User, c: &Change) -> rusqlite::Result<Out
         }
     }
     Ok(Outcome::Accepted(rev))
+}
+
+/// Recent changes across shared boards for the community activity feed.
+pub fn activity(conn: &Connection, limit: i64) -> rusqlite::Result<Vec<Value>> {
+    let mut st = conn.prepare(
+        "SELECT e.kind, e.data, e.deleted, e.updated_at, 0, \
+                b.name, u.name, u.uid \
+         FROM entities e JOIN boards b ON b.uid = e.board_uid AND b.deleted = 0 LEFT JOIN users u ON u.uid = e.updated_by \
+         WHERE e.kind IN ('board', 'list', 'card', 'comment', 'attachment') ORDER BY e.rev DESC LIMIT ?1",
+    )?;
+    let rows = st.query_map([limit], |r| {
+        let data: Value = serde_json::from_str(&r.get::<_, String>(1)?).unwrap_or(Value::Null);
+        let kind: String = r.get(0)?;
+        let title = match kind.as_str() {
+            "comment" => data["body"].as_str().map(|b| b.chars().take(80).collect::<String>()),
+            _ => data["title"].as_str().or(data["name"].as_str()).map(String::from),
+        };
+        Ok(json!({
+            "kind": kind,
+            "title": title,
+            "deleted": r.get::<_, i64>(2)? != 0,
+            "completed": data["completed"].as_bool().unwrap_or(false),
+            "at": r.get::<_, i64>(3)?,
+            "board": r.get::<_, String>(5)?,
+            "by": r.get::<_, Option<String>>(6)?,
+            "byUid": r.get::<_, Option<String>>(7)?,
+        }))
+    })?;
+    rows.collect()
 }

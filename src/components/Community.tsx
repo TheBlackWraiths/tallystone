@@ -1,6 +1,6 @@
 import { Ban, Check, Cloud, CloudOff, Copy, Globe, Link2, Loader2, LogOut, MoreHorizontal, Plus, RefreshCw, Server, Trash2, UserMinus, Users } from "lucide-react";
 import { useEffect, useState } from "react";
-import { api, type CommunityBan, type CommunityInvite, type CommunityMember, type CommunityRole, type RemoteBoard } from "../lib/api";
+import { api, type CommunityActivity, type CommunityBan, type CommunityInvite, type CommunityMember, type CommunityRole, type RemoteBoard } from "../lib/api";
 import { useStore } from "../lib/store";
 import { cn, errMsg, timeAgo } from "../lib/utils";
 import { Card, Dot, Page } from "./settings/kit";
@@ -274,12 +274,59 @@ function Connected() {
           </div>
         </Panel>
       )}
+      {!c.revoked && <ActivityFeed />}
       {!c.revoked && isAdmin && <Bans key={bansKey} />}
       <div className="flex justify-end gap-2 py-4">
         {!c.revoked && role !== "owner" && <Button size="sm" variant="ghost" icon={LogOut} onClick={() => disconnect(true)}>Leave community</Button>}
         <Button size="sm" icon={CloudOff} onClick={() => disconnect(false)}>{c.host.running ? "Stop hosting and disconnect" : "Disconnect"}</Button>
       </div>
     </>
+  );
+}
+
+const VERB: Record<string, string> = { board: "updated board", list: "updated list", card: "updated", comment: "commented", attachment: "attached" };
+
+function ActivityFeed() {
+  const s = useStore();
+  const [items, setItems] = useState<CommunityActivity[] | null>(null);
+  const [online, setOnline] = useState(true);
+  const load = () => api.communityActivity().then((a) => { setItems(a); setOnline(true); }).catch(() => setOnline(false));
+  useEffect(() => {
+    load();
+    const t = window.setInterval(load, 20_000);
+    return () => window.clearInterval(t);
+  }, []);
+  const here = s.presence;
+  if (!online && items === null) return null;
+  return (
+    <Card title="Activity" description="What's happening on shared boards, and who's online right now.">
+      {here.length > 0 && (
+        <div className="mb-3 flex flex-wrap gap-2">
+          {here.map((p) => (
+            <span key={p.uid} className="inline-flex items-center gap-1.5 rounded-full border border-line px-2 py-0.5 text-xs">
+              <span className="h-1.5 w-1.5 rounded-full bg-emerald-400" />
+              {p.name}
+              {p.boardId && <span className="text-subtle">· {s.boards.find((b) => b.id === p.boardId)?.name ?? "a board"}</span>}
+            </span>
+          ))}
+        </div>
+      )}
+      <div className="max-h-80 space-y-0.5 overflow-y-auto pb-3">
+        {items === null && <div className="shimmer h-16 rounded-lg" />}
+        {items?.length === 0 && <p className="py-4 text-center text-[13px] text-muted">No shared activity yet.</p>}
+        {items?.map((a, i) => (
+          <div key={i} className="flex items-baseline gap-2 rounded-md px-2 py-1.5 text-[13px] hover:bg-hover/40">
+            <span className="font-medium">{a.by ?? "Someone"}</span>
+            <span className="min-w-0 flex-1 truncate text-muted">
+              {a.deleted ? "removed" : a.kind === "card" && a.completed ? "completed" : VERB[a.kind] ?? "changed"}{" "}
+              {a.title && <span className="text-fg">{a.kind === "comment" ? `“${a.title}”` : a.title}</span>}
+              {a.kind !== "board" && <span className="text-subtle"> · {a.board}</span>}
+            </span>
+            <span className="shrink-0 text-[11px] text-subtle">{timeAgo(a.at)}</span>
+          </div>
+        ))}
+      </div>
+    </Card>
   );
 }
 

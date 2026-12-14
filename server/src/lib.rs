@@ -11,7 +11,8 @@ use serde::Deserialize;
 use serde_json::{json, Value};
 use std::io::Read;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::Duration;
 use store::{Change, Outcome, User};
@@ -67,7 +68,25 @@ struct Ctx {
     changed: Condvar,
     waiters: AtomicUsize,
     stopped: AtomicBool,
+    /// Who is looking at which board/card right now (memory only).
+    presence: Mutex<HashMap<String, Presence>>,
+    /// Bumped when presence changes; separate from `version` so it doesn't trigger syncs.
+    presence_version: AtomicU64,
 }
+
+#[derive(Clone)]
+struct Presence {
+    name: String,
+    board: Option<String>,
+    card: Option<String>,
+    typing: bool,
+    at: std::time::Instant,
+}
+
+/// Presence older than this is dropped (apps send a heartbeat every ~25 s).
+const PRESENCE_TTL: Duration = Duration::from_secs(70);
+/// Typing indicators clear on their own after this long.
+const TYPING_TTL: Duration = Duration::from_secs(8);
 
 impl Ctx {
     fn bump(&self) {
@@ -75,6 +94,26 @@ impl Ctx {
             *v += 1;
         }
         self.changed.notify_all();
+    }
+
+    fn bump_presence(&self) {
+        let _v = self.version.lock();
+        self.presence_version.fetch_add(1, Ordering::SeqCst);
+        self.changed.notify_all();
+    }
+
+    fn presence_json(&self) -> Value {
+        let now = std::time::Instant::now();
+        let p = self.presence.lock().unwrap_or_else(|e| e.into_inner());
+        Value::Array(
+            p.iter()
+                .filter(|(_, x)| now.duration_since(x.at) < PRESENCE_TTL)
+                .map(|(uid, x)| {
+                    json!({ "uid": uid, "name": x.name, "boardUid": x.board, "cardUid": x.card,
+                        "typing": x.typing && now.duration_since(x.at) < TYPING_TTL })
+                })
+                .collect(),
+        )
     }
 }
 
@@ -150,6 +189,8 @@ pub fn start(cfg: &Config) -> Result<Running, String> {
         changed: Condvar::new(),
         waiters: AtomicUsize::new(0),
         stopped: AtomicBool::new(false),
+        presence: Mutex::new(HashMap::new()),
+        presence_version: AtomicU64::new(1),
     });
     let threads = (0..WORKERS)
         .map(|_| {
@@ -219,7 +260,7 @@ fn handle(ctx: &Ctx, mut req: Request) {
         let reply = route(ctx, &req, &method, &path, &body);
         // Wake waiting members when shared data changed, or after membership/profile edits.
         let wrote = method != Method::Get && reply.status < 300;
-        if (wrote && !path.ends_with("/sync")) || rev_now(ctx) != before {
+        if (wrote && !path.ends_with("/sync") && !path.ends_with("/presence")) || rev_now(ctx) != before {
             ctx.bump();
         }
         reply
@@ -304,12 +345,12 @@ fn rev_now(ctx: &Ctx) -> i64 {
 /// `GET /api/v1/wait?since=N`: returns as soon as the community changes after
 /// version N (or after WAIT_SECS with the same version), so apps sync instantly.
 fn wait(ctx: &Ctx, req: Request) {
-    let since: u64 = req
-        .url()
-        .split_once("since=")
-        .and_then(|(_, v)| v.split('&').next())
-        .and_then(|v| v.parse().ok())
-        .unwrap_or(0);
+    let param = |name: &str| -> Option<u64> {
+        req.url().split_once('?').and_then(|(_, q)| q.split('&').find_map(|kv| kv.strip_prefix(name).and_then(|v| v.strip_prefix('=')))).and_then(|v| v.parse().ok())
+    };
+    let since: u64 = param("since").unwrap_or(0);
+    // Apps that know about presence pass p=; older apps only wake on data changes.
+    let psince: Option<u64> = param("p");
     let authed = match ctx.conn.lock() {
         Ok(c) => auth(&c, &req).map(|_| ()),
         Err(_) => Err(err(500, "Server is busy")),
@@ -319,14 +360,17 @@ fn wait(ctx: &Ctx, req: Request) {
         Ok(()) => {
             let mut v = ctx.version.lock().unwrap_or_else(|e| e.into_inner());
             let deadline = std::time::Instant::now() + Duration::from_secs(WAIT_SECS);
-            while *v == since && since != 0 && !ctx.stopped.load(Ordering::SeqCst) {
+            let same_p = || psince.is_none_or(|p| p == ctx.presence_version.load(Ordering::SeqCst));
+            while *v == since && since != 0 && same_p() && !ctx.stopped.load(Ordering::SeqCst) {
                 let left = deadline.saturating_duration_since(std::time::Instant::now());
                 if left.is_zero() {
                     break;
                 }
                 v = ctx.changed.wait_timeout(v, left).unwrap_or_else(|e| e.into_inner()).0;
             }
-            ok(json!({ "version": *v }))
+            let version = *v;
+            drop(v);
+            ok(json!({ "version": version, "presenceVersion": ctx.presence_version.load(Ordering::SeqCst), "presence": ctx.presence_json() }))
         }
     };
     let resp = Response::from_string(reply.body)
@@ -361,6 +405,20 @@ fn page(title: &str, inner: &str) -> Reply {
         t = esc(title)
     );
     Reply { status: 200, body, html: true }
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct PresenceReq {
+    #[serde(default)]
+    board_uid: Option<String>,
+    #[serde(default)]
+    card_uid: Option<String>,
+    #[serde(default)]
+    typing: bool,
+    /// The app is closing or idle.
+    #[serde(default)]
+    away: bool,
 }
 
 #[derive(Deserialize)]
@@ -523,6 +581,34 @@ fn route(ctx: &Ctx, req: &Request, method: &Method, path: &str, body: &str) -> R
                     .ok();
                 let (avatar, rev) = a.ok_or_else(|| err(404, "Member not found"))?;
                 Ok(ok(json!({ "avatar": avatar, "avatarRev": rev })))
+            }
+            (Method::Post, ["api", "v1", "presence"]) => {
+                let u = auth(conn, req)?;
+                let r: PresenceReq = parse(body)?;
+                let clean = |v: Option<String>| v.filter(|s| !s.is_empty() && s.len() <= 64);
+                let next = Presence { name: u.name.clone(), board: clean(r.board_uid), card: clean(r.card_uid), typing: r.typing, at: std::time::Instant::now() };
+                let changed = {
+                    let mut p = ctx.presence.lock().unwrap_or_else(|e| e.into_inner());
+                    let now = std::time::Instant::now();
+                    let before = p.len();
+                    p.retain(|_, x| now.duration_since(x.at) < PRESENCE_TTL);
+                    let expired = p.len() != before;
+                    let same = p.get(&u.uid).is_some_and(|x| x.board == next.board && x.card == next.card && x.typing == next.typing && !next.typing);
+                    if r.away {
+                        p.remove(&u.uid).is_some() || expired
+                    } else {
+                        p.insert(u.uid.clone(), next);
+                        !same || expired
+                    }
+                };
+                if changed {
+                    ctx.bump_presence();
+                }
+                Ok(ok(json!({ "ok": true })))
+            }
+            (Method::Get, ["api", "v1", "activity"]) => {
+                auth(conn, req)?;
+                Ok(ok(json!({ "activity": store::activity(conn, 80).map_err(db)? })))
             }
             (Method::Get, ["api", "v1", "members"]) => {
                 auth(conn, req)?;

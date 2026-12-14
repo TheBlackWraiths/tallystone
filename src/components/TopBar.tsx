@@ -6,7 +6,7 @@ import {
 } from "lucide-react";
 import { useEffect, useState } from "react";
 import { api, type BoardViewKind, type Card, type List } from "../lib/api";
-import { EMPTY_FILTERS, filtersActive, useCanEdit, useIsShared, useStore, type DueFilter, type StatusFilter } from "../lib/store";
+import { EMPTY_FILTERS, filtersActive, useCanEdit, useIsShared, usePresence, useStore, type DueFilter, type StatusFilter } from "../lib/store";
 import { cn, errMsg, formatClock, labelColor, PRIORITIES } from "../lib/utils";
 import { Avatar, Button, EmptyState, IconButton, InlineEdit, Input, Kbd, MenuItem, MenuLabel, MenuSeparator, Modal, Popover } from "./ui";
 
@@ -155,6 +155,27 @@ const VIEWS: { id: BoardViewKind; label: string; icon: typeof Kanban }[] = [
 ];
 
 /** Second header row for boards: view switcher and board actions. */
+/** Avatars of community members who have this board open. */
+function BoardPresence({ boardId }: { boardId: number }) {
+  const here = usePresence(boardId);
+  const members = useStore((s) => s.members);
+  if (!here.length) return null;
+  return (
+    <div className="anim-fade mr-1 flex -space-x-1.5" title={`${here.map((p) => p.name).join(", ")} ${here.length === 1 ? "is" : "are"} here`}>
+      {here.slice(0, 5).map((p) => {
+        const m = members.find((x) => x.id === p.memberId);
+        return (
+          <span key={p.uid} className="relative rounded-full ring-2 ring-app">
+            <Avatar name={p.name} color={m?.color ?? "sky"} src={m?.avatar || undefined} size={22} />
+            <span className="absolute -bottom-0.5 -right-0.5 h-2 w-2 rounded-full bg-emerald-400 ring-2 ring-app" />
+          </span>
+        );
+      })}
+      {here.length > 5 && <span className="flex h-[22px] w-[22px] items-center justify-center rounded-full bg-hover text-[10px] ring-2 ring-app">+{here.length - 5}</span>}
+    </div>
+  );
+}
+
 export function BoardToolbar() {
   const s = useStore();
   const canEdit = useCanEdit();
@@ -192,6 +213,7 @@ export function BoardToolbar() {
         ))}
       </div>
       <div className="flex-1" />
+      {shared && <BoardPresence boardId={board.id} />}
       {shared && (
         <button
           onClick={() => s.setView("settings")}

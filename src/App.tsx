@@ -16,7 +16,7 @@ import { ContextMenuHost, IconButton } from "./components/ui";
 import { UpdateBanner } from "./components/UpdateBanner";
 import { startUpdateChecks } from "./lib/updater";
 import { ConfirmDialog, HomeView, NewBoardDialog, ShortcutsModal, TemplatesView } from "./components/Views";
-import { api, type BoardViewKind } from "./lib/api";
+import { api, type BoardViewKind, type Presence } from "./lib/api";
 import { bindings, comboFromEvent, SHORTCUT_DEFS } from "./lib/shortcuts";
 import { THEME_TOKENS, useStore } from "./lib/store";
 import { ACCENTS, isTyping } from "./lib/utils";
@@ -112,10 +112,26 @@ export default function App() {
     return () => window.clearInterval(t);
   }, [s.ready, s.currentMemberId]);
 
+  // Presence: tell the community which shared board/card is open (heartbeat keeps it fresh).
+  const boardId = s.board?.board.id ?? null;
+  useEffect(() => {
+    if (!s.community?.connected) return;
+    const send = () => api.communityPresence(boardId, s.openCardId, false).catch(() => {});
+    send();
+    const t = window.setInterval(send, 25_000);
+    return () => window.clearInterval(t);
+  }, [boardId, s.openCardId, s.community?.connected]);
+  useEffect(() => {
+    const bye = () => api.communityPresence(null, null, false, true).catch(() => {});
+    window.addEventListener("beforeunload", bye);
+    return () => window.removeEventListener("beforeunload", bye);
+  }, []);
+
   // Community sync: refresh when other members change shared boards.
   useEffect(() => {
     const quick = listen("quick-add", () => useStore.setState({ captureOpen: true }));
     const files = listen("blobs-ready", () => blobsChanged());
+    const presence = listen<Presence[]>("community-presence", (e) => useStore.setState({ presence: e.payload }));
     const changed = listen<{ boardIds: number[]; unlinked: number[] }>("community-changed", async (e) => {
       const st = useStore.getState();
       await st.refreshNav().catch(() => {});
@@ -131,6 +147,7 @@ export default function App() {
       changed.then((f) => f());
       quick.then((f) => f());
       files.then((f) => f());
+      presence.then((f) => f());
       status.then((f) => f());
     };
   }, []);

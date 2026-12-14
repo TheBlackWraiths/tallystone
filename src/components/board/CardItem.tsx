@@ -26,7 +26,19 @@ import { api, type Card, type Label, type List } from "../../lib/api";
 import { useStore } from "../../lib/store";
 import { cn, DUE_STYLES, dueState, formatDue, formatMinutes, labelColor, PRIORITIES, swatch, todayStr } from "../../lib/utils";
 import { attachmentUrl, useImage } from "../../lib/images";
-import { AvatarStack, useContextMenu, type CtxItem } from "../ui";
+import { Avatar, AvatarStack, useContextMenu, type CtxItem } from "../ui";
+
+const NO_VIEWERS: never[] = [];
+
+export function TypingDots() {
+  return (
+    <span className="inline-flex items-center gap-[2px]" aria-label="typing">
+      {[0, 1, 2].map((i) => (
+        <span key={i} className="h-1 w-1 animate-bounce rounded-full bg-current" style={{ animationDelay: `${i * 120}ms` }} />
+      ))}
+    </span>
+  );
+}
 
 export function PriorityBars({ level, className }: { level: number; className?: string }) {
   if (!level) return null;
@@ -184,6 +196,8 @@ export const CardView = memo(function CardView({ card, labels, overlay }: Omit<P
   const board = useStore((s) => s.board?.board);
   const solid = board?.labelStyle === "solid";
   const fade = board?.cardAging ? agingOpacity(card) : 1;
+  const presence = useStore((s) => s.presence);
+  const viewers = presence.length ? presence.filter((p) => p.cardId === card.id) : NO_VIEWERS;
   const members = useStore((s) => s.board?.members);
   const compact = settings.density === "compact";
   const cardLabels = labels.filter((l) => card.labelIds.includes(l.id));
@@ -197,7 +211,7 @@ export const CardView = memo(function CardView({ card, labels, overlay }: Omit<P
     <div
       style={fade < 1 && !overlay ? { opacity: fade, filter: `saturate(${fade})` } : undefined}
       className={cn(
-        "group overflow-hidden rounded-lg border border-line-strong/70 bg-card text-left transition-[colors,opacity] hover:border-line-strong hover:!opacity-100 hover:![filter:none]",
+        "group relative overflow-hidden rounded-lg border border-line-strong/70 bg-card text-left transition-[colors,opacity] hover:border-line-strong hover:!opacity-100 hover:![filter:none]",
         overlay && "rotate-[1.5deg] border-subtle shadow-xl shadow-black/30",
         card.timerStarted && "border-accent/60",
         card.isTemplate && "border-dashed",
@@ -205,6 +219,15 @@ export const CardView = memo(function CardView({ card, labels, overlay }: Omit<P
       title={fade < 1 ? "Not updated in a while" : undefined}
     >
       <CardCover cover={card.cover} compact={compact} />
+      {viewers.length > 0 && !overlay && (
+        <span
+          className="anim-pop absolute right-1.5 top-1.5 z-[1] flex items-center gap-1 rounded-full bg-panel/90 py-0.5 pl-0.5 pr-1.5 text-[10px] text-muted shadow ring-1 ring-line-strong"
+          title={`${viewers.map((v) => v.name).join(", ")} ${viewers.some((v) => v.typing) ? "typing" : "viewing"}`}
+        >
+          <Avatar name={viewers[0].name} color="sky" size={16} />
+          {viewers.some((v) => v.typing) ? <TypingDots /> : viewers.length > 1 ? `+${viewers.length - 1}` : null}
+        </span>
+      )}
       <div className={compact ? "px-2.5 py-1.5" : "px-3 py-2.5"}>
       {card.isTemplate && (
         <span className="mb-1.5 inline-flex items-center gap-1 rounded bg-hover px-1.5 py-px text-[10px] font-semibold uppercase tracking-wide text-muted">Template</span>

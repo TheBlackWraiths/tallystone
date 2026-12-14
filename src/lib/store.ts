@@ -1,8 +1,22 @@
 import { create } from "zustand";
 import {
   api, type Board, type BoardData, type BoardViewKind, type Card, type CardPatch, type CommunityStatus, type Member, type Role,
-  type RunningTimer, type Workspace,
+  type Presence, type RunningTimer, type Workspace,
 } from "./api";
+
+/** Throttled "I'm typing" report for the card you have open (shared boards only). */
+let lastTyping = 0;
+export function reportTyping() {
+  const s = useStore.getState();
+  if (!s.board || s.openCardId === null || Date.now() - lastTyping < 2500) return;
+  lastTyping = Date.now();
+  api.communityPresence(s.board.board.id, s.openCardId, true).catch(() => {});
+}
+
+/** Others in the community currently on a board (or card). */
+export function usePresence(boardId: number | null | undefined, cardId?: number | null): Presence[] {
+  return useStore((s) => s.presence).filter((p) => p.boardId === boardId && (cardId === undefined || p.cardId === cardId));
+}
 import { dueState, errMsg, todayStr } from "./utils";
 
 export type View = "home" | "board" | "templates" | "settings" | "mytasks" | "planner" | "inbox" | "analytics" | "search" | "workspace" | "goals";
@@ -162,6 +176,8 @@ interface State {
   pomodoro: Pomodoro;
   timer: RunningTimer | null;
   unread: number;
+  /** Other community members and what they're looking at. */
+  presence: Presence[];
   selected: number[];
   pendingSearch: string | null;
   toast: string | null;
@@ -227,6 +243,7 @@ export const useStore = create<State>((set, get) => ({
   pomodoro: { mode: "work", endsAt: null, remaining: 25 * 60, cardId: null, sessions: 0 },
   timer: null,
   unread: 0,
+  presence: [],
   selected: [],
   pendingSearch: null,
   toast: null,

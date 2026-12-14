@@ -19,6 +19,8 @@ export interface Card {
   timerStarted: number | null; blockedBy: number; labelIds: number[]; memberIds: number[];
   cover: string; isTemplate: boolean; remindAt: number | null; snoozedUntil: number | null; remindRepeat: string;
 }
+export interface Presence { uid: string; name: string; memberId: number | null; boardId: number | null; cardId: number | null; typing: boolean }
+export interface CommunityActivity { kind: string; title: string | null; deleted: boolean; completed: boolean; at: number; board: string; by: string | null; byUid: string | null }
 export interface DigestConfig { enabled: boolean; url: string; frequency: "daily" | "weekly"; hour: number; workspaceId: number; lastSent: string }
 export interface KeyResult {
   id: number; goalId: number; title: string; kind: "number" | "cards"; startValue: number; target: number; current: number;
@@ -189,6 +191,9 @@ export const api = {
   setCardTemplate: (cardId: number, isTemplate: boolean) => call<void>("set_card_template", { cardId, isTemplate }),
   createFromTemplate: (templateId: number, listId: number, top: boolean) => call<number>("create_from_template", { templateId, listId, top }),
   attachmentImage: (id: number) => call<string>("attachment_image", { id }),
+  communityPresence: (boardId: number | null, cardId: number | null, typing: boolean, away = false) =>
+    call<void>("community_presence", { boardId, cardId, typing, away }),
+  communityActivity: () => call<CommunityActivity[]>("community_activity"),
   getDigest: () => call<DigestConfig>("get_digest"),
   saveDigest: (config: DigestConfig) => call<void>("save_digest", { config }),
   sendDigestNow: (url: string, frequency: string, workspaceId: number) => call<string>("send_digest_now", { url, frequency, workspaceId }),
