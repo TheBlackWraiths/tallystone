@@ -5,7 +5,7 @@ import {
   Timer, Trash2, Undo2, Users, Workflow, X, Zap,
 } from "lucide-react";
 import { useEffect, useState } from "react";
-import { api, type BoardViewKind, type Card, type List } from "../lib/api";
+import { api, type BoardViewKind, type Card, type CommunityMember, type List } from "../lib/api";
 import { EMPTY_FILTERS, filtersActive, useCanEdit, useIsShared, usePresence, useStore, type DueFilter, type StatusFilter } from "../lib/store";
 import { cn, errMsg, formatClock, labelColor, PRIORITIES } from "../lib/utils";
 import { Avatar, Button, EmptyState, IconButton, InlineEdit, Input, Kbd, MenuItem, MenuLabel, MenuSeparator, Modal, Popover } from "./ui";
@@ -184,6 +184,7 @@ export function BoardToolbar() {
   const [archivedOpen, setArchivedOpen] = useState(false);
   const [templateOpen, setTemplateOpen] = useState(false);
   const [dupOpen, setDupOpen] = useState(false);
+  const [accessOpen, setAccessOpen] = useState(false);
   const exportFile = async (kind: "json" | "csv" | "ics") => {
     const path = await saveDialog({
       defaultPath: `${board.name.replace(/[\\/:*?"<>|]/g, "_")}.${kind}`,
@@ -245,6 +246,7 @@ export function BoardToolbar() {
                 <MenuSeparator />
                 {shared ? (
                   <>
+                    <MenuItem icon={Users} onClick={() => (close(), setAccessOpen(true))}>Who has access…</MenuItem>
                     <MenuItem
                       icon={CloudOff}
                       onClick={() => {
@@ -341,6 +343,7 @@ export function BoardToolbar() {
         )}
       </Popover>
       {archivedOpen && <ArchivedModal boardId={board.id} onClose={() => setArchivedOpen(false)} />}
+      {accessOpen && <BoardAccessModal boardId={board.id} onClose={() => setAccessOpen(false)} />}
       {templateOpen && <SaveTemplateModal boardId={board.id} defaultName={board.name} onClose={() => setTemplateOpen(false)} />}
       {dupOpen && <DuplicateModal boardId={board.id} defaultName={`${board.name} copy`} onClose={() => setDupOpen(false)} />}
     </div>
@@ -460,6 +463,88 @@ function FilterMenu() {
         )}
       </div>
     </Popover>
+  );
+}
+
+function BoardAccessModal({ boardId, onClose }: { boardId: number; onClose: () => void }) {
+  const s = useStore();
+  const [info, setInfo] = useState<Awaited<ReturnType<typeof api.communityBoardAccess>> | null>(null);
+  const [people, setPeople] = useState<CommunityMember[]>([]);
+  const [access, setAccess] = useState<"everyone" | "restricted">("everyone");
+  const [roles, setRoles] = useState<Record<string, string>>({});
+  useEffect(() => {
+    Promise.all([api.communityBoardAccess(boardId), api.communityMembers()])
+      .then(([a, m]) => {
+        setInfo(a);
+        setPeople(m);
+        setAccess(a.access);
+        setRoles(Object.fromEntries(a.members.map((x) => [x.uid, x.role])));
+      })
+      .catch((e) => s.notify(errMsg(e)));
+  }, [boardId]);
+  const save = async () => {
+    const members = Object.entries(roles).filter(([, r]) => r === "editor" || r === "viewer").map(([uid, role]) => ({ uid, role }));
+    const ok = await s.run(() => api.communitySetBoardAccess(boardId, access, members).then(() => true));
+    if (ok) {
+      s.notify(access === "everyone" ? "Everyone in the community can see this board" : `Only ${members.length} chosen ${members.length === 1 ? "person" : "people"} (plus admins) can see this board`);
+      onClose();
+    }
+  };
+  const manage = info?.canManage ?? false;
+  const always = (m: CommunityMember) => m.role === "owner" || m.role === "admin" || m.uid === info?.createdBy;
+  return (
+    <Modal
+      open
+      onClose={onClose}
+      title="Who has access"
+      width="max-w-lg"
+      footer={manage ? <><Button variant="ghost" onClick={onClose}>Cancel</Button><Button variant="primary" onClick={save}>Save</Button></> : <Button onClick={onClose}>Close</Button>}
+    >
+      {!info ? (
+        <div className="shimmer m-5 h-32 rounded-lg" />
+      ) : (
+        <div className="space-y-4 p-5">
+          {!manage && <p className="text-xs text-muted">Only admins and the person who shared this board can change who has access.</p>}
+          <div className="grid grid-cols-2 gap-2">
+            {(["everyone", "restricted"] as const).map((a) => (
+              <button
+                key={a}
+                disabled={!manage}
+                onClick={() => setAccess(a)}
+                className={cn("rounded-lg border p-3 text-left transition-colors", access === a ? "border-accent bg-accent/10" : "border-line hover:bg-hover/40")}
+              >
+                <div className="text-[13px] font-medium">{a === "everyone" ? "Everyone in the community" : "Only people I choose"}</div>
+                <div className="mt-0.5 text-xs text-muted">{a === "everyone" ? "Members edit, viewers read." : "Others won't see this board at all."}</div>
+              </button>
+            ))}
+          </div>
+          {access === "restricted" && (
+            <div className="anim-drop max-h-72 space-y-1 overflow-y-auto">
+              {people.map((m) => (
+                <div key={m.uid} className="flex items-center gap-3 rounded-md px-2 py-1.5 hover:bg-hover/40">
+                  <Avatar name={m.name} color={m.color} src={m.avatar || undefined} size={24} />
+                  <span className="min-w-0 flex-1 truncate text-[13px]">{m.name}</span>
+                  {always(m) ? (
+                    <span className="text-xs text-subtle">{m.uid === info.createdBy ? "Shared it" : "Admin"} · always</span>
+                  ) : (
+                    <select
+                      disabled={!manage}
+                      value={roles[m.uid] ?? "none"}
+                      onChange={(e) => setRoles((r) => ({ ...r, [m.uid]: e.target.value }))}
+                      className="h-7 rounded-md border border-line-strong bg-card px-1.5 text-xs"
+                    >
+                      <option value="none">No access</option>
+                      <option value="viewer">Can view</option>
+                      {m.role !== "viewer" && <option value="editor">Can edit</option>}
+                    </select>
+                  )}
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+      )}
+    </Modal>
   );
 }
 

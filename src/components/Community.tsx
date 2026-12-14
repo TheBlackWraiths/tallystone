@@ -4,7 +4,7 @@ import { api, type CommunityActivity, type CommunityBan, type CommunityInvite, t
 import { useStore } from "../lib/store";
 import { cn, errMsg, timeAgo } from "../lib/utils";
 import { Card, Dot, Page } from "./settings/kit";
-import { Avatar, Button, IconButton, Input, MenuItem, MenuSeparator, Popover, Select } from "./ui";
+import { Avatar, Button, IconButton, Input, MenuItem, MenuSeparator, Popover, Select, Toggle } from "./ui";
 
 const ROLES: [CommunityRole, string][] = [["owner", "Owner"], ["admin", "Admin"], ["member", "Member"], ["viewer", "Viewer"]];
 const RANK: Record<CommunityRole, number> = { owner: 3, admin: 2, member: 1, viewer: 0 };
@@ -181,7 +181,14 @@ function Connected() {
         </div>
         <IconButton icon={RefreshCw} label="Sync now" size={14} className="h-8 w-8" onClick={() => api.communitySyncNow().then(() => setTimeout(() => s.refreshCommunity(), 800))} />
       </div>
-      {c.lastError && !c.revoked && <div className="border-b border-line py-2.5 text-xs text-amber-500">{c.lastError}</div>}
+      {c.pending && !c.revoked ? (
+        <div className="anim-drop my-2 flex items-center gap-2 rounded-lg border border-accent/40 bg-accent/10 px-3 py-2.5 text-[13px]">
+          <Loader2 size={14} className="animate-spin text-accent" />
+          Waiting for an admin to approve your request. Shared boards appear as soon as you're let in.
+        </div>
+      ) : (
+        c.lastError && !c.revoked && <div className="border-b border-line py-2.5 text-xs text-amber-500">{c.lastError}</div>
+      )}
       {c.revoked && (
         <div className="border-b border-line py-3 text-xs text-muted">
           The server no longer accepts this computer's access. You may have been removed. Disconnect, then join again with a new invite.
@@ -190,6 +197,7 @@ function Connected() {
 
       {c.host.running && <HostPanel />}
       {!c.revoked && <SharedBoards />}
+      {!c.revoked && isAdmin && <JoinRequests />}
       {!c.revoked && isAdmin && <Invites myRole={role} />}
       {!c.revoked && (
         <Panel title={`Members (${members.length})`} icon={Users}>
@@ -276,6 +284,7 @@ function Connected() {
       )}
       {!c.revoked && <ActivityFeed />}
       {!c.revoked && isAdmin && <Bans key={bansKey} />}
+      {!c.revoked && isAdmin && <ModLog />}
       <div className="flex justify-end gap-2 py-4">
         {!c.revoked && role !== "owner" && <Button size="sm" variant="ghost" icon={LogOut} onClick={() => disconnect(true)}>Leave community</Button>}
         <Button size="sm" icon={CloudOff} onClick={() => disconnect(false)}>{c.host.running ? "Stop hosting and disconnect" : "Disconnect"}</Button>
@@ -323,6 +332,76 @@ function ActivityFeed() {
               {a.kind !== "board" && <span className="text-subtle"> · {a.board}</span>}
             </span>
             <span className="shrink-0 text-[11px] text-subtle">{timeAgo(a.at)}</span>
+          </div>
+        ))}
+      </div>
+    </Card>
+  );
+}
+
+function JoinRequests() {
+  const s = useStore();
+  const [require, setRequire] = useState<boolean | null>(null);
+  const [pending, setPending] = useState<CommunityMember[]>([]);
+  const load = () => {
+    api.communitySettings().then((r) => setRequire(r.requireApproval)).catch(() => setRequire(null));
+    api.communityPending().then(setPending).catch(() => {});
+  };
+  useEffect(() => {
+    load();
+    const t = window.setInterval(load, 15_000);
+    return () => window.clearInterval(t);
+  }, []);
+  if (require === null) return null;
+  const review = async (m: CommunityMember, approve: boolean) => {
+    const ok = await s.run(() => api.communityReviewJoin(m.uid, approve).then(() => true));
+    if (ok) {
+      s.notify(approve ? `${m.name} can now join` : `Request from ${m.name} declined`);
+      load();
+    }
+  };
+  return (
+    <Card title="Join requests" description="Ask an admin to approve everyone who uses an invite before they can see shared boards.">
+      <label className="flex items-center gap-3 pb-3">
+        <Toggle checked={require} onChange={async (v) => { const r = await s.run(() => api.communitySetApproval(v)); if (r) setRequire(r.requireApproval); }} />
+        <span className="text-[13px]">Require approval for new members</span>
+      </label>
+      {pending.length > 0 && (
+        <div className="stagger space-y-1.5 pb-3">
+          {pending.map((m) => (
+            <div key={m.uid} className="flex items-center gap-3 rounded-lg border border-accent/40 bg-accent/5 px-3 py-2">
+              <Avatar name={m.name} color={m.color} src={m.avatar || undefined} size={26} />
+              <div className="min-w-0 flex-1">
+                <div className="truncate text-[13px] font-medium">{m.name}</div>
+                <div className="text-xs text-muted">wants to join as {m.role} · {timeAgo(m.createdAt)}</div>
+              </div>
+              <Button size="sm" variant="primary" icon={Check} onClick={() => review(m, true)}>Approve</Button>
+              <Button size="sm" variant="ghost" onClick={() => review(m, false)}>Decline</Button>
+            </div>
+          ))}
+        </div>
+      )}
+    </Card>
+  );
+}
+
+function ModLog() {
+  const [log, setLog] = useState<Awaited<ReturnType<typeof api.communityModlog>> | null>(null);
+  useEffect(() => {
+    api.communityModlog().then(setLog).catch(() => setLog([]));
+  }, []);
+  return (
+    <Card title="Moderation log" description="Every role change, removal, ban, invite and access change, with who did it.">
+      <div className="max-h-72 space-y-0.5 overflow-y-auto pb-3">
+        {log === null && <div className="shimmer h-12 rounded-lg" />}
+        {log?.length === 0 && <p className="py-3 text-center text-[13px] text-muted">Nothing logged yet.</p>}
+        {log?.map((e) => (
+          <div key={e.id} className="flex items-baseline gap-2 rounded-md px-2 py-1.5 text-[13px] hover:bg-hover/40">
+            <span className="font-medium">{e.actor}</span>
+            <span className="min-w-0 flex-1 truncate text-muted">
+              {e.action} {e.target && <span className="text-fg">{e.target}</span>} {e.details && <span className="text-subtle">({e.details})</span>}
+            </span>
+            <span className="shrink-0 text-[11px] text-subtle">{timeAgo(e.at)}</span>
           </div>
         ))}
       </div>

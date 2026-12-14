@@ -151,6 +151,8 @@ const call = <T>(cmd: string, args?: Record<string, unknown>) => invoke<T>(cmd, 
 
 export type CommunityRole = "owner" | "admin" | "member" | "viewer";
 export interface CommunityStatus {
+  readOnlyBoardIds: number[];
+  pending: boolean;
   connected: boolean;
   revoked: boolean;
   url: string | null;
@@ -365,6 +367,15 @@ export const api = {
   communitySetPublicUrl: (url: string) => call<void>("community_set_public_url", { url }),
   communitySetName: (name: string) => call<void>("community_set_name", { name }),
   communityBanMember: (uid: string) => call<void>("community_ban_member", { uid }),
+  communityBoardAccess: (boardId: number) =>
+    call<{ access: "everyone" | "restricted"; members: { uid: string; role: "editor" | "viewer" }[]; createdBy: string | null; canManage: boolean }>("community_board_access", { boardId }),
+  communitySetBoardAccess: (boardId: number, access: string, members: { uid: string; role: string }[]) =>
+    call<void>("community_set_board_access", { boardId, access, members }),
+  communityModlog: () => call<{ id: number; actor: string; action: string; target: string; details: string; at: number }[]>("community_modlog"),
+  communitySettings: () => call<{ requireApproval: boolean }>("community_settings"),
+  communitySetApproval: (require: boolean) => call<{ requireApproval: boolean }>("community_set_approval", { require }),
+  communityPending: () => call<CommunityMember[]>("community_pending"),
+  communityReviewJoin: (uid: string, approve: boolean) => call<void>("community_review_join", { uid, approve }),
   communityBans: () => call<CommunityBan[]>("community_bans"),
   communityUnban: (id: number) => call<void>("community_unban", { id }),
   communityHostReachable: () => call<boolean>("community_host_reachable"),

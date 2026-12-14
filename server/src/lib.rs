@@ -379,11 +379,29 @@ fn wait(ctx: &Ctx, req: Request) {
     let _ = req.respond(resp);
 }
 
+/// Signed-in member (pending members are refused until approved).
 fn auth(conn: &Connection, req: &Request) -> Result<User, Reply> {
+    let u = auth_any(conn, req)?;
+    if u.status == "pending" {
+        return Err(err(403, "Waiting for an admin to approve your request to join."));
+    }
+    Ok(u)
+}
+
+/// Any token holder, including members waiting for approval.
+fn auth_any(conn: &Connection, req: &Request) -> Result<User, Reply> {
     let token = header(req, "Authorization")
         .and_then(|h| h.strip_prefix("Bearer ").map(|t| t.trim().to_string()))
         .ok_or_else(|| err(401, "Missing access token"))?;
     store::user_by_token(conn, &token).ok_or_else(|| err(401, "Access token is not valid. You may have been removed from the community."))
+}
+
+fn admin(conn: &Connection, req: &Request) -> Result<User, Reply> {
+    let u = auth(conn, req)?;
+    if store::role_rank(&u.role) < 2 {
+        return Err(err(403, "Only admins can do that"));
+    }
+    Ok(u)
 }
 
 fn parse<T: for<'de> Deserialize<'de>>(body: &str) -> Result<T, Reply> {
@@ -405,6 +423,25 @@ fn page(title: &str, inner: &str) -> Reply {
         t = esc(title)
     );
     Reply { status: 200, body, html: true }
+}
+
+#[derive(Deserialize)]
+struct AccessMember {
+    uid: String,
+    role: String,
+}
+
+#[derive(Deserialize)]
+struct AccessReq {
+    access: String,
+    #[serde(default)]
+    members: Vec<AccessMember>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct SettingsReq {
+    require_approval: Option<bool>,
 }
 
 #[derive(Deserialize)]
@@ -525,10 +562,11 @@ fn route(ctx: &Ctx, req: &Request, method: &Method, path: &str, body: &str) -> R
                     bio: r.bio.as_deref().unwrap_or(""),
                 };
                 let (user, token, renamed) = store::redeem(conn, &r.invite, &profile).map_err(|e| err(400, &e))?;
-                Ok(ok(json!({ "token": token, "user": user, "renamed": renamed, "community": { "name": store::community_name(conn), "version": VERSION } })))
+                let pending = user.status == "pending";
+                Ok(ok(json!({ "token": token, "user": user, "renamed": renamed, "pending": pending, "community": { "name": store::community_name(conn), "version": VERSION } })))
             }
             (Method::Get, ["api", "v1", "me"]) => {
-                let u = auth(conn, req)?;
+                let u = auth_any(conn, req)?;
                 Ok(ok(json!({ "user": u, "community": { "name": store::community_name(conn), "version": VERSION } })))
             }
             (Method::Patch, ["api", "v1", "me"]) => {
@@ -572,6 +610,7 @@ fn route(ctx: &Ctx, req: &Request, method: &Method, path: &str, body: &str) -> R
                     return Err(err(400, "Name is required"));
                 }
                 store::set_meta(conn, "name", name).map_err(db)?;
+                store::log(conn, &u, "renamed the community", name, "");
                 Ok(ok(json!({ "name": name })))
             }
             (Method::Get, ["api", "v1", "avatars", uid]) => {
@@ -629,6 +668,7 @@ fn route(ctx: &Ctx, req: &Request, method: &Method, path: &str, body: &str) -> R
                     return Err(err(400, "A community needs at least one owner"));
                 }
                 conn.execute("UPDATE users SET role = ?1 WHERE uid = ?2", [&r.role, &target.uid]).map_err(db)?;
+                store::log(conn, &u, "changed role", &target.name, &format!("{} → {}", target.role, r.role));
                 Ok(ok(json!({ "member": store::user(conn, uid) })))
             }
             (Method::Delete, ["api", "v1", "members", uid]) => {
@@ -642,6 +682,10 @@ fn route(ctx: &Ctx, req: &Request, method: &Method, path: &str, body: &str) -> R
                     return Err(err(400, "The last owner can't leave. Make someone else an owner first."));
                 }
                 conn.execute("DELETE FROM users WHERE uid = ?1", [&target.uid]).map_err(db)?;
+                conn.execute("DELETE FROM board_members WHERE user_uid = ?1", [&target.uid]).map_err(db)?;
+                if !leaving {
+                    store::log(conn, &u, "removed member", &target.name, "");
+                }
                 Ok(ok(json!({ "ok": true })))
             }
             (Method::Post, ["api", "v1", "members", uid, "ban"]) => {
@@ -657,6 +701,7 @@ fn route(ctx: &Ctx, req: &Request, method: &Method, path: &str, body: &str) -> R
                     return Err(err(400, "The last owner can't be banned"));
                 }
                 store::ban(conn, &target.uid, &u.uid).map_err(db)?;
+                store::log(conn, &u, "banned member", &target.name, "");
                 Ok(ok(json!({ "ok": true })))
             }
             (Method::Get, ["api", "v1", "bans"]) => {
@@ -672,7 +717,9 @@ fn route(ctx: &Ctx, req: &Request, method: &Method, path: &str, body: &str) -> R
                     return Err(err(403, "Only admins can lift bans"));
                 }
                 let id: i64 = id.parse().map_err(|_| err(400, "Invalid ban id"))?;
+                let name: String = conn.query_row("SELECT name FROM bans WHERE id = ?1", [id], |r| r.get(0)).unwrap_or_default();
                 conn.execute("DELETE FROM bans WHERE id = ?1", [id]).map_err(db)?;
+                store::log(conn, &u, "lifted ban", &name, "");
                 Ok(ok(json!({ "ok": true })))
             }
             (Method::Get, ["api", "v1", "invites"]) => {
@@ -694,6 +741,7 @@ fn route(ctx: &Ctx, req: &Request, method: &Method, path: &str, body: &str) -> R
                 }
                 let uses = r.uses.unwrap_or(1).clamp(1, 1000);
                 let code = store::create_invite(conn, &r.role, uses, r.hours.or(Some(72)), Some(&u.uid)).map_err(db)?;
+                store::log(conn, &u, "created invite", &r.role, &format!("{uses} use{}", if uses == 1 { "" } else { "s" }));
                 Ok(ok(json!({ "code": code, "link": format!("{}/join/{}", base_url(ctx, req), code) })))
             }
             (Method::Delete, ["api", "v1", "invites", id]) => {
@@ -703,11 +751,81 @@ fn route(ctx: &Ctx, req: &Request, method: &Method, path: &str, body: &str) -> R
                 }
                 let id: i64 = id.parse().map_err(|_| err(400, "Invalid invite id"))?;
                 conn.execute("DELETE FROM invites WHERE id = ?1", [id]).map_err(db)?;
+                store::log(conn, &u, "revoked invite", "", "");
                 Ok(ok(json!({ "ok": true })))
             }
             (Method::Get, ["api", "v1", "boards"]) => {
-                auth(conn, req)?;
-                Ok(ok(json!({ "boards": store::boards(conn).map_err(db)? })))
+                let u = auth(conn, req)?;
+                Ok(ok(json!({ "boards": store::boards_for(conn, &u).map_err(db)? })))
+            }
+            (Method::Get, ["api", "v1", "boards", uid, "access"]) => {
+                let u = auth(conn, req)?;
+                if store::board_access(conn, &u, uid).is_none() {
+                    return Err(err(404, "Board not found"));
+                }
+                let (access, members) = store::board_access_list(conn, uid).map_err(|_| err(404, "Board not found"))?;
+                let creator: Option<String> = conn.query_row("SELECT created_by FROM boards WHERE uid = ?1", [uid], |r| r.get(0)).ok().flatten();
+                let can_manage = store::role_rank(&u.role) >= 2 || creator.as_deref() == Some(u.uid.as_str());
+                Ok(ok(json!({ "access": access, "members": members, "createdBy": creator, "canManage": can_manage })))
+            }
+            (Method::Put, ["api", "v1", "boards", uid, "access"]) => {
+                let u = auth(conn, req)?;
+                let r: AccessReq = parse(body)?;
+                let (creator, name): (Option<String>, String) = conn
+                    .query_row("SELECT created_by, name FROM boards WHERE uid = ?1 AND deleted = 0", [uid], |r| Ok((r.get(0)?, r.get(1)?)))
+                    .map_err(|_| err(404, "Board not found"))?;
+                if store::role_rank(&u.role) < 2 && creator.as_deref() != Some(u.uid.as_str()) {
+                    return Err(err(403, "Only admins or the board's owner can change who has access"));
+                }
+                if !["everyone", "restricted"].contains(&r.access.as_str()) {
+                    return Err(err(400, "Access must be everyone or restricted"));
+                }
+                let mut members = Vec::new();
+                for m in r.members {
+                    if !["editor", "viewer"].contains(&m.role.as_str()) || store::user(conn, &m.uid).is_none() {
+                        return Err(err(400, "Each person needs the editor or viewer role"));
+                    }
+                    members.push((m.uid, m.role));
+                }
+                store::set_board_access(conn, uid, &r.access, &members).map_err(db)?;
+                let summary = if r.access == "everyone" { "everyone".to_string() } else { format!("{} people", members.len()) };
+                store::log(conn, &u, "changed board access", &name, &summary);
+                Ok(ok(json!({ "ok": true })))
+            }
+            (Method::Get, ["api", "v1", "modlog"]) => {
+                admin(conn, req)?;
+                Ok(ok(json!({ "log": store::mod_log(conn, 200).map_err(db)? })))
+            }
+            (Method::Get, ["api", "v1", "settings"]) => {
+                admin(conn, req)?;
+                Ok(ok(json!({ "requireApproval": store::meta(conn, "requireApproval").as_deref() == Some("1") })))
+            }
+            (Method::Patch, ["api", "v1", "settings"]) => {
+                let u = admin(conn, req)?;
+                let r: SettingsReq = parse(body)?;
+                if let Some(v) = r.require_approval {
+                    store::set_meta(conn, "requireApproval", if v { "1" } else { "0" }).map_err(db)?;
+                    store::log(conn, &u, if v { "turned on join approval" } else { "turned off join approval" }, "", "");
+                }
+                Ok(ok(json!({ "requireApproval": store::meta(conn, "requireApproval").as_deref() == Some("1") })))
+            }
+            (Method::Get, ["api", "v1", "pending"]) => {
+                admin(conn, req)?;
+                Ok(ok(json!({ "pending": store::pending_users(conn).map_err(db)? })))
+            }
+            (Method::Post, ["api", "v1", "pending", uid, "approve"]) => {
+                let u = admin(conn, req)?;
+                let target = store::user(conn, uid).filter(|t| t.status == "pending").ok_or_else(|| err(404, "No pending request from that person"))?;
+                conn.execute("UPDATE users SET status = 'active' WHERE uid = ?1", [uid]).map_err(db)?;
+                store::log(conn, &u, "approved join", &target.name, &target.role);
+                Ok(ok(json!({ "ok": true })))
+            }
+            (Method::Post, ["api", "v1", "pending", uid, "deny"]) => {
+                let u = admin(conn, req)?;
+                let target = store::user(conn, uid).filter(|t| t.status == "pending").ok_or_else(|| err(404, "No pending request from that person"))?;
+                conn.execute("DELETE FROM users WHERE uid = ?1", [uid]).map_err(db)?;
+                store::log(conn, &u, "denied join", &target.name, "");
+                Ok(ok(json!({ "ok": true })))
             }
             (Method::Post, ["api", "v1", "sync"]) => {
                 let u = auth(conn, req)?;
@@ -755,9 +873,24 @@ fn sync(conn: &Connection, user: &User, r: SyncReq) -> Result<Reply, Reply> {
     let mut boards = serde_json::Map::new();
     let mut changes: Vec<store::Entity> = stale;
     let mut more = false;
+    let mut revoked = Vec::new();
+    let mut access = serde_json::Map::new();
     for (uid, since) in r.boards {
         if !store::valid_uid(&uid) {
             continue;
+        }
+        match store::board_access(conn, user, &uid) {
+            None => {
+                // Tell the app to stop syncing a board it can no longer see (if the board exists).
+                let exists: bool = conn.query_row("SELECT COUNT(*) > 0 FROM boards WHERE uid = ?1 AND deleted = 0", [&uid], |r| r.get(0)).unwrap_or(false);
+                if exists {
+                    revoked.push(uid);
+                }
+                continue;
+            }
+            Some(a) => {
+                access.insert(uid.clone(), json!(a));
+            }
         }
         let items = store::pull(conn, &uid, since).map_err(db)?;
         if items.len() as i64 >= store::PULL_LIMIT {
@@ -772,10 +905,12 @@ fn sync(conn: &Connection, user: &User, r: SyncReq) -> Result<Reply, Reply> {
         "boards": boards,
         "changes": changes,
         "more": more,
+        "revoked": revoked,
+        "access": access,
         "members": store::users(conn).map_err(db)?,
         "me": store::user(conn, &user.uid),
         // Every shared board, so apps can add new ones automatically.
-        "shared": store::boards(conn).map_err(db)?.into_iter().map(|b| json!({ "uid": b.uid, "name": b.name })).collect::<Vec<_>>(),
+        "shared": store::boards_for(conn, user).map_err(db)?.into_iter().map(|b| json!({ "uid": b.uid, "name": b.name })).collect::<Vec<_>>(),
         "community": { "name": store::community_name(conn), "version": VERSION },
     })))
 }

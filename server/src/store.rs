@@ -66,6 +66,21 @@ CREATE TABLE IF NOT EXISTS entities (
   PRIMARY KEY (kind, uid)
 );
 CREATE INDEX IF NOT EXISTS idx_entities_board_rev ON entities(board_uid, rev);
+CREATE TABLE IF NOT EXISTS board_members (
+  board_uid TEXT NOT NULL,
+  user_uid TEXT NOT NULL,
+  role TEXT NOT NULL,
+  PRIMARY KEY (board_uid, user_uid)
+);
+CREATE TABLE IF NOT EXISTS mod_log (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  actor_uid TEXT,
+  actor_name TEXT NOT NULL,
+  action TEXT NOT NULL,
+  target TEXT NOT NULL DEFAULT '',
+  details TEXT NOT NULL DEFAULT '',
+  created_at INTEGER NOT NULL
+);
 "#;
 
 pub fn now() -> i64 {
@@ -112,10 +127,15 @@ pub fn open(dir: &Path) -> rusqlite::Result<Connection> {
         ("avatar_rev", "ALTER TABLE users ADD COLUMN avatar_rev INTEGER NOT NULL DEFAULT 0"),
         ("bio", "ALTER TABLE users ADD COLUMN bio TEXT NOT NULL DEFAULT ''"),
         ("device_hash", "ALTER TABLE users ADD COLUMN device_hash TEXT"),
+        ("status", "ALTER TABLE users ADD COLUMN status TEXT NOT NULL DEFAULT 'active'"),
     ] {
         if !cols.iter().any(|c| c == col) {
             conn.execute_batch(ddl)?;
         }
+    }
+    let bcols: Vec<String> = conn.prepare("PRAGMA table_info(boards)")?.query_map([], |r| r.get(1))?.collect::<Result<_, _>>()?;
+    if !bcols.iter().any(|c| c == "access") {
+        conn.execute_batch("ALTER TABLE boards ADD COLUMN access TEXT NOT NULL DEFAULT 'everyone'")?;
     }
     Ok(conn)
 }
@@ -208,16 +228,18 @@ pub struct User {
     /// Changes whenever the avatar changes; fetch it from /avatars/{uid}.
     pub avatar_rev: i64,
     pub bio: String,
+    /// "active", or "pending" while waiting for an admin to approve the join.
+    pub status: String,
 }
 
 fn user_row(r: &rusqlite::Row) -> rusqlite::Result<User> {
     Ok(User {
         uid: r.get(0)?, name: r.get(1)?, color: r.get(2)?, role: r.get(3)?, created_at: r.get(4)?, last_seen: r.get(5)?,
-        avatar_rev: r.get(6)?, bio: r.get(7)?,
+        avatar_rev: r.get(6)?, bio: r.get(7)?, status: r.get(8)?,
     })
 }
 
-const USER_COLS: &str = "uid, name, color, role, created_at, last_seen, avatar_rev, bio";
+const USER_COLS: &str = "uid, name, color, role, created_at, last_seen, avatar_rev, bio, status";
 
 pub fn user_by_token(conn: &Connection, token: &str) -> Option<User> {
     let u = conn
@@ -234,7 +256,7 @@ pub fn user(conn: &Connection, uid: &str) -> Option<User> {
 }
 
 pub fn users(conn: &Connection) -> rusqlite::Result<Vec<User>> {
-    let mut st = conn.prepare(&format!("SELECT {USER_COLS} FROM users ORDER BY created_at"))?;
+    let mut st = conn.prepare(&format!("SELECT {USER_COLS} FROM users WHERE status = 'active' ORDER BY created_at"))?;
     let v = st.query_map([], user_row)?.collect();
     v
 }
@@ -349,10 +371,11 @@ pub fn redeem(conn: &Connection, code: &str, p: &Profile) -> Result<(User, Strin
     let name = if renamed { random_name(&tx) } else { wanted };
     let avatar = if valid_avatar(p.avatar) { p.avatar } else { "" };
     let bio: String = p.bio.chars().take(160).collect();
+    let status = if meta(&tx, "requireApproval").as_deref() == Some("1") && user_count(&tx) > 0 { "pending" } else { "active" };
     tx.execute(
-        "INSERT INTO users (uid, name, color, role, token_hash, created_at, last_seen, avatar, avatar_rev, bio, device_hash) \
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?6, ?7, ?8, ?9, ?10)",
-        params![uid, name, p.color, role, hash(&token), now(), avatar, if avatar.is_empty() { 0 } else { now() }, bio, device_hash],
+        "INSERT INTO users (uid, name, color, role, token_hash, created_at, last_seen, avatar, avatar_rev, bio, device_hash, status) \
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?6, ?7, ?8, ?9, ?10, ?11)",
+        params![uid, name, p.color, role, hash(&token), now(), avatar, if avatar.is_empty() { 0 } else { now() }, bio, device_hash, status],
     )
     .map_err(|e| e.to_string())?;
     tx.execute("UPDATE invites SET uses_left = uses_left - 1 WHERE id = ?1", [id]).map_err(|e| e.to_string())?;
@@ -369,6 +392,81 @@ pub struct SharedBoard {
     pub created_at: i64,
     pub rev: i64,
     pub cards: i64,
+}
+
+/// What a member may do on a board: Some("edit"), Some("view") or None (no access).
+pub fn board_access(conn: &Connection, user: &User, board_uid: &str) -> Option<&'static str> {
+    if user.status != "active" {
+        return None;
+    }
+    let row: Option<(Option<String>, String)> =
+        conn.query_row("SELECT created_by, access FROM boards WHERE uid = ?1", [board_uid], |r| Ok((r.get(0)?, r.get(1)?))).optional().ok().flatten();
+    let community = if role_rank(&user.role) >= 1 { "edit" } else { "view" };
+    let Some((creator, access)) = row else { return Some(community) };
+    if role_rank(&user.role) >= 2 || creator.as_deref() == Some(user.uid.as_str()) {
+        return Some("edit");
+    }
+    if access != "restricted" {
+        return Some(community);
+    }
+    let role: Option<String> = conn
+        .query_row("SELECT role FROM board_members WHERE board_uid = ?1 AND user_uid = ?2", [board_uid, &user.uid], |r| r.get(0))
+        .optional()
+        .ok()
+        .flatten();
+    match role.as_deref() {
+        // A community viewer stays read-only even if a board lists them as an editor.
+        Some("editor") => Some(community),
+        Some("viewer") => Some("view"),
+        _ => None,
+    }
+}
+
+pub fn board_access_list(conn: &Connection, board_uid: &str) -> rusqlite::Result<(String, Vec<Value>)> {
+    let access: String = conn.query_row("SELECT access FROM boards WHERE uid = ?1", [board_uid], |r| r.get(0))?;
+    let mut st = conn.prepare("SELECT user_uid, role FROM board_members WHERE board_uid = ?1")?;
+    let members = st.query_map([board_uid], |r| Ok(json!({ "uid": r.get::<_, String>(0)?, "role": r.get::<_, String>(1)? })))?.collect::<Result<_, _>>()?;
+    Ok((access, members))
+}
+
+pub fn set_board_access(conn: &Connection, board_uid: &str, access: &str, members: &[(String, String)]) -> rusqlite::Result<()> {
+    let tx = conn.unchecked_transaction()?;
+    tx.execute("UPDATE boards SET access = ?1 WHERE uid = ?2", params![access, board_uid])?;
+    tx.execute("DELETE FROM board_members WHERE board_uid = ?1", [board_uid])?;
+    for (uid, role) in members {
+        tx.execute("INSERT OR REPLACE INTO board_members (board_uid, user_uid, role) VALUES (?1, ?2, ?3)", params![board_uid, uid, role])?;
+    }
+    tx.commit()
+}
+
+pub fn log(conn: &Connection, actor: &User, action: &str, target: &str, details: &str) {
+    let _ = conn.execute(
+        "INSERT INTO mod_log (actor_uid, actor_name, action, target, details, created_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+        params![actor.uid, actor.name, action, target, details, now()],
+    );
+    let _ = conn.execute("DELETE FROM mod_log WHERE id NOT IN (SELECT id FROM mod_log ORDER BY id DESC LIMIT 1000)", []);
+}
+
+pub fn mod_log(conn: &Connection, limit: i64) -> rusqlite::Result<Vec<Value>> {
+    let mut st = conn.prepare("SELECT id, actor_name, action, target, details, created_at FROM mod_log ORDER BY id DESC LIMIT ?1")?;
+    let v = st
+        .query_map([limit], |r| {
+            Ok(json!({ "id": r.get::<_, i64>(0)?, "actor": r.get::<_, String>(1)?, "action": r.get::<_, String>(2)?,
+                "target": r.get::<_, String>(3)?, "details": r.get::<_, String>(4)?, "at": r.get::<_, i64>(5)? }))
+        })?
+        .collect();
+    v
+}
+
+pub fn pending_users(conn: &Connection) -> rusqlite::Result<Vec<User>> {
+    let mut st = conn.prepare(&format!("SELECT {USER_COLS} FROM users WHERE status = 'pending' ORDER BY created_at"))?;
+    let v = st.query_map([], user_row)?.collect();
+    v
+}
+
+/// Boards this member can see.
+pub fn boards_for(conn: &Connection, user: &User) -> rusqlite::Result<Vec<SharedBoard>> {
+    Ok(boards(conn)?.into_iter().filter(|b| board_access(conn, user, &b.uid).is_some()).collect())
 }
 
 pub fn boards(conn: &Connection) -> rusqlite::Result<Vec<SharedBoard>> {
@@ -449,8 +547,10 @@ pub enum Outcome {
 
 /// Apply one change from `user`, enforcing roles and last-write-wins by `updated_at`.
 pub fn apply(conn: &Connection, user: &User, c: &Change) -> rusqlite::Result<Outcome> {
-    if role_rank(&user.role) < 1 {
-        return Ok(Outcome::Rejected("Viewers cannot make changes".into()));
+    match board_access(conn, user, &c.board_uid) {
+        Some("edit") => {}
+        Some(_) => return Ok(Outcome::Rejected("You can only view this board".into())),
+        None => return Ok(Outcome::Rejected("You don't have access to this board".into())),
     }
     // Conflicts resolve by each member's clock. Clamp future timestamps so a skewed
     // or malicious client can't make an item permanently "newer" than everyone else's edits.

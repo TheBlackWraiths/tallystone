@@ -1210,6 +1210,21 @@ fn sync_once(app: &AppHandle) -> AppResult<bool> {
                 if let Some(name) = res["community"]["name"].as_str() {
                     set_meta(&tx, "communityName", name)?;
                 }
+                // Per-board access: remember which boards are view-only, and stop syncing ones we lost.
+                if let Some(acc) = res["access"].as_object() {
+                    let mut all: Map<String, Value> = meta(&tx, "boardAccess").and_then(|v| serde_json::from_str(&v).ok()).unwrap_or_default();
+                    for (k, v) in acc {
+                        all.insert(k.clone(), v.clone());
+                    }
+                    set_meta(&tx, "boardAccess", &Value::Object(all).to_string())?;
+                }
+                for uid in res["revoked"].as_array().into_iter().flatten().filter_map(|v| v.as_str()) {
+                    if let Some(id) = tx.query_row("SELECT id FROM boards WHERE uid = ?1", [uid], |r| r.get::<_, i64>(0)).optional()? {
+                        // Keep the local copy; just stop syncing it.
+                        forget_board(&tx, id)?;
+                        unlinked.push(id);
+                    }
+                }
                 added = auto_add_boards(&tx, &res["shared"])?;
                 touched.extend(added.iter().copied());
             }
@@ -1314,6 +1329,10 @@ pub struct CommunityStatus {
     /// Connected peer-to-peer (public community hosted from someone's app).
     peer: bool,
     host: HostStatus,
+    /// Shared boards this member may only view (per-board access).
+    read_only_board_ids: Vec<i64>,
+    /// Joined, but an admin hasn't approved the request yet.
+    pending: bool,
 }
 
 #[derive(Serialize)]
@@ -1356,12 +1375,25 @@ fn status_impl(conn: &Connection) -> AppResult<CommunityStatus> {
         user_uid: meta(conn, "userUid"),
         role: meta(conn, "role"),
         last_sync: st.0,
-        last_error: st.1,
+        last_error: st.1.clone(),
         linked_board_ids: db::ids(conn, "SELECT board_id FROM sync_boards", [])?,
         renamed: meta(conn, "renamed").is_some(),
         name_taken: meta(conn, "nameTaken"),
         peer: meta(conn, "peer").is_some(),
         host: host_status(conn),
+        read_only_board_ids: {
+            let access: Map<String, Value> = meta(conn, "boardAccess").and_then(|v| serde_json::from_str(&v).ok()).unwrap_or_default();
+            let mut ids = Vec::new();
+            for (uid, a) in access {
+                if a == "view" {
+                    if let Ok(id) = conn.query_row("SELECT id FROM boards WHERE uid = ?1", [&uid], |r| r.get::<_, i64>(0)) {
+                        ids.push(id);
+                    }
+                }
+            }
+            ids
+        },
+        pending: st.1.as_deref().is_some_and(|e| e.contains("approve your request")),
     })
 }
 
@@ -1685,6 +1717,46 @@ pub async fn community_presence(db: State<'_, Db>, board_id: Option<i64>, card_i
     };
     // Presence is best-effort: an older server without the route just ignores it.
     let _ = api(&db, "POST", "/api/v1/presence".into(), Some(body)).await;
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn community_board_access(db: State<'_, Db>, board_id: i64) -> AppResult<Value> {
+    let uid: String = db.conn()?.query_row("SELECT uid FROM boards WHERE id = ?1", [board_id], |r| r.get(0))?;
+    api(&db, "GET", format!("/api/v1/boards/{uid}/access"), None).await
+}
+
+#[tauri::command]
+pub async fn community_set_board_access(db: State<'_, Db>, board_id: i64, access: String, members: Value) -> AppResult<()> {
+    let uid: String = db.conn()?.query_row("SELECT uid FROM boards WHERE id = ?1", [board_id], |r| r.get(0))?;
+    api(&db, "PUT", format!("/api/v1/boards/{uid}/access"), Some(json!({ "access": access, "members": members }))).await?;
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn community_modlog(db: State<'_, Db>) -> AppResult<Value> {
+    Ok(api(&db, "GET", "/api/v1/modlog".into(), None).await?["log"].clone())
+}
+
+#[tauri::command]
+pub async fn community_settings(db: State<'_, Db>) -> AppResult<Value> {
+    api(&db, "GET", "/api/v1/settings".into(), None).await
+}
+
+#[tauri::command]
+pub async fn community_set_approval(db: State<'_, Db>, require: bool) -> AppResult<Value> {
+    api(&db, "PATCH", "/api/v1/settings".into(), Some(json!({ "requireApproval": require }))).await
+}
+
+#[tauri::command]
+pub async fn community_pending(db: State<'_, Db>) -> AppResult<Value> {
+    Ok(api(&db, "GET", "/api/v1/pending".into(), None).await?["pending"].clone())
+}
+
+#[tauri::command]
+pub async fn community_review_join(db: State<'_, Db>, uid: String, approve: bool) -> AppResult<()> {
+    let action = if approve { "approve" } else { "deny" };
+    api(&db, "POST", format!("/api/v1/pending/{uid}/{action}"), Some(json!({}))).await?;
     Ok(())
 }
 
