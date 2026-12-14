@@ -18,6 +18,7 @@ import { matchesFilters, useCanEdit, useStore } from "../../lib/store";
 import { BOARD_BACKGROUNDS, BOARD_BACKGROUNDS_LIGHT } from "../../lib/utils";
 import { blobUrl, useImage } from "../../lib/images";
 import { SwimlaneView } from "./Swimlanes";
+import { useDragScroll } from "../../lib/dragScroll";
 import { CalendarView } from "./views/CalendarView";
 import { DashboardView } from "./views/DashboardView";
 import { ListView } from "./views/ListView";
@@ -61,7 +62,7 @@ export function BoardView() {
       <BoardToolbar />
       <div
         className="relative flex min-h-0 flex-1"
-        style={wallpaper ? { backgroundImage: `url(${wallpaper})`, backgroundSize: "cover", backgroundPosition: "center" } : { background: bg }}
+        style={wallpaper ? { background: `center / cover no-repeat url(${wallpaper})` } : { background: bg }}
       >
         {wallpaper && <div className="anim-fade pointer-events-none absolute inset-0 bg-gradient-to-b from-black/25 to-black/5" />}
         <div className="relative flex min-w-0 flex-1 flex-col">{body}</div>
@@ -222,12 +223,13 @@ function KanbanView() {
     return t;
   }, [data.cards]);
 
+  const panRef = useDragScroll<HTMLDivElement>();
   const activeCard: Card | undefined = active?.kind === "card" ? cardsById.get(active.id) : undefined;
   const activeList = active?.kind === "list" ? listsById.get(active.id) : undefined;
 
   return (
     <div className="flex min-h-0 flex-1">
-      <div className="min-w-0 flex-1 overflow-x-auto overflow-y-hidden">
+      <div ref={panRef} className="min-w-0 flex-1 overflow-x-auto overflow-y-hidden">
         <DndContext
           sensors={sensors}
           collisionDetection={collision}

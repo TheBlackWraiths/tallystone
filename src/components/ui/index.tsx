@@ -1,4 +1,5 @@
 import { create } from "zustand";
+import { useStore } from "../../lib/store";
 import { X, type LucideIcon } from "lucide-react";
 import React, {
   forwardRef,
@@ -521,6 +522,12 @@ export function Avatar({ name, color, size = 22, className, title, src }: { name
       {text}
     </span>
   );
+}
+
+/** Avatar of a local member, with their profile picture when they have one. */
+export function MemberAvatar({ memberId, name, color, size, title }: { memberId: number | null | undefined; name: string; color?: string; size?: number; title?: string }) {
+  const m = useStore((s) => (memberId ? s.members.find((x) => x.id === memberId) : undefined));
+  return <Avatar name={m?.name ?? name} color={m?.color ?? color ?? "sky"} src={m?.avatar || undefined} size={size} title={title} />;
 }
 
 export function AvatarStack({ members, size = 20, max = 3 }: { members: { id: number; name: string; color: string; avatar?: string }[]; size?: number; max?: number }) {

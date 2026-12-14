@@ -1,4 +1,5 @@
 import { DndContext, DragOverlay, PointerSensor, pointerWithin, useDraggable, useDroppable, useSensor, useSensors, type DragEndEvent } from "@dnd-kit/core";
+import { useDragScroll } from "../../lib/dragScroll";
 import { ChevronRight } from "lucide-react";
 import { useMemo, useState } from "react";
 import { api, type Card } from "../../lib/api";
@@ -83,9 +84,10 @@ export function SwimlaneView() {
     await reloadBoard();
   };
 
+  const panRef = useDragScroll<HTMLDivElement>();
   const width = data.board.listWidth;
   return (
-    <div className="min-h-0 flex-1 overflow-auto">
+    <div ref={panRef} className="min-h-0 flex-1 overflow-auto">
       <DndContext
         sensors={sensors}
         collisionDetection={pointerWithin}

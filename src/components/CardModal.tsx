@@ -16,7 +16,7 @@ import {
 import { attachmentUrl, useImage } from "../lib/images";
 import { ActivityItem } from "./ActivityPanel";
 import { PriorityBars, TypingDots } from "./board/CardItem";
-import { Avatar, Button, IconButton, Input, MenuItem, MenuSeparator, Popover, Select, Tabs, Textarea } from "./ui";
+import { Avatar, Button, MemberAvatar, IconButton, Input, MenuItem, MenuSeparator, Popover, Select, Tabs, Textarea } from "./ui";
 
 export function CardModal() {
   const s = useStore();
@@ -1142,7 +1142,7 @@ function PresenceBanner({ boardId, cardId }: { boardId: number; cardId: number }
   const names = (list: typeof others) => list.map((o) => o.name).join(", ");
   return (
     <div className="anim-drop flex items-center gap-2 border-b border-line bg-accent/10 px-6 py-2 text-xs">
-      <span className="flex -space-x-1">{others.slice(0, 3).map((o) => <Avatar key={o.uid} name={o.name} color="sky" size={18} />)}</span>
+      <span className="flex -space-x-1">{others.slice(0, 3).map((o) => <MemberAvatar key={o.uid} memberId={o.memberId} name={o.name} size={18} />)}</span>
       {typing.length ? (
         <span className="inline-flex items-center gap-1.5"><b>{names(typing)}</b> {typing.length === 1 ? "is" : "are"} typing here <TypingDots /></span>
       ) : (

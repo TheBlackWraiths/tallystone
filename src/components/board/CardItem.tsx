@@ -26,7 +26,7 @@ import { api, type Card, type Label, type List } from "../../lib/api";
 import { useStore } from "../../lib/store";
 import { cn, DUE_STYLES, dueState, formatDue, formatMinutes, labelColor, PRIORITIES, swatch, todayStr } from "../../lib/utils";
 import { attachmentUrl, useImage } from "../../lib/images";
-import { Avatar, AvatarStack, useContextMenu, type CtxItem } from "../ui";
+import { AvatarStack, MemberAvatar, useContextMenu, type CtxItem } from "../ui";
 
 const NO_VIEWERS: never[] = [];
 
@@ -224,7 +224,7 @@ export const CardView = memo(function CardView({ card, labels, overlay }: Omit<P
           className="anim-pop absolute right-1.5 top-1.5 z-[1] flex items-center gap-1 rounded-full bg-panel/90 py-0.5 pl-0.5 pr-1.5 text-[10px] text-muted shadow ring-1 ring-line-strong"
           title={`${viewers.map((v) => v.name).join(", ")} ${viewers.some((v) => v.typing) ? "typing" : "viewing"}`}
         >
-          <Avatar name={viewers[0].name} color="sky" size={16} />
+          <MemberAvatar memberId={viewers[0].memberId} name={viewers[0].name} size={16} />
           {viewers.some((v) => v.typing) ? <TypingDots /> : viewers.length > 1 ? `+${viewers.length - 1}` : null}
         </span>
       )}

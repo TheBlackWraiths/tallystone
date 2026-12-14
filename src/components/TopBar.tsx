@@ -360,7 +360,7 @@ function BoardMembers() {
   return (
     <button onClick={() => setView("workspace")} title="Workspace members" className="mr-1 flex -space-x-1.5 rounded-md p-1 hover:bg-hover">
       {members.slice(0, 4).map((m) => (
-        <Avatar key={m.member.id} name={m.member.name} color={m.member.color} size={22} title={`${m.member.name} · ${m.role}`} />
+        <Avatar key={m.member.id} name={m.member.name} color={m.member.color} src={m.member.avatar || undefined} size={22} title={`${m.member.name} · ${m.role}`} />
       ))}
       {members.length > 4 && <span className="flex h-[22px] w-[22px] items-center justify-center rounded-full bg-hover text-[10px] text-muted ring-2 ring-panel">+{members.length - 4}</span>}
     </button>
