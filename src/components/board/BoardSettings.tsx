@@ -1,11 +1,12 @@
-import { Diamond, History, Play, Plus, Settings2, SlidersHorizontal, Trash2, Workflow, X } from "lucide-react";
-import { useEffect, useState } from "react";
+import { Diamond, History, ImagePlus, Play, Plus, Settings2, SlidersHorizontal, Trash2, Workflow, X } from "lucide-react";
+import { useEffect, useRef, useState } from "react";
+import { blobUrl, shrinkImage, useImage } from "../../lib/images";
 import {
   api, type Action, type Automation, type AutomationRun, type BoardData, type Condition, type CustomField, type FieldKind,
   type Milestone, type Rule, type Trigger,
 } from "../../lib/api";
 import { useStore } from "../../lib/store";
-import { BOARD_BACKGROUNDS, cn, PRIORITIES, timeAgo } from "../../lib/utils";
+import { BOARD_BACKGROUNDS, cn, errMsg, PRIORITIES, timeAgo } from "../../lib/utils";
 import { Button, EmptyState, Field, IconButton, Input, Modal, Select, Tabs, Textarea, Toggle } from "../ui";
 
 type Tab = "general" | "fields" | "milestones" | "automations" | "history";
@@ -56,6 +57,10 @@ function General({ data }: { data: BoardData }) {
     await s.run(() => api.updateBoardLayout(b.id, p.background ?? b.background, p.defaultView ?? b.defaultView, p.listWidth ?? b.listWidth));
     await Promise.all([s.reloadBoard(), s.refreshNav()]);
   };
+  const display = async (p: Partial<{ labelStyle: string; cardAging: boolean; swimlanes: string }>) => {
+    await s.run(() => api.updateBoardDisplay(b.id, p.labelStyle ?? b.labelStyle, p.cardAging ?? b.cardAging, p.swimlanes ?? b.swimlanes));
+    await s.reloadBoard();
+  };
   return (
     <div className="space-y-5">
       <Field label="Name">
@@ -77,6 +82,30 @@ function General({ data }: { data: BoardData }) {
           ))}
         </div>
       </Field>
+      <Wallpaper data={data} />
+      <div className="grid grid-cols-2 gap-4">
+        <Field label="Label style" hint="Solid labels use the full color.">
+          <Select value={b.labelStyle} onChange={(e) => display({ labelStyle: e.target.value })} className="w-full">
+            <option value="subtle">Subtle</option>
+            <option value="solid">Full color</option>
+          </Select>
+        </Field>
+        <Field label="Swimlanes" hint="Split the board into rows.">
+          <Select value={b.swimlanes} onChange={(e) => display({ swimlanes: e.target.value })} className="w-full">
+            <option value="">Off</option>
+            <option value="member">By assignee</option>
+            <option value="priority">By priority</option>
+            <option value="label">By label</option>
+          </Select>
+        </Field>
+      </div>
+      <label className="flex items-start gap-3 rounded-lg border border-line px-3 py-2.5">
+        <Toggle checked={b.cardAging} onChange={(v) => display({ cardAging: v })} />
+        <span>
+          <span className="block text-[13px] font-medium">Card aging</span>
+          <span className="block text-xs text-muted">Cards fade when nobody has touched them for a week or more.</span>
+        </span>
+      </label>
       <div className="grid grid-cols-2 gap-4">
         <Field label="Default view" hint="Opened when you visit this board.">
           <Select value={b.defaultView} onChange={(e) => layout({ defaultView: e.target.value })} className="w-full">
@@ -95,6 +124,66 @@ function General({ data }: { data: BoardData }) {
         </Field>
       </div>
     </div>
+  );
+}
+
+function Wallpaper({ data }: { data: BoardData }) {
+  const s = useStore();
+  const b = data.board;
+  const input = useRef<HTMLInputElement>(null);
+  const [busy, setBusy] = useState(false);
+  const src = useImage(b.wallpaper ? () => blobUrl(b.wallpaper) : null, b.wallpaper);
+  const pick = async (file?: File) => {
+    if (!file) return;
+    setBusy(true);
+    try {
+      const url = await shrinkImage(file);
+      await api.setBoardWallpaper(b.id, url);
+      await s.reloadBoard();
+      s.notify("Wallpaper updated");
+    } catch (e) {
+      s.notify(errMsg(e));
+    } finally {
+      setBusy(false);
+    }
+  };
+  const clear = async () => {
+    await s.run(() => api.setBoardWallpaper(b.id, ""));
+    await s.reloadBoard();
+  };
+  return (
+    <Field label="Wallpaper" hint="A picture behind your lists. Shared boards show it to everyone.">
+      <div
+        className="flex items-center gap-3"
+        onDragOver={(e) => e.preventDefault()}
+        onDrop={(e) => {
+          e.preventDefault();
+          pick(e.dataTransfer.files[0]);
+        }}
+      >
+        <button
+          onClick={() => input.current?.click()}
+          disabled={busy}
+          className={cn(
+            "group relative flex h-20 w-36 shrink-0 items-center justify-center overflow-hidden rounded-lg border-2 border-dashed border-line-strong text-muted transition-colors hover:border-accent hover:text-fg",
+            src && "border-solid",
+            busy && "shimmer",
+          )}
+          title="Choose an image"
+        >
+          {src ? <img src={src} alt="" className="anim-fade absolute inset-0 h-full w-full object-cover" /> : <ImagePlus size={20} />}
+          {src && <span className="absolute inset-0 flex items-center justify-center bg-black/40 text-xs font-medium text-white opacity-0 transition-opacity group-hover:opacity-100">Change</span>}
+        </button>
+        <div className="space-y-1.5 text-xs text-muted">
+          <div>JPEG, PNG, WebP or GIF. Drop an image here or click to choose one.</div>
+          <div className="flex gap-2">
+            <Button size="sm" icon={ImagePlus} onClick={() => input.current?.click()} disabled={busy}>{src ? "Change" : "Choose image"}</Button>
+            {b.wallpaper && <Button size="sm" variant="ghost" onClick={clear}>Remove</Button>}
+          </div>
+        </div>
+        <input ref={input} type="file" accept="image/*" hidden onChange={(e) => { pick(e.target.files?.[0]); e.target.value = ""; }} />
+      </div>
+    </Field>
   );
 }
 

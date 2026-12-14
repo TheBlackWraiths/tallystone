@@ -5,7 +5,9 @@ export type BoardViewKind = "kanban" | "table" | "calendar" | "timeline" | "list
 export interface Board {
   id: number; workspaceId: number; name: string; description: string; position: number; starred: boolean;
   createdAt: number; updatedAt: number; background: string; archived: boolean; defaultView: BoardViewKind; listWidth: number;
+  wallpaper: string; labelStyle: "subtle" | "solid"; cardAging: boolean; swimlanes: Swimlanes;
 }
+export type Swimlanes = "" | "member" | "priority" | "label";
 export interface List {
   id: number; boardId: number; name: string; position: number; wipLimit: number; archived: boolean; color: string; isDone: boolean;
 }
@@ -15,6 +17,7 @@ export interface Card {
   position: number; createdAt: number; updatedAt: number; estimate: number; recurrence: string; milestoneId: number | null;
   checklistTotal: number; checklistDone: number; attachmentCount: number; commentCount: number; timeSpent: number;
   timerStarted: number | null; blockedBy: number; labelIds: number[]; memberIds: number[];
+  cover: string; isTemplate: boolean; remindAt: number | null; snoozedUntil: number | null;
 }
 export interface Label { id: number; boardId: number; name: string; color: string }
 export interface ChecklistItem { id: number; cardId: number; parentId: number | null; text: string; done: boolean; position: number }
@@ -153,6 +156,14 @@ export const api = {
   createBoard: (workspaceId: number, name: string, templateId?: number | null) =>
     call<number>("create_board", { workspaceId, name, templateId: templateId ?? null }),
   updateBoard: (id: number, name: string, description: string) => call<void>("update_board", { id, name, description }),
+  setBoardWallpaper: (boardId: number, image: string) => call<string>("set_board_wallpaper", { boardId, image }),
+  getBlob: (hash: string) => call<string>("get_blob", { hash }),
+  updateBoardDisplay: (boardId: number, labelStyle: string, cardAging: boolean, swimlanes: string) =>
+    call<void>("update_board_display", { boardId, labelStyle, cardAging, swimlanes }),
+  setCardCover: (cardId: number, cover: string) => call<void>("set_card_cover", { cardId, cover }),
+  setCardTemplate: (cardId: number, isTemplate: boolean) => call<void>("set_card_template", { cardId, isTemplate }),
+  createFromTemplate: (templateId: number, listId: number, top: boolean) => call<number>("create_from_template", { templateId, listId, top }),
+  attachmentImage: (id: number) => call<string>("attachment_image", { id }),
   updateBoardLayout: (id: number, background: string, defaultView: string, listWidth: number) =>
     call<void>("update_board_layout", { id, background, defaultView, listWidth }),
   toggleStarBoard: (id: number) => call<void>("toggle_star_board", { id }),

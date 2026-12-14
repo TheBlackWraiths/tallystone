@@ -10,7 +10,11 @@ use serde_json::Value;
 use sha2::{Digest, Sha256};
 use std::path::Path;
 
-pub const KINDS: &[&str] = &["board", "list", "label", "card", "checklist", "comment", "milestone", "field"];
+pub const KINDS: &[&str] = &[
+    "board", "list", "label", "card", "checklist", "comment", "milestone", "field",
+    // Added in 0.2: older apps ignore kinds they don't know.
+    "reaction", "attachment", "time_entry",
+];
 pub const MAX_DATA_BYTES: usize = 256 * 1024;
 pub const PULL_LIMIT: i64 = 2000;
 
@@ -515,6 +519,21 @@ pub fn apply(conn: &Connection, user: &User, c: &Change) -> rusqlite::Result<Out
         return Ok(Outcome::Accepted(0));
     }
 
+    // Keep fields the sender doesn't know about (older apps send fewer fields), so
+    // an edit from an old version never erases data added by a newer one.
+    let data = match (&existing, c.deleted) {
+        (Some(e), false) if !e.deleted => match (e.data.as_object(), c.data.as_object()) {
+            (Some(old), Some(new)) => {
+                let mut merged = old.clone();
+                for (k, v) in new {
+                    merged.insert(k.clone(), v.clone());
+                }
+                serde_json::to_string(&merged).unwrap_or(data)
+            }
+            _ => data,
+        },
+        _ => data,
+    };
     let rev = next_rev(conn)?;
     conn.execute(
         "INSERT INTO entities (kind, uid, board_uid, data, updated_at, rev, deleted, created_by, updated_by) \

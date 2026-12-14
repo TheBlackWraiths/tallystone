@@ -458,21 +458,51 @@ function ArchivedModal({ boardId, onClose }: { boardId: number; onClose: () => v
     load();
     s.reloadBoard();
   };
+  const [q, setQ] = useState("");
+  const match = (t: string) => t.toLowerCase().includes(q.trim().toLowerCase());
+  const shownLists = lists.filter((l) => match(l.name));
+  const shownCards = (cards ?? []).filter((c) => match(c.title) || match(listName(c.listId)));
+  const total = (cards?.length ?? 0) + lists.length;
   return (
     <Modal open onClose={onClose} title="Archived items" width="max-w-lg">
+      {total > 0 && (
+        <div className="flex items-center gap-2 border-b border-line px-4 py-2.5">
+          <Input value={q} onChange={(e) => setQ(e.target.value)} placeholder={`Search ${total} archived item${total === 1 ? "" : "s"}…`} className="flex-1" autoFocus />
+          {shownCards.length > 1 && (
+            <Button size="sm" icon={RotateCcw} onClick={() => after(async () => { for (const c of shownCards) await api.archiveCard(c.id, false); })}>
+              Restore {shownCards.length}
+            </Button>
+          )}
+        </div>
+      )}
       <div className="max-h-[60vh] overflow-y-auto p-2">
-        {cards && cards.length === 0 && lists.length === 0 && (
+        {cards && total === 0 && (
           <EmptyState icon={Archive} title="Nothing archived" description="Cards and lists you archive appear here so you can restore them later." />
         )}
-        {lists.length > 0 && <MenuLabel>Lists</MenuLabel>}
-        {lists.map((l) => (
-          <div key={`l${l.id}`} className="flex items-center gap-2 rounded-md px-3 py-2 hover:bg-hover/50">
+        {total > 0 && shownLists.length + shownCards.length === 0 && <p className="px-3 py-6 text-center text-[13px] text-muted">No archived items match “{q}”.</p>}
+        {shownLists.length > 0 && <MenuLabel>Lists</MenuLabel>}
+        {shownLists.map((l) => (
+          <div key={`l${l.id}`} className="group flex items-center gap-2 rounded-md px-3 py-2 hover:bg-hover/50">
             <div className="min-w-0 flex-1 truncate text-[13px] font-medium">{l.name}</div>
             <Button size="sm" icon={RotateCcw} onClick={() => after(() => api.archiveList(l.id, false))}>Restore</Button>
+            <IconButton
+              icon={Trash2}
+              label="Delete permanently"
+              className="h-7 w-7"
+              size={14}
+              onClick={() =>
+                s.ask({
+                  title: "Delete list",
+                  message: `"${l.name}" and every card in it will be permanently deleted.`,
+                  action: "Delete",
+                  onConfirm: () => after(() => api.deleteList(l.id)),
+                })
+              }
+            />
           </div>
         ))}
-        {cards && cards.length > 0 && <MenuLabel>Cards</MenuLabel>}
-        {cards?.map((c) => (
+        {shownCards.length > 0 && <MenuLabel>Cards</MenuLabel>}
+        {shownCards.map((c) => (
           <div key={c.id} className="flex items-center gap-2 rounded-md px-3 py-2 hover:bg-hover/50">
             <div className="min-w-0 flex-1">
               <div className="truncate text-[13px]">{c.title}</div>

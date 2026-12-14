@@ -354,6 +354,7 @@ pub fn open_attachment(app: AppHandle, db: State<'_, Db>, id: i64) -> AppResult<
 pub fn delete_attachment(db: State<'_, Db>, id: i64) -> AppResult<()> {
     let conn = db.conn()?;
     db::remove_attachment_files(&conn, "a.id = ?1", [id])?;
+    conn.execute("UPDATE cards SET cover = '' WHERE cover = ?1", [format!("image:{id}")])?;
     conn.execute("DELETE FROM attachments WHERE id = ?1", [id])?;
     Ok(())
 }

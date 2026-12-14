@@ -273,11 +273,12 @@ fn uids(conn: &Connection, sql: &str, id: i64) -> AppResult<Vec<String>> {
 fn payload(conn: &Connection, kind: &str, id: i64) -> AppResult<Value> {
     Ok(match kind {
         "board" => conn.query_row(
-            "SELECT name, description, background, archived, default_view, list_width FROM boards WHERE id = ?1",
+            "SELECT name, description, background, archived, default_view, list_width, wallpaper, label_style, card_aging FROM boards WHERE id = ?1",
             [id],
             |r| {
                 Ok(json!({ "name": r.get::<_, String>(0)?, "description": r.get::<_, String>(1)?, "background": r.get::<_, String>(2)?,
-                    "archived": r.get::<_, bool>(3)?, "defaultView": r.get::<_, String>(4)?, "listWidth": r.get::<_, i64>(5)? }))
+                    "archived": r.get::<_, bool>(3)?, "defaultView": r.get::<_, String>(4)?, "listWidth": r.get::<_, i64>(5)?,
+                    "wallpaper": r.get::<_, String>(6)?, "labelStyle": r.get::<_, String>(7)?, "cardAging": r.get::<_, bool>(8)? }))
             },
         )?,
         "list" => conn.query_row(
@@ -300,7 +301,7 @@ fn payload(conn: &Connection, kind: &str, id: i64) -> AppResult<Value> {
         "card" => {
             let (list_id, milestone_id, mut v) = conn.query_row(
                 "SELECT list_id, milestone_id, title, description, priority, due_date, start_date, completed, completed_at, archived, \
-                 position, estimate, recurrence, created_at FROM cards WHERE id = ?1",
+                 position, estimate, recurrence, created_at, cover, is_template FROM cards WHERE id = ?1",
                 [id],
                 |r| {
                     Ok((
@@ -310,10 +311,11 @@ fn payload(conn: &Connection, kind: &str, id: i64) -> AppResult<Value> {
                             "dueDate": r.get::<_, Option<String>>(5)?, "startDate": r.get::<_, Option<String>>(6)?,
                             "completed": r.get::<_, bool>(7)?, "completedAt": r.get::<_, Option<i64>>(8)?, "archived": r.get::<_, bool>(9)?,
                             "position": r.get::<_, i64>(10)?, "estimate": r.get::<_, i64>(11)?, "recurrence": r.get::<_, String>(12)?,
-                            "createdAt": r.get::<_, i64>(13)? }),
+                            "createdAt": r.get::<_, i64>(13)?, "isTemplate": r.get::<_, bool>(15)? }),
                     ))
                 },
             )?;
+            v["cover"] = json!(cover_out(conn, &conn.query_row("SELECT cover FROM cards WHERE id = ?1", [id], |r| r.get::<_, String>(0))?)?);
             v["listUid"] = uid_of(conn, "lists", Some(list_id))?;
             v["milestoneUid"] = uid_of(conn, "milestones", milestone_id)?;
             v["labelUids"] = json!(uids(conn, "SELECT l.uid FROM card_labels cl JOIN labels l ON l.id = cl.label_id WHERE cl.card_id = ?1", id)?);
@@ -480,6 +482,16 @@ fn apply_one(conn: &Connection, e: &Value, unlinked: &mut Vec<i64>) -> AppResult
                 params![s(d, "name"), s(d, "description"), s(d, "background"), b(d, "archived"),
                     os(d, "defaultView").unwrap_or_else(|| "kanban".into()), d["listWidth"].as_i64().unwrap_or(272), board_id],
             )?;
+            // Fields added in 0.2; older apps don't send them, so only apply what's present.
+            if let Some(w) = d["wallpaper"].as_str() {
+                conn.execute("UPDATE boards SET wallpaper = ?1 WHERE id = ?2", params![w, board_id])?;
+            }
+            if let Some(v) = d["labelStyle"].as_str() {
+                conn.execute("UPDATE boards SET label_style = ?1 WHERE id = ?2", params![v, board_id])?;
+            }
+            if let Some(v) = d["cardAging"].as_bool() {
+                conn.execute("UPDATE boards SET card_aging = ?1 WHERE id = ?2", params![v, board_id])?;
+            }
             board_id
         }
         "list" => match existing {
@@ -561,6 +573,14 @@ fn apply_one(conn: &Connection, e: &Value, unlinked: &mut Vec<i64>) -> AppResult
                     conn.last_insert_rowid()
                 }
             };
+            if let Some(v) = d["isTemplate"].as_bool() {
+                conn.execute("UPDATE cards SET is_template = ?1 WHERE id = ?2", params![v, id])?;
+            }
+            if let Some(c) = d["cover"].as_str() {
+                if let Some(local) = cover_in(conn, c)? {
+                    conn.execute("UPDATE cards SET cover = ?1 WHERE id = ?2", params![local, id])?;
+                }
+            }
             conn.execute("DELETE FROM card_labels WHERE card_id = ?1", [id])?;
             for l in d["labelUids"].as_array().into_iter().flatten() {
                 if let Some(lid) = id_by_uid(conn, "labels", l)? {
@@ -804,6 +824,25 @@ fn auto_add_boards(conn: &Connection, shared: &Value) -> AppResult<Vec<i64>> {
         }
     }
     Ok(added)
+}
+
+/// Card cover as sent to the community: image covers refer to the attachment's
+/// global id (local ids differ between computers).
+fn cover_out(conn: &Connection, cover: &str) -> AppResult<String> {
+    if let Some(id) = cover.strip_prefix("image:").and_then(|v| v.parse::<i64>().ok()) {
+        let uid: Option<String> = conn.query_row("SELECT uid FROM attachments WHERE id = ?1", [id], |r| r.get(0)).optional()?.flatten();
+        return Ok(uid.map(|u| format!("image:{u}")).unwrap_or_default());
+    }
+    Ok(cover.to_string())
+}
+
+/// Incoming cover mapped to local ids. None = refers to an attachment we don't have yet.
+fn cover_in(conn: &Connection, cover: &str) -> AppResult<Option<String>> {
+    if let Some(uid) = cover.strip_prefix("image:") {
+        let id: Option<i64> = conn.query_row("SELECT id FROM attachments WHERE uid = ?1", [uid], |r| r.get(0)).optional()?;
+        return Ok(id.map(|i| format!("image:{i}")));
+    }
+    Ok(Some(cover.to_string()))
 }
 
 pub fn forget_board(conn: &Connection, board_id: i64) -> AppResult<()> {

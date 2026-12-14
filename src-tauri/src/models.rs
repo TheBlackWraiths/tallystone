@@ -41,11 +41,18 @@ pub struct Board {
     pub archived: bool,
     pub default_view: String,
     pub list_width: i64,
+    /// Blob hash of the wallpaper image ("" for none).
+    pub wallpaper: String,
+    /// "subtle" or "solid" label chips.
+    pub label_style: String,
+    pub card_aging: bool,
+    /// Kanban swimlanes: "", "member", "priority" or "label".
+    pub swimlanes: String,
 }
 
 impl Board {
     pub const COLS: &'static str = "id, workspace_id, name, description, position, starred, created_at, updated_at, \
-        background, archived, default_view, list_width";
+        background, archived, default_view, list_width, wallpaper, label_style, card_aging, swimlanes";
     pub fn from_row(r: &Row) -> rusqlite::Result<Self> {
         Ok(Board {
             id: r.get(0)?,
@@ -60,6 +67,10 @@ impl Board {
             archived: r.get(9)?,
             default_view: r.get(10)?,
             list_width: r.get(11)?,
+            wallpaper: r.get(12)?,
+            label_style: r.get(13)?,
+            card_aging: r.get(14)?,
+            swimlanes: r.get(15)?,
         })
     }
 }
@@ -122,6 +133,11 @@ pub struct Card {
     pub blocked_by: i64,
     pub label_ids: Vec<i64>,
     pub member_ids: Vec<i64>,
+    /// Color name, "image:<attachment id>", or "".
+    pub cover: String,
+    pub is_template: bool,
+    pub remind_at: Option<i64>,
+    pub snoozed_until: Option<i64>,
 }
 
 impl Card {
@@ -134,7 +150,8 @@ impl Card {
         (SELECT COUNT(*) FROM comments m WHERE m.card_id = c.id), \
         (SELECT COALESCE(SUM(t.ended_at - t.started_at), 0) / 60000 FROM time_entries t WHERE t.card_id = c.id AND t.ended_at IS NOT NULL), \
         (SELECT t.started_at FROM time_entries t WHERE t.card_id = c.id AND t.ended_at IS NULL LIMIT 1), \
-        (SELECT COUNT(*) FROM card_dependencies d JOIN cards x ON x.id = d.depends_on_id WHERE d.card_id = c.id AND x.completed = 0) \
+        (SELECT COUNT(*) FROM card_dependencies d JOIN cards x ON x.id = d.depends_on_id WHERE d.card_id = c.id AND x.completed = 0), \
+        c.cover, c.is_template, c.remind_at, c.snoozed_until \
         FROM cards c JOIN lists l ON l.id = c.list_id";
     pub fn from_row(r: &Row) -> rusqlite::Result<Self> {
         Ok(Card {
@@ -164,6 +181,10 @@ impl Card {
             blocked_by: r.get(23)?,
             label_ids: Vec::new(),
             member_ids: Vec::new(),
+            cover: r.get(24)?,
+            is_template: r.get(25)?,
+            remind_at: r.get(26)?,
+            snoozed_until: r.get(27)?,
         })
     }
 }

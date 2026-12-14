@@ -258,7 +258,8 @@ CREATE INDEX IF NOT EXISTS idx_cards_due ON cards(due_date);
 "#;
 
 /// Tables that sync with a community server: (table, entity kind, columns whose change marks a row dirty).
-pub const SYNC_TABLES: &[(&str, &str, &str)] = &[
+/// Synced columns as of schema v3. Frozen: v3 triggers must only name columns that exist then.
+const SYNC_TABLES_V3: &[(&str, &str, &str)] = &[
     ("boards", "board", "name, description, background, archived, default_view, list_width"),
     ("lists", "list", "name, position, wip_limit, archived, color, is_done, board_id"),
     ("labels", "label", "name, color"),
@@ -268,6 +269,57 @@ pub const SYNC_TABLES: &[(&str, &str, &str)] = &[
     ("milestones", "milestone", "name, due_date, completed"),
     ("custom_fields", "field", "name, kind, options, position"),
 ];
+
+/// Synced tables, their kind and the columns whose changes are pushed.
+pub const SYNC_TABLES: &[(&str, &str, &str)] = &[
+    ("boards", "board", "name, description, background, archived, default_view, list_width, wallpaper, label_style, card_aging"),
+    ("lists", "list", "name, position, wip_limit, archived, color, is_done, board_id"),
+    ("labels", "label", "name, color"),
+    ("cards", "card", "list_id, title, description, priority, due_date, completed, archived, position, start_date, estimate, recurrence, milestone_id, completed_at, cover, is_template"),
+    ("checklist_items", "checklist", "text, done, position, parent_id, card_id"),
+    ("comments", "comment", "body"),
+    ("milestones", "milestone", "name, due_date, completed"),
+    ("custom_fields", "field", "name, kind, options, position"),
+];
+
+/// Trigger that marks a row dirty when one of its synced columns changes.
+fn upd_trigger(t: &str, cols: &str) -> String {
+    let active = "(SELECT applying FROM sync_ctl WHERE id = 1) = 0";
+    format!(
+        "CREATE TRIGGER IF NOT EXISTS sync_{t}_upd AFTER UPDATE OF {cols} ON {t} WHEN {active} BEGIN
+           UPDATE sync_ctl SET seq = seq + 1 WHERE id = 1;
+           UPDATE {t} SET sync_dirty = (SELECT seq FROM sync_ctl WHERE id = 1), sync_at = {NOW_MS} WHERE id = NEW.id;
+         END;"
+    )
+}
+
+/// v5: card covers and templates, reminders, board wallpaper and display options.
+fn migration_v5() -> String {
+    let mut sql = String::from(
+        "ALTER TABLE boards ADD COLUMN wallpaper TEXT NOT NULL DEFAULT '';
+         ALTER TABLE boards ADD COLUMN label_style TEXT NOT NULL DEFAULT 'subtle';
+         ALTER TABLE boards ADD COLUMN card_aging INTEGER NOT NULL DEFAULT 0;
+         ALTER TABLE boards ADD COLUMN swimlanes TEXT NOT NULL DEFAULT '';
+         ALTER TABLE cards ADD COLUMN cover TEXT NOT NULL DEFAULT '';
+         ALTER TABLE cards ADD COLUMN is_template INTEGER NOT NULL DEFAULT 0;
+         ALTER TABLE cards ADD COLUMN remind_at INTEGER;
+         ALTER TABLE cards ADD COLUMN snoozed_until INTEGER;
+         ALTER TABLE attachments ADD COLUMN uid TEXT;
+         ALTER TABLE attachments ADD COLUMN blob TEXT NOT NULL DEFAULT '';
+         ALTER TABLE attachments ADD COLUMN mime TEXT NOT NULL DEFAULT '';
+         UPDATE attachments SET uid = lower(hex(randomblob(16)));
+         CREATE UNIQUE INDEX IF NOT EXISTS idx_attachments_uid ON attachments(uid);
+         CREATE TRIGGER IF NOT EXISTS attachments_uid AFTER INSERT ON attachments WHEN NEW.uid IS NULL BEGIN
+           UPDATE attachments SET uid = lower(hex(randomblob(16))) WHERE id = NEW.id;
+         END;
+        ",
+    );
+    for t in ["boards", "cards"] {
+        let cols = SYNC_TABLES.iter().find(|(x, _, _)| *x == t).unwrap().2;
+        sql += &format!("DROP TRIGGER IF EXISTS sync_{t}_upd;\n{}\n", upd_trigger(t, cols));
+    }
+    sql
+}
 
 const NOW_MS: &str = "CAST((julianday('now') - 2440587.5) * 86400000 AS INTEGER)";
 
@@ -292,7 +344,7 @@ fn migration_v3() -> String {
             "UPDATE {table} SET sync_dirty = (SELECT seq FROM sync_ctl WHERE id = 1), sync_at = {NOW_MS} WHERE id = {id_expr};"
         )
     };
-    for (t, kind, cols) in SYNC_TABLES {
+    for (t, kind, cols) in SYNC_TABLES_V3 {
         sql += &format!(
             "ALTER TABLE {t} ADD COLUMN uid TEXT;
              ALTER TABLE {t} ADD COLUMN sync_dirty INTEGER NOT NULL DEFAULT 0;
@@ -358,7 +410,7 @@ CREATE INDEX IF NOT EXISTS idx_deliveries_hook ON webhook_deliveries(webhook_id,
 UPDATE settings SET value = 'dark' WHERE key = 'theme' AND value = 'slate';
 "#;
 
-pub const SCHEMA_VERSION: i64 = 4;
+pub const SCHEMA_VERSION: i64 = 5;
 
 pub fn open(path: &Path) -> AppResult<Connection> {
     let conn = Connection::open(path)?;
@@ -408,6 +460,12 @@ pub fn migrate(conn: &Connection) -> AppResult<()> {
         let tx = conn.unchecked_transaction()?;
         tx.execute_batch(MIGRATION_V4)?;
         tx.execute_batch("PRAGMA user_version = 4")?;
+        tx.commit()?;
+    }
+    if version < 5 {
+        let tx = conn.unchecked_transaction()?;
+        tx.execute_batch(&migration_v5())?;
+        tx.execute_batch("PRAGMA user_version = 5")?;
         tx.commit()?;
     }
     // First run: add the welcome workspace once the schema is complete.

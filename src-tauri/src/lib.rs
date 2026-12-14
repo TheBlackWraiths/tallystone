@@ -1,5 +1,6 @@
 mod api;
 mod automation;
+mod blobs;
 mod commands;
 mod db;
 mod error;
@@ -11,7 +12,7 @@ mod webhooks;
 
 use api::*;
 use automation::*;
-use commands::{analytics::*, board::*, data::*, dev::*, extras::*, people::*, workspace::*};
+use commands::{analytics::*, board::*, data::*, dev::*, extras::*, look::*, people::*, workspace::*};
 use std::sync::Mutex;
 use tauri::Manager;
 use sync::*;
@@ -85,6 +86,8 @@ pub fn run() {
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
+            // board look, covers, templates
+            set_board_wallpaper, get_blob, update_board_display, set_card_cover, set_card_template, create_from_template, attachment_image,
             // workspaces & boards
             list_workspaces, create_workspace, rename_workspace, update_workspace, toggle_star_workspace, delete_workspace,
             list_boards, create_board, update_board, update_board_layout, toggle_star_board, archive_board, duplicate_board,

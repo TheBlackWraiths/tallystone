@@ -16,6 +16,8 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { api, type Card, type List } from "../../lib/api";
 import { matchesFilters, useCanEdit, useStore } from "../../lib/store";
 import { BOARD_BACKGROUNDS, BOARD_BACKGROUNDS_LIGHT } from "../../lib/utils";
+import { blobUrl, useImage } from "../../lib/images";
+import { SwimlaneView } from "./Swimlanes";
 import { CalendarView } from "./views/CalendarView";
 import { DashboardView } from "./views/DashboardView";
 import { ListView } from "./views/ListView";
@@ -43,6 +45,8 @@ export function BoardView() {
   const boardSettings = useStore((s) => s.boardSettings);
   const light = theme === "light" || (theme === "system" && window.matchMedia("(prefers-color-scheme: light)").matches);
   const bg = (light ? BOARD_BACKGROUNDS_LIGHT : BOARD_BACKGROUNDS)[data.board.background] || undefined;
+  const wp = data.board.wallpaper;
+  const wallpaper = useImage(wp ? () => blobUrl(wp) : null, wp);
   const body =
     view === "table" ? <TableView /> :
     view === "calendar" ? <CalendarView /> :
@@ -50,12 +54,17 @@ export function BoardView() {
     view === "list" ? <ListView /> :
     view === "dashboard" ? <DashboardView /> :
     view === "workload" ? <WorkloadView /> :
+    data.board.swimlanes ? <SwimlaneView /> :
     <KanbanView />;
   return (
     <div className="flex min-h-0 flex-1 flex-col">
       <BoardToolbar />
-      <div className="flex min-h-0 flex-1" style={{ background: bg }}>
-        <div className="flex min-w-0 flex-1 flex-col">{body}</div>
+      <div
+        className="relative flex min-h-0 flex-1"
+        style={wallpaper ? { backgroundImage: `url(${wallpaper})`, backgroundSize: "cover", backgroundPosition: "center" } : { background: bg }}
+      >
+        {wallpaper && <div className="anim-fade pointer-events-none absolute inset-0 bg-gradient-to-b from-black/25 to-black/5" />}
+        <div className="relative flex min-w-0 flex-1 flex-col">{body}</div>
         {activityOpen && <ActivityPanel boardId={data.board.id} />}
       </div>
       {boardSettings && <BoardSettings />}

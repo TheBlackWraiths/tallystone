@@ -3,6 +3,7 @@ import {
   Activity as ActivityIcon, AlignLeft, Archive, ArrowRight, Ban, Bold, CalendarDays, CalendarPlus, Check, CheckCircle2,
   Circle, Clock, Code, Copy, CornerDownRight, Diamond, File, Italic, Link2, List as ListIcon, ListChecks, MessageSquare,
   Paperclip, Pencil, Play, Plus, Repeat, Square, SquareStack, Tag, Timer, Trash2, Users, X, Heading, ListTodo, SlidersHorizontal,
+  PanelTop, LayoutTemplate,
 } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { api, type CardDetail, type CardPatch, type CardRef, type ChecklistItem, type CustomField, type Label } from "../lib/api";
@@ -10,8 +11,9 @@ import { Markdown, toggleTaskLine } from "../lib/markdown";
 import { useCanEdit, useStore } from "../lib/store";
 import {
   cn, DUE_STYLES, dueState, errMsg, formatClock, formatMinutes, formatSize, LABEL_COLORS, labelColor, parseDuration,
-  PRIORITIES, RECURRENCES, timeAgo, todayStr,
+  PRIORITIES, RECURRENCES, SWATCH_NAMES, swatch, timeAgo, todayStr,
 } from "../lib/utils";
+import { attachmentUrl, useImage } from "../lib/images";
 import { ActivityItem } from "./ActivityPanel";
 import { PriorityBars } from "./board/CardItem";
 import { Avatar, Button, IconButton, Input, MenuItem, MenuSeparator, Popover, Select, Tabs, Textarea } from "./ui";
@@ -87,6 +89,7 @@ export function CardModal() {
           <div className="h-64" />
         ) : (
           <>
+            <CoverBanner cover={card.cover} />
             <div className="flex items-start gap-3 border-b border-line px-6 pb-4 pt-5">
               <button
                 disabled={!canEdit}
@@ -272,6 +275,15 @@ export function CardModal() {
                         );
                       })}
                     </Popover>
+                    <Popover width="w-60" align="right" trigger={({ toggle }) => <SideButton icon={PanelTop} onClick={toggle}>Cover</SideButton>}>
+                      {(closeP) => (
+                        <CoverPicker
+                          cover={card.cover}
+                          images={d.attachments.filter((a) => IMAGE_EXT.test(a.name))}
+                          onPick={(c) => { closeP(); act(() => api.setCardCover(card.id, c)); }}
+                        />
+                      )}
+                    </Popover>
                     <Popover width="w-44" align="right" trigger={({ toggle }) => <SideButton icon={PriorityIcon} onClick={toggle}>Priority</SideButton>}>
                       {(closeP) =>
                         PRIORITIES.map((p, i) => (
@@ -324,6 +336,9 @@ export function CardModal() {
                       }}
                     >
                       Duplicate
+                    </SideButton>
+                    <SideButton icon={LayoutTemplate} onClick={() => act(() => api.setCardTemplate(card.id, !card.isTemplate)).then(() => s.notify(card.isTemplate ? "No longer a template" : "Saved as a template: pick it from “Add card” in any list"))}>
+                      {card.isTemplate ? "Stop using as template" : "Make template"}
                     </SideButton>
                     <SideButton icon={Archive} onClick={() => (card.archived ? act(() => api.archiveCard(card.id, false)) : s.archiveCard(card))}>
                       {card.archived ? "Restore" : "Archive"}
@@ -867,6 +882,47 @@ function Section({ icon: Icon, title, aside, children }: { icon: React.ElementTy
       </div>
       <div className="pl-[23px]">{children}</div>
     </section>
+  );
+}
+
+const IMAGE_EXT = /\.(png|jpe?g|gif|webp)$/i;
+
+function CoverBanner({ cover }: { cover: string }) {
+  const img = cover.startsWith("image:") ? Number(cover.slice(6)) : null;
+  const src = useImage(img ? () => attachmentUrl(img) : null, cover);
+  if (!cover) return null;
+  if (img) return src ? <img src={src} alt="" className="anim-fade h-44 w-full rounded-t-xl object-cover" /> : <div className="shimmer h-44 w-full rounded-t-xl" />;
+  return <div className={cn("h-16 w-full rounded-t-xl", swatch(cover))} />;
+}
+
+function CoverThumb({ id, active, onClick }: { id: number; active: boolean; onClick: () => void }) {
+  const src = useImage(() => attachmentUrl(id), `a${id}`);
+  return (
+    <button onClick={onClick} className={cn("h-12 overflow-hidden rounded-md border-2", active ? "border-fg" : "border-transparent hover:border-line-strong")}>
+      {src ? <img src={src} alt="" className="h-full w-full object-cover" /> : <div className="shimmer h-full w-full" />}
+    </button>
+  );
+}
+
+function CoverPicker({ cover, images, onPick }: { cover: string; images: { id: number; name: string }[]; onPick: (c: string) => void }) {
+  return (
+    <div className="space-y-2.5 p-2">
+      <div className="text-[11px] font-semibold uppercase tracking-wide text-subtle">Color</div>
+      <div className="grid grid-cols-4 gap-1.5">
+        {SWATCH_NAMES.map((c) => (
+          <button key={c} title={c} onClick={() => onPick(c)} className={cn("h-8 rounded-md border-2", swatch(c), cover === c ? "border-fg" : "border-transparent")} />
+        ))}
+      </div>
+      <div className="text-[11px] font-semibold uppercase tracking-wide text-subtle">Image</div>
+      {images.length === 0 ? (
+        <p className="text-xs text-muted">Attach a picture to this card to use it as the cover.</p>
+      ) : (
+        <div className="grid grid-cols-3 gap-1.5">
+          {images.map((a) => <CoverThumb key={a.id} id={a.id} active={cover === `image:${a.id}`} onClick={() => onPick(`image:${a.id}`)} />)}
+        </div>
+      )}
+      {cover && <Button size="sm" variant="ghost" className="w-full" onClick={() => onPick("")}>Remove cover</Button>}
+    </div>
   );
 }
 
