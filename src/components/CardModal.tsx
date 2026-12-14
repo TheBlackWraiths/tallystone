@@ -126,7 +126,7 @@ export function CardModal() {
                         <div className="flex flex-wrap gap-1.5">
                           {members.filter((m) => card.memberIds.includes(m.member.id)).map((m) => (
                             <span key={m.member.id} className="inline-flex items-center gap-1.5 rounded-full bg-hover py-0.5 pl-0.5 pr-2 text-xs">
-                              <Avatar name={m.member.name} color={m.member.color} size={18} />
+                              <Avatar name={m.member.name} color={m.member.color} src={m.member.avatar || undefined} size={18} />
                               {m.member.name}
                             </span>
                           ))}
@@ -264,7 +264,7 @@ export function CardModal() {
                         return (
                           <MenuItem key={m.member.id} onClick={() => act(() => api.toggleCardMember(card.id, m.member.id))} hint={on ? <Check size={13} /> : m.role === "viewer" ? "viewer" : undefined}>
                             <span className="inline-flex items-center gap-2">
-                              <Avatar name={m.member.name} color={m.member.color} size={18} />
+                              <Avatar name={m.member.name} color={m.member.color} src={m.member.avatar || undefined} size={18} />
                               {m.member.name}
                               {m.member.id === s.currentMemberId && <span className="text-subtle">(you)</span>}
                             </span>
@@ -437,7 +437,7 @@ function TimeSection({ d, act, onEstimate }: { d: CardDetail; act: (fn: () => Pr
             const m = members.find((x) => x.member.id === t.memberId)?.member;
             return (
               <div key={t.id} className="group flex h-7 items-center gap-2 text-xs text-muted">
-                {m ? <Avatar name={m.name} color={m.color} size={16} /> : <Clock size={13} />}
+                {m ? <Avatar name={m.name} color={m.color} src={m.avatar || undefined} size={16} /> : <Clock size={13} />}
                 <span className="w-16 tabular-nums text-fg">{t.endedAt ? formatMinutes(Math.round((t.endedAt - t.startedAt) / 60000)) : "running"}</span>
                 <span className="min-w-0 flex-1 truncate">{t.note}</span>
                 <span className="text-subtle">{timeAgo(t.startedAt)}</span>
@@ -687,7 +687,7 @@ function Discussion({ d, act }: { d: CardDetail; act: (fn: () => Promise<unknown
               const mine = c.memberId === s.currentMemberId;
               return (
                 <div key={c.id} className="group flex gap-2.5">
-                  {m ? <Avatar name={m.name} color={m.color} size={26} /> : <span className="h-[26px] w-[26px] rounded-full bg-hover" />}
+                  {m ? <Avatar name={m.name} color={m.color} src={m.avatar || undefined} size={26} /> : <span className="h-[26px] w-[26px] rounded-full bg-hover" />}
                   <div className="min-w-0 flex-1">
                     <div className="flex items-center gap-2 text-xs">
                       <span className="font-semibold">{m?.name ?? "Unknown"}</span>

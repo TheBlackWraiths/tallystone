@@ -255,12 +255,12 @@ pub fn board_fields(conn: &Connection, board_id: i64) -> AppResult<Vec<CustomFie
 
 pub fn workspace_members(conn: &Connection, workspace_id: i64) -> AppResult<Vec<WorkspaceMember>> {
     let mut stmt = conn.prepare(
-        "SELECT m.id, m.name, m.email, m.color, wm.role FROM workspace_members wm JOIN members m ON m.id = wm.member_id \
+        "SELECT m.id, m.name, m.email, m.color, m.avatar, m.bio, m.uid IS NOT NULL, wm.role FROM workspace_members wm JOIN members m ON m.id = wm.member_id \
          WHERE wm.workspace_id = ?1 ORDER BY CASE wm.role WHEN 'owner' THEN 0 WHEN 'admin' THEN 1 WHEN 'member' THEN 2 ELSE 3 END, m.name",
     )?;
     let rows = stmt
         .query_map([workspace_id], |r| {
-            Ok(WorkspaceMember { member: Member { id: r.get(0)?, name: r.get(1)?, email: r.get(2)?, color: r.get(3)? }, role: r.get(4)? })
+            Ok(WorkspaceMember { member: Member::from_row(r)?, role: r.get(7)? })
         })?
         .collect::<Result<Vec<_>, _>>()?;
     Ok(rows)

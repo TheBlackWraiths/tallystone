@@ -16,3 +16,7 @@ Thumbs.db
 # npm is the supported package manager; package-lock.json is the lockfile
 bun.lock
 Installers/
+
+installer/target
+installer/payload/*.exe
+installer/gen

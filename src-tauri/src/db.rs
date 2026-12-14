@@ -338,7 +338,27 @@ fn migration_v3() -> String {
     sql
 }
 
-pub const SCHEMA_VERSION: i64 = 3;
+const MIGRATION_V4: &str = r#"
+ALTER TABLE members ADD COLUMN avatar TEXT NOT NULL DEFAULT '';
+ALTER TABLE members ADD COLUMN avatar_rev INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE members ADD COLUMN bio TEXT NOT NULL DEFAULT '';
+ALTER TABLE webhooks ADD COLUMN name TEXT NOT NULL DEFAULT '';
+ALTER TABLE webhooks ADD COLUMN format TEXT NOT NULL DEFAULT 'json';
+CREATE TABLE IF NOT EXISTS webhook_deliveries (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  webhook_id INTEGER NOT NULL REFERENCES webhooks(id) ON DELETE CASCADE,
+  event TEXT NOT NULL,
+  ok INTEGER NOT NULL,
+  status TEXT NOT NULL,
+  duration_ms INTEGER NOT NULL DEFAULT 0,
+  payload TEXT NOT NULL DEFAULT '',
+  created_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_deliveries_hook ON webhook_deliveries(webhook_id, created_at);
+UPDATE settings SET value = 'dark' WHERE key = 'theme' AND value = 'slate';
+"#;
+
+pub const SCHEMA_VERSION: i64 = 4;
 
 pub fn open(path: &Path) -> AppResult<Connection> {
     let conn = Connection::open(path)?;
@@ -356,7 +376,6 @@ pub fn migrate(conn: &Connection) -> AppResult<()> {
     }
     if version < 1 {
         conn.execute_batch(SCHEMA)?;
-        seed(conn)?;
         conn.execute_batch("PRAGMA user_version = 1")?;
     }
     if version < 2 {
@@ -384,6 +403,16 @@ pub fn migrate(conn: &Connection) -> AppResult<()> {
         tx.execute_batch(&migration_v3())?;
         tx.execute_batch("PRAGMA user_version = 3")?;
         tx.commit()?;
+    }
+    if version < 4 {
+        let tx = conn.unchecked_transaction()?;
+        tx.execute_batch(MIGRATION_V4)?;
+        tx.execute_batch("PRAGMA user_version = 4")?;
+        tx.commit()?;
+    }
+    // First run: add the welcome workspace once the schema is complete.
+    if version < 1 {
+        seed(conn)?;
     }
     Ok(())
 }

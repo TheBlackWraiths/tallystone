@@ -3,7 +3,7 @@ use crate::error::{bad, AppResult};
 use crate::models::*;
 use crate::ops::{self, CardPatch};
 use rusqlite::params;
-use tauri::{AppHandle, Manager, State};
+use tauri::{AppHandle, State};
 use tauri_plugin_opener::OpenerExt;
 
 // ---------- Lists ----------
@@ -326,7 +326,7 @@ pub fn add_attachment(app: AppHandle, db: State<'_, Db>, card_id: i64, source: S
         return Err(bad("Only files can be attached"));
     }
     let name = src.file_name().map(|n| n.to_string_lossy().to_string()).ok_or_else(|| bad("Invalid file name"))?;
-    let dir = app.path().app_data_dir()?.join("attachments").join(card_id.to_string());
+    let dir = crate::data_dir(&app)?.join("attachments").join(card_id.to_string());
     std::fs::create_dir_all(&dir)?;
     let t = db::now();
     let dest = dir.join(format!("{t}_{name}"));

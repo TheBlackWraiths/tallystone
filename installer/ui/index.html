@@ -1,0 +1,281 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<title>Tallystone Setup</title>
+<style>
+  :root {
+    --app: #0d0d0d; --panel: #141414; --card: #1a1a1a; --hover: #222; --line: #262626; --line-strong: #333;
+    --fg: #f5f5f5; --muted: #a3a3a3; --subtle: #6b6b6b; --accent: #e5e5e5;
+    --ease: cubic-bezier(0.22, 1, 0.36, 1); --spring: cubic-bezier(0.34, 1.56, 0.64, 1);
+  }
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  html, body { height: 100%; background: var(--app); color: var(--fg); font: 13px/1.5 "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif; overflow: hidden; user-select: none; }
+  button { font: inherit; color: inherit; cursor: pointer; border: 0; background: none; }
+
+  .titlebar { height: 40px; display: flex; align-items: center; padding: 0 6px 0 16px; gap: 8px; border-bottom: 1px solid var(--line); background: var(--panel); }
+  .titlebar .t { flex: 1; font-size: 12px; color: var(--muted); }
+  .tb { width: 34px; height: 28px; border-radius: 6px; display: grid; place-items: center; color: var(--muted); transition: background .15s, color .15s; }
+  .tb:hover { background: var(--hover); color: var(--fg); }
+  .tb.close:hover { background: #c42b1c; color: #fff; }
+
+  .shell { display: flex; height: calc(100% - 40px); }
+  .side { width: 220px; border-right: 1px solid var(--line); background: var(--panel); padding: 24px 18px; display: flex; flex-direction: column; }
+  .brand { display: flex; align-items: center; gap: 10px; margin-bottom: 28px; }
+  .brand img { width: 34px; height: 34px; border-radius: 9px; }
+  .brand b { font-size: 15px; letter-spacing: -.01em; }
+  .brand span { display: block; font-size: 11px; color: var(--subtle); }
+  .steps { list-style: none; display: grid; gap: 4px; }
+  .steps li { display: flex; align-items: center; gap: 10px; height: 34px; padding: 0 10px; border-radius: 8px; color: var(--subtle); transition: color .3s, background .3s; position: relative; }
+  .steps li .n { width: 20px; height: 20px; border-radius: 50%; border: 1px solid var(--line-strong); display: grid; place-items: center; font-size: 10px; transition: all .35s var(--ease); }
+  .steps li.on { color: var(--fg); background: var(--hover); }
+  .steps li.on .n { border-color: var(--fg); }
+  .steps li.done { color: var(--muted); }
+  .steps li.done .n { background: var(--fg); border-color: var(--fg); color: var(--app); }
+  .side .foot { margin-top: auto; font-size: 11px; color: var(--subtle); }
+
+  .main { flex: 1; position: relative; overflow: hidden; }
+  .page { position: absolute; inset: 0; padding: 36px 40px 28px; display: flex; flex-direction: column; opacity: 0; transform: translateX(24px); pointer-events: none; transition: opacity .35s var(--ease), transform .45s var(--ease); }
+  .page.on { opacity: 1; transform: none; pointer-events: auto; }
+  .page.left { transform: translateX(-24px); }
+  h1 { font-size: 24px; font-weight: 600; letter-spacing: -.02em; }
+  .lead { color: var(--muted); margin-top: 6px; max-width: 420px; }
+  .page.on .stag > * { animation: rise .5s var(--ease) both; }
+  .page.on .stag > *:nth-child(2) { animation-delay: 60ms } .page.on .stag > *:nth-child(3) { animation-delay: 120ms } .page.on .stag > *:nth-child(4) { animation-delay: 180ms }
+  @keyframes rise { from { opacity: 0; transform: translateY(10px) } to { opacity: 1; transform: none } }
+  @keyframes pop { 0% { transform: scale(.5); opacity: 0 } 70% { transform: scale(1.1) } 100% { transform: scale(1); opacity: 1 } }
+  @keyframes draw { to { stroke-dashoffset: 0 } }
+  @keyframes shimmer { from { background-position: -200% 0 } to { background-position: 200% 0 } }
+  @keyframes float { 0%, 100% { transform: translateY(0) } 50% { transform: translateY(-4px) } }
+  @keyframes shake { 20% { transform: translateX(-5px) } 40% { transform: translateX(5px) } 60% { transform: translateX(-3px) } 80% { transform: translateX(2px) } }
+
+  .features { margin-top: 26px; display: grid; gap: 10px; }
+  .feat { display: flex; gap: 12px; align-items: flex-start; padding: 12px 14px; border: 1px solid var(--line); border-radius: 12px; background: var(--panel); transition: border-color .2s, transform .2s var(--ease); }
+  .feat:hover { border-color: var(--line-strong); transform: translateY(-1px); }
+  .feat .ic { width: 30px; height: 30px; border-radius: 8px; background: var(--card); border: 1px solid var(--line-strong); display: grid; place-items: center; flex-shrink: 0; }
+  .feat b { display: block; font-size: 13px; font-weight: 600; }
+  .feat span { color: var(--muted); font-size: 12px; }
+
+  .actions { margin-top: auto; display: flex; justify-content: flex-end; gap: 8px; padding-top: 18px; }
+  .btn { height: 34px; padding: 0 16px; border-radius: 8px; border: 1px solid var(--line-strong); background: var(--card); font-weight: 500; transition: background .15s, transform .12s var(--ease), opacity .2s; display: inline-flex; align-items: center; gap: 6px; }
+  .btn:hover { background: var(--hover); }
+  .btn:active { transform: scale(.97); }
+  .btn.primary { background: var(--fg); color: var(--app); border-color: var(--fg); }
+  .btn.primary:hover { background: #fff; }
+  .btn.ghost { border-color: transparent; background: none; color: var(--muted); }
+  .btn.ghost:hover { color: var(--fg); background: var(--hover); }
+  .btn:disabled { opacity: .4; pointer-events: none; }
+
+  .field { margin-top: 24px; }
+  .label { font-size: 12px; font-weight: 500; color: var(--muted); margin-bottom: 6px; }
+  .row { display: flex; gap: 8px; }
+  input[type=text] { flex: 1; height: 34px; border-radius: 8px; border: 1px solid var(--line-strong); background: var(--app); color: var(--fg); padding: 0 10px; font: 12px "Cascadia Mono", Consolas, monospace; outline: none; transition: border-color .15s; user-select: text; }
+  input[type=text]:focus { border-color: var(--subtle); }
+  .opts { margin-top: 18px; border: 1px solid var(--line); border-radius: 12px; background: var(--panel); }
+  .opt { display: flex; align-items: center; gap: 12px; padding: 12px 14px; border-bottom: 1px solid var(--line); cursor: pointer; }
+  .opt:last-child { border-bottom: 0; }
+  .opt div { flex: 1; } .opt b { display: block; font-weight: 500; } .opt span { font-size: 12px; color: var(--muted); }
+  .toggle { width: 36px; height: 20px; border-radius: 10px; background: var(--line-strong); position: relative; transition: background .2s; flex-shrink: 0; }
+  .toggle::after { content: ""; position: absolute; top: 2px; left: 2px; width: 16px; height: 16px; border-radius: 50%; background: #fff; transition: transform .25s var(--spring); }
+  .opt.checked .toggle { background: var(--fg); }
+  .opt.checked .toggle::after { transform: translateX(16px); background: var(--app); }
+  .note { margin-top: 14px; font-size: 11px; color: var(--subtle); }
+
+  .center { flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: center; text-align: center; }
+  .logo-big { width: 76px; height: 76px; border-radius: 20px; animation: float 3s ease-in-out infinite; box-shadow: 0 12px 40px rgba(0,0,0,.5); }
+  .bar { width: 340px; height: 6px; border-radius: 3px; background: var(--hover); margin-top: 26px; overflow: hidden; position: relative; }
+  .bar i { position: absolute; inset: 0 auto 0 0; width: 0; border-radius: 3px; background: var(--fg); transition: width .3s var(--ease); }
+  .bar i::after { content: ""; position: absolute; inset: 0; background: linear-gradient(90deg, transparent, rgba(255,255,255,.5), transparent); background-size: 200% 100%; animation: shimmer 1.3s linear infinite; }
+  .step-text { margin-top: 12px; color: var(--muted); font-size: 12px; height: 18px; transition: opacity .2s; }
+  .pct { font-variant-numeric: tabular-nums; color: var(--subtle); font-size: 11px; margin-top: 2px; }
+
+  .check { width: 76px; height: 76px; border-radius: 50%; background: rgba(16,185,129,.12); display: grid; place-items: center; animation: pop .55s var(--spring) both; }
+  .check path { stroke-dasharray: 40; stroke-dashoffset: 40; animation: draw .5s .25s var(--ease) forwards; }
+  .err { margin-top: 18px; padding: 10px 12px; border-radius: 10px; border: 1px solid rgba(244,63,94,.35); background: rgba(244,63,94,.08); color: #fda4af; font-size: 12px; max-width: 420px; animation: shake .4s; }
+  .confetti { position: absolute; inset: 0; pointer-events: none; overflow: hidden; }
+  .confetti i { position: absolute; top: -10px; width: 6px; height: 10px; border-radius: 1px; opacity: .9; animation: fall linear forwards; }
+  @keyframes fall { to { transform: translateY(520px) rotate(540deg); opacity: 0 } }
+</style>
+</head>
+<body>
+  <div class="titlebar" data-tauri-drag-region>
+    <span class="t" data-tauri-drag-region>Tallystone Setup</span>
+    <button class="tb" id="min" title="Minimize"><svg width="10" height="10"><path d="M1 5h8" stroke="currentColor" stroke-width="1.2"/></svg></button>
+    <button class="tb close" id="close" title="Close"><svg width="10" height="10"><path d="M1 1l8 8M9 1L1 9" stroke="currentColor" stroke-width="1.2"/></svg></button>
+  </div>
+  <div class="shell">
+    <aside class="side">
+      <div class="brand"><img src="icon.png" alt="" /><div><b>Tallystone</b><span id="ver">Version</span></div></div>
+      <ol class="steps" id="steps">
+        <li><span class="n">1</span>Welcome</li>
+        <li><span class="n">2</span>Options</li>
+        <li><span class="n">3</span>Install</li>
+        <li><span class="n">4</span>Done</li>
+      </ol>
+      <div class="foot">Free and open source<br />GPL-3.0</div>
+    </aside>
+    <main class="main">
+      <section class="page" data-step="0">
+        <div class="stag">
+          <h1 id="hello">Welcome to Tallystone</h1>
+          <p class="lead">Boards for projects, tasks and ideas. Everything stays on your computer, and you can share boards with friends when you want.</p>
+          <div class="features">
+            <div class="feat"><div class="ic"><svg width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.7"><rect x="1.5" y="2" width="4" height="11" rx="1"/><rect x="7" y="2" width="4" height="7" rx="1"/></svg></div><div><b>Boards, lists and cards</b><span>Calendar, timeline, table and more views of the same work.</span></div></div>
+            <div class="feat"><div class="ic"><svg width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.7"><circle cx="5" cy="5" r="2.5"/><circle cx="11" cy="10" r="2.5"/><path d="M7 6.5l2 2"/></svg></div><div><b>Share with your community</b><span>Friends anywhere can join. No servers or port forwarding.</span></div></div>
+            <div class="feat"><div class="ic"><svg width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.7"><path d="M8 2v8M4.5 6.5L8 10l3.5-3.5M3 13h10"/></svg></div><div><b>Updates itself</b><span>New versions install in place when you say so.</span></div></div>
+          </div>
+        </div>
+        <div class="actions"><button class="btn primary" id="go1">Get started <svg width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M4 2l4 4-4 4"/></svg></button></div>
+      </section>
+
+      <section class="page" data-step="1">
+        <div class="stag">
+          <h1>Choose your options</h1>
+          <p class="lead">The defaults work for most people. Installs for your account only, no admin needed.</p>
+          <div class="field">
+            <div class="label">Install folder</div>
+            <div class="row"><input type="text" id="dir" spellcheck="false" /><button class="btn" id="browse">Browse…</button></div>
+          </div>
+          <div class="opts">
+            <div class="opt checked" id="o-desktop"><div><b>Desktop shortcut</b><span>Put Tallystone on your desktop.</span></div><span class="toggle"></span></div>
+            <div class="opt checked" id="o-launch"><div><b>Open when finished</b><span>Start Tallystone right after installing.</span></div><span class="toggle"></span></div>
+          </div>
+        </div>
+        <p class="note" id="size"></p>
+        <div class="actions">
+          <button class="btn ghost" id="back1">Back</button>
+          <button class="btn primary" id="go2">Install</button>
+        </div>
+      </section>
+
+      <section class="page" data-step="2">
+        <div class="center">
+          <img class="logo-big" src="icon.png" alt="" />
+          <h1 style="margin-top:22px" id="inst-title">Installing Tallystone</h1>
+          <div class="bar"><i id="bar"></i></div>
+          <div class="step-text" id="step-text">Preparing files</div>
+          <div class="pct" id="pct">0%</div>
+          <div id="err-box"></div>
+        </div>
+        <div class="actions" id="err-actions" style="display:none">
+          <button class="btn ghost" id="back2">Change options</button>
+          <button class="btn primary" id="retry">Try again</button>
+        </div>
+      </section>
+
+      <section class="page" data-step="3">
+        <div class="confetti" id="confetti"></div>
+        <div class="center stag">
+          <div class="check"><svg width="34" height="34" fill="none" stroke="#10b981" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><path d="M8 17.5l6 6L26 11"/></svg></div>
+          <h1 style="margin-top:20px">You're all set</h1>
+          <p class="lead" style="margin-inline:auto">Tallystone is installed. Find it in the Start menu any time.</p>
+        </div>
+        <div class="actions">
+          <button class="btn ghost" id="finish">Close</button>
+          <button class="btn primary" id="open">Open Tallystone</button>
+        </div>
+      </section>
+    </main>
+  </div>
+
+<script>
+  const { invoke } = window.__TAURI__.core;
+  const { listen } = window.__TAURI__.event;
+  const win = window.__TAURI__.window.getCurrentWindow();
+  const $ = (id) => document.getElementById(id);
+  let step = 0, info = null, busy = false;
+
+  function go(n) {
+    document.querySelectorAll(".page").forEach((p) => {
+      const s = Number(p.dataset.step);
+      p.classList.toggle("on", s === n);
+      p.classList.toggle("left", s < n);
+    });
+    document.querySelectorAll("#steps li").forEach((li, i) => {
+      li.classList.toggle("on", i === n);
+      li.classList.toggle("done", i < n);
+      li.querySelector(".n").innerHTML = i < n ? '<svg width="10" height="10" fill="none" stroke="currentColor" stroke-width="2"><path d="M2 5.2l2 2L8 3"/></svg>' : String(i + 1);
+    });
+    step = n;
+  }
+
+  document.querySelectorAll(".opt").forEach((o) => o.addEventListener("click", () => o.classList.toggle("checked")));
+  $("min").onclick = () => win.minimize();
+  $("close").onclick = () => { if (!busy) win.close(); };
+  $("go1").onclick = () => go(1);
+  $("back1").onclick = () => go(0);
+  $("back2").onclick = () => go(1);
+  $("finish").onclick = () => win.close();
+  $("browse").onclick = async () => {
+    const picked = await window.__TAURI__.dialog.open({ directory: true, defaultPath: $("dir").value });
+    if (picked) $("dir").value = picked.replace(/[\\/]+$/, "") + (/tallystone$/i.test(picked) ? "" : "\\Tallystone");
+  };
+
+  function setProgress(pct, text) {
+    $("bar").style.width = Math.max(2, pct * 100) + "%";
+    $("pct").textContent = Math.round(pct * 100) + "%";
+    if (text && $("step-text").textContent !== text) $("step-text").textContent = text;
+  }
+  listen("progress", (e) => setProgress(e.payload.pct, e.payload.step));
+
+  async function install() {
+    busy = true;
+    $("err-box").innerHTML = "";
+    $("err-actions").style.display = "none";
+    $("inst-title").textContent = info.installed ? "Updating Tallystone" : "Installing Tallystone";
+    setProgress(0.02, "Preparing files");
+    go(2);
+    try {
+      await invoke("install", { dir: $("dir").value, desktop: $("o-desktop").classList.contains("checked") });
+      setProgress(1, "Done");
+      await new Promise((r) => setTimeout(r, 450));
+      go(3);
+      confetti();
+      if ($("o-launch").classList.contains("checked")) setTimeout(() => invoke("launch", { dir: $("dir").value }).then(() => setTimeout(() => win.close(), 1600)).catch(showErr), 900);
+    } catch (e) {
+      showErr(e);
+    } finally {
+      busy = false;
+    }
+  }
+  function showErr(e) {
+    $("inst-title").textContent = "Something went wrong";
+    $("err-box").innerHTML = "";
+    const d = document.createElement("div");
+    d.className = "err";
+    d.textContent = String(e);
+    $("err-box").appendChild(d);
+    $("err-actions").style.display = "flex";
+  }
+  $("go2").onclick = install;
+  $("retry").onclick = install;
+  $("open").onclick = () => invoke("launch", { dir: $("dir").value }).then(() => win.close()).catch(showErr);
+
+  function confetti() {
+    const box = $("confetti");
+    const colors = ["#f5f5f5", "#10b981", "#38bdf8", "#a78bfa", "#fbbf24", "#fb7185"];
+    for (let i = 0; i < 46; i++) {
+      const c = document.createElement("i");
+      c.style.left = Math.random() * 100 + "%";
+      c.style.background = colors[i % colors.length];
+      c.style.animationDuration = 1.4 + Math.random() * 1.4 + "s";
+      c.style.animationDelay = Math.random() * 0.4 + "s";
+      box.appendChild(c);
+    }
+    setTimeout(() => (box.innerHTML = ""), 3400);
+  }
+
+  invoke("info").then((i) => {
+    info = i;
+    $("ver").textContent = "Version " + i.version;
+    $("dir").value = i.defaultDir;
+    $("size").textContent = `Setup size ${i.sizeMb} MB.`;
+    if (i.installed) {
+      $("hello").textContent = "Update Tallystone";
+      $("go2").textContent = "Update";
+    }
+  });
+  go(0);
+</script>
+</body>
+</html>

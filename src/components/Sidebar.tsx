@@ -339,7 +339,7 @@ export function Sidebar() {
             title={collapsed ? `Signed in locally as ${me.name}` : undefined}
             className={cn("flex h-9 w-full items-center gap-2.5 rounded-md text-[13px] text-muted hover:bg-hover/60 hover:text-fg", collapsed ? "justify-center" : "px-2")}
           >
-            <Avatar name={me.name} color={me.color} size={22} className="ring-0" />
+            <Avatar name={me.name} color={me.color} src={me.avatar || undefined} size={22} className="ring-0" />
             {!collapsed && (
               <span className="min-w-0 flex-1 text-left">
                 <span className="block truncate text-fg">{me.name}</span>

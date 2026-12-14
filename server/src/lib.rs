@@ -95,6 +95,22 @@ pub fn create_invite(cfg: &Config, role: &str, uses: i64, hours: Option<i64>) ->
     store::create_invite(&conn, role, uses, hours, None).map_err(|e| e.to_string())
 }
 
+/// Sign the hosting app back in as the community's first owner (it owns the data
+/// files, so this grants nothing new). Returns a join-style response, or None if
+/// nobody has joined yet.
+pub fn host_owner_login(cfg: &Config) -> Result<Option<serde_json::Value>, String> {
+    let conn = store::open(&cfg.data_dir).map_err(|e| e.to_string())?;
+    let uid: Option<String> = conn
+        .query_row("SELECT uid FROM users WHERE role = 'owner' ORDER BY created_at LIMIT 1", [], |r| r.get(0))
+        .ok();
+    let Some(uid) = uid else { return Ok(None) };
+    let token = format!("ts_{}", store::random_hex(32));
+    conn.execute("UPDATE users SET token_hash = ?1 WHERE uid = ?2", rusqlite::params![store::hash(&token), uid]).map_err(|e| e.to_string())?;
+    let user = store::user(&conn, &uid).ok_or("owner vanished")?;
+    let name = store::meta(&conn, "name").unwrap_or_default();
+    Ok(Some(serde_json::json!({ "token": token, "user": user, "community": { "name": name }, "renamed": false })))
+}
+
 /// Start serving in background threads.
 pub fn start(cfg: &Config) -> Result<Running, String> {
     init(cfg)?;
@@ -197,6 +213,10 @@ struct JoinReq {
     name: String,
     #[serde(default)]
     color: Option<String>,
+    #[serde(default)]
+    avatar: Option<String>,
+    #[serde(default)]
+    bio: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -219,6 +239,10 @@ struct ProfileReq {
     name: Option<String>,
     #[serde(default)]
     color: Option<String>,
+    #[serde(default)]
+    avatar: Option<String>,
+    #[serde(default)]
+    bio: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -277,8 +301,14 @@ fn route(ctx: &Ctx, req: &Request, method: &Method, path: &str, body: &str) -> R
             (Method::Post, ["api", "v1", "join"]) => {
                 let r: JoinReq = parse(body)?;
                 let color = r.color.unwrap_or_else(|| "sky".into());
-                let (user, token) = store::redeem(conn, &r.invite, &r.name, &color).map_err(|e| err(400, &e))?;
-                Ok(ok(json!({ "token": token, "user": user, "community": { "name": store::community_name(conn), "version": VERSION } })))
+                let profile = store::Profile {
+                    name: &r.name,
+                    color: &color,
+                    avatar: r.avatar.as_deref().unwrap_or(""),
+                    bio: r.bio.as_deref().unwrap_or(""),
+                };
+                let (user, token, renamed) = store::redeem(conn, &r.invite, &profile).map_err(|e| err(400, &e))?;
+                Ok(ok(json!({ "token": token, "user": user, "renamed": renamed, "community": { "name": store::community_name(conn), "version": VERSION } })))
             }
             (Method::Get, ["api", "v1", "me"]) => {
                 let u = auth(conn, req)?;
@@ -288,11 +318,28 @@ fn route(ctx: &Ctx, req: &Request, method: &Method, path: &str, body: &str) -> R
                 let u = auth(conn, req)?;
                 let r: ProfileReq = parse(body)?;
                 if let Some(n) = r.name.as_deref().map(str::trim).filter(|n| !n.is_empty()) {
-                    let n: String = n.chars().take(60).collect();
+                    let n = store::clean_name(n);
+                    if store::name_taken(conn, &n, Some(&u.uid)) {
+                        return Err(err(409, "Someone in this community already uses that name"));
+                    }
                     conn.execute("UPDATE users SET name = ?1 WHERE uid = ?2", [&n, &u.uid]).map_err(db)?;
                 }
                 if let Some(c) = r.color.as_deref().filter(|c| c.len() <= 20) {
                     conn.execute("UPDATE users SET color = ?1 WHERE uid = ?2", [c, &u.uid]).map_err(db)?;
+                }
+                if let Some(b) = r.bio.as_deref() {
+                    let b: String = b.chars().take(160).collect();
+                    conn.execute("UPDATE users SET bio = ?1 WHERE uid = ?2", [&b, &u.uid]).map_err(db)?;
+                }
+                if let Some(a) = r.avatar.as_deref() {
+                    if !store::valid_avatar(a) {
+                        return Err(err(400, "Profile pictures must be an image under 300 KB"));
+                    }
+                    conn.execute(
+                        "UPDATE users SET avatar = ?1, avatar_rev = ?2 WHERE uid = ?3",
+                        rusqlite::params![a, if a.is_empty() { 0 } else { store::now() }, u.uid],
+                    )
+                    .map_err(db)?;
                 }
                 Ok(ok(json!({ "user": store::user(conn, &u.uid) })))
             }
@@ -309,6 +356,14 @@ fn route(ctx: &Ctx, req: &Request, method: &Method, path: &str, body: &str) -> R
                 }
                 store::set_meta(conn, "name", name).map_err(db)?;
                 Ok(ok(json!({ "name": name })))
+            }
+            (Method::Get, ["api", "v1", "avatars", uid]) => {
+                auth(conn, req)?;
+                let a: Option<(String, i64)> = conn
+                    .query_row("SELECT avatar, avatar_rev FROM users WHERE uid = ?1", [uid], |r| Ok((r.get(0)?, r.get(1)?)))
+                    .ok();
+                let (avatar, rev) = a.ok_or_else(|| err(404, "Member not found"))?;
+                Ok(ok(json!({ "avatar": avatar, "avatarRev": rev })))
             }
             (Method::Get, ["api", "v1", "members"]) => {
                 auth(conn, req)?;

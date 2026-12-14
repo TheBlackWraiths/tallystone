@@ -21,20 +21,6 @@
   color-scheme: dark;
 }
 
-.slate {
-  --c-app: #0b1120;
-  --c-panel: #0f172a;
-  --c-card: #172033;
-  --c-hover: #1e293b;
-  --c-line: #1e293b;
-  --c-line-strong: #334155;
-  --c-fg: #f1f5f9;
-  --c-muted: #94a3b8;
-  --c-subtle: #64748b;
-  --c-primary: #e2e8f0;
-  --c-primary-fg: #0f172a;
-}
-
 .light {
   --c-app: #fafafa;
   --c-panel: #ffffff;
@@ -110,6 +96,46 @@ input[type="date"]::-webkit-calendar-picker-indicator {
 .light input[type="date"]::-webkit-calendar-picker-indicator {
   filter: none;
 }
+
+/* ---------- Motion ---------- */
+:root {
+  --ease-out: cubic-bezier(0.22, 1, 0.36, 1);
+  --ease-spring: cubic-bezier(0.34, 1.56, 0.64, 1);
+}
+@keyframes fade-in { from { opacity: 0 } to { opacity: 1 } }
+@keyframes rise-in { from { opacity: 0; transform: translateY(8px) } to { opacity: 1; transform: none } }
+@keyframes drop-in { from { opacity: 0; transform: translateY(-6px) scale(0.98) } to { opacity: 1; transform: none } }
+@keyframes scale-in { from { opacity: 0; transform: scale(0.96) translateY(6px) } to { opacity: 1; transform: none } }
+@keyframes pop { 0% { transform: scale(0.6); opacity: 0 } 70% { transform: scale(1.12) } 100% { transform: scale(1); opacity: 1 } }
+@keyframes slide-in-right { from { opacity: 0; transform: translateX(16px) } to { opacity: 1; transform: none } }
+@keyframes shake { 0%, 100% { transform: none } 20% { transform: translateX(-4px) } 40% { transform: translateX(4px) } 60% { transform: translateX(-3px) } 80% { transform: translateX(2px) } }
+@keyframes pulse-ring { 0% { box-shadow: 0 0 0 0 color-mix(in srgb, var(--c-accent) 55%, transparent) } 100% { box-shadow: 0 0 0 8px transparent } }
+@keyframes shimmer { from { background-position: -200% 0 } to { background-position: 200% 0 } }
+@keyframes travel { 0% { left: -30%; } 100% { left: 100%; } }
+
+.anim-fade { animation: fade-in 0.18s ease-out both; }
+.anim-rise { animation: rise-in 0.32s var(--ease-out) both; }
+.anim-drop { animation: drop-in 0.16s var(--ease-out) both; transform-origin: top; }
+.anim-scale { animation: scale-in 0.22s var(--ease-out) both; }
+.anim-pop { animation: pop 0.36s var(--ease-spring) both; }
+.anim-slide { animation: slide-in-right 0.28s var(--ease-out) both; }
+.anim-shake { animation: shake 0.4s ease-in-out; }
+.anim-pulse { animation: pulse-ring 1.6s ease-out infinite; }
+.stagger > * { animation: rise-in 0.34s var(--ease-out) both; }
+.stagger > *:nth-child(2) { animation-delay: 30ms } .stagger > *:nth-child(3) { animation-delay: 60ms }
+.stagger > *:nth-child(4) { animation-delay: 90ms } .stagger > *:nth-child(5) { animation-delay: 120ms }
+.stagger > *:nth-child(6) { animation-delay: 150ms } .stagger > *:nth-child(7) { animation-delay: 180ms }
+.stagger > *:nth-child(n + 8) { animation-delay: 210ms }
+.lift { transition: transform 0.18s var(--ease-out), box-shadow 0.18s var(--ease-out), border-color 0.18s, background-color 0.18s; }
+.lift:hover { transform: translateY(-1px); }
+.press { transition: transform 0.12s var(--ease-out); }
+.press:active { transform: scale(0.97); }
+.shimmer {
+  background: linear-gradient(90deg, transparent 0%, color-mix(in srgb, var(--c-fg) 8%, transparent) 50%, transparent 100%);
+  background-size: 200% 100%;
+  animation: shimmer 1.4s linear infinite;
+}
+html.theme-fade, html.theme-fade * { transition: background-color 0.25s ease, border-color 0.25s ease, color 0.25s ease !important; }
 
 .reduce-motion *,
 .reduce-motion *::before,

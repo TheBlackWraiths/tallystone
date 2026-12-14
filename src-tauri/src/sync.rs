@@ -146,20 +146,47 @@ pub fn wake() {
 }
 
 /// Split an invite link like `https://host:7420/join/<code>` into (base url, code).
-fn parse_invite(link: &str) -> AppResult<(String, String)> {
+enum Invite {
+    /// A server reachable at an http(s) address.
+    Http { url: String, code: String },
+    /// A community hosted from someone's app, reached peer-to-peer by its id.
+    Peer { id: String, code: String },
+}
+
+/// Accepts `tallystone://<community-id>/join/<code>` (public, peer-to-peer) or
+/// `https://host/join/<code>` (self-hosted server).
+fn parse_invite(link: &str) -> AppResult<Invite> {
     let link = link.trim();
     let (base, code) = link
         .rsplit_once("/join/")
-        .ok_or_else(|| bad("Paste the full invite link, e.g. https://example.com/join/abc123"))?;
-    let base = base.trim_end_matches('/');
-    if !(base.starts_with("http://") || base.starts_with("https://")) {
-        return Err(bad("Invite links start with http:// or https://"));
-    }
+        .ok_or_else(|| bad("Paste the full invite link you were sent"))?;
     let code = code.trim_matches('/').to_string();
     if code.is_empty() {
         return Err(bad("The invite link has no code"));
     }
-    Ok((base.to_string(), code))
+    if let Some(id) = base.strip_prefix("tallystone://") {
+        let id = id.trim_matches('/').to_string();
+        if id.len() != 64 || !id.chars().all(|c| c.is_ascii_hexdigit()) {
+            return Err(bad("The invite link has an invalid community id"));
+        }
+        return Ok(Invite::Peer { id, code });
+    }
+    let base = base.trim_end_matches('/');
+    if !(base.starts_with("http://") || base.starts_with("https://")) {
+        return Err(bad("Invite links start with tallystone://, http:// or https://"));
+    }
+    Ok(Invite::Http { url: base.to_string(), code })
+}
+
+/// Open the peer tunnel and point the sync client at it.
+async fn open_peer(db: &Db, id: &str) -> AppResult<String> {
+    let port = crate::tunnel::client_start(id).await.map_err(bad)?;
+    let url = format!("http://127.0.0.1:{port}");
+    let conn = db.conn()?;
+    if meta(&conn, "token").is_some() {
+        set_meta(&conn, "url", &url)?;
+    }
+    Ok(url)
 }
 
 // ---------------------------------------------------------------------------
@@ -628,7 +655,10 @@ fn apply_members(conn: &Connection, members: &Value, me: &Value) -> AppResult<()
         let id: i64 = match conn.query_row("SELECT id FROM members WHERE uid = ?1", [uid], |r| r.get(0)).optional()? {
             Some(id) => {
                 if Some(id) != db::current_member(conn) {
-                    conn.execute("UPDATE members SET name = ?1, color = ?2 WHERE id = ?3", params![name, color, id])?;
+                    conn.execute(
+                        "UPDATE members SET name = ?1, color = ?2, bio = ?3 WHERE id = ?4",
+                        params![name, color, m["bio"].as_str().unwrap_or(""), id],
+                    )?;
                 }
                 id
             }
@@ -676,10 +706,19 @@ fn sync_once(app: &AppHandle) -> AppResult<bool> {
     let db = app.state::<Db>();
     let mut any = false;
     for _ in 0..10 {
-        let (sess, out) = {
+        let sess = {
             let conn = db.conn()?;
             let Some(sess) = session(&conn) else { return Ok(false) };
-            (sess, collect(&conn)?)
+            sess
+        };
+        if let Err(e) = push_profile(&db, &sess) {
+            if let Ok(mut st) = STATUS.lock() {
+                st.last_error = Some(format!("Profile not synced: {e}"));
+            }
+        }
+        let out = {
+            let conn = db.conn()?;
+            collect(&conn)?
         };
         let body = json!({ "boards": out.cursors, "changes": out.changes });
         let res = match http("POST", &format!("{}/api/v1/sync", sess.url), Some(&sess.token), Some(body)) {
@@ -731,6 +770,7 @@ fn sync_once(app: &AppHandle) -> AppResult<bool> {
             }
             tx.commit()?;
         }
+        let _ = fetch_avatars(&db, &sess, &res["members"]);
         if !touched.is_empty() || !unlinked.is_empty() {
             any = true;
             let _ = app.emit("community-changed", ChangedEvent { board_ids: touched.into_iter().collect(), unlinked });
@@ -752,6 +792,18 @@ pub fn start_loop(app: AppHandle) {
         let db = app.state::<Db>();
         if let Ok(conn) = db.conn() {
             let _ = conn.execute("UPDATE sync_ctl SET applying = 0 WHERE id = 1", []);
+            if let Some(peer) = meta(&conn, "peer") {
+                let handle = app.clone();
+                tauri::async_runtime::spawn(async move {
+                    let db = handle.state::<Db>();
+                    if let Err(e) = open_peer(&db, &peer).await {
+                        if let Ok(mut st) = STATUS.lock() {
+                            st.last_error = Some(e.to_string());
+                        }
+                    }
+                    wake();
+                });
+            }
             if meta(&conn, "hostEnabled").is_some() {
                 let port = meta(&conn, "hostPort").and_then(|p| p.parse().ok()).unwrap_or(7420);
                 if let Err(e) = host_start_impl(&app, &conn, port, None) {
@@ -798,6 +850,12 @@ pub struct CommunityStatus {
     last_sync: Option<i64>,
     last_error: Option<String>,
     linked_board_ids: Vec<i64>,
+    /// The server gave us a random name because ours was taken.
+    renamed: bool,
+    /// A profile name we wanted but someone else in the community uses.
+    name_taken: Option<String>,
+    /// Connected peer-to-peer (public community hosted from someone's app).
+    peer: bool,
     host: HostStatus,
 }
 
@@ -808,6 +866,8 @@ pub struct HostStatus {
     port: Option<u16>,
     lan_url: Option<String>,
     public_url: Option<String>,
+    /// Peer-to-peer id people anywhere can join through.
+    public_id: Option<String>,
 }
 
 fn lan_ip() -> Option<String> {
@@ -824,6 +884,7 @@ fn host_status(conn: &Connection) -> HostStatus {
         port,
         lan_url: port.and_then(|p| lan_ip().map(|ip| format!("http://{ip}:{p}"))),
         public_url: meta(conn, "hostPublicUrl"),
+        public_id: port.and_then(|_| crate::tunnel::host_id()),
     }
 }
 
@@ -840,6 +901,9 @@ fn status_impl(conn: &Connection) -> AppResult<CommunityStatus> {
         last_sync: st.0,
         last_error: st.1,
         linked_board_ids: db::ids(conn, "SELECT board_id FROM sync_boards", [])?,
+        renamed: meta(conn, "renamed").is_some(),
+        name_taken: meta(conn, "nameTaken"),
+        peer: meta(conn, "peer").is_some(),
         host: host_status(conn),
     })
 }
@@ -850,15 +914,97 @@ pub fn community_status(db: State<'_, Db>) -> AppResult<CommunityStatus> {
     status_impl(&conn)
 }
 
-fn my_color(conn: &Connection) -> String {
-    db::current_member(conn)
-        .and_then(|id| conn.query_row("SELECT color FROM members WHERE id = ?1", [id], |r| r.get(0)).ok())
-        .unwrap_or_else(|| "sky".into())
+/// The local profile (current member) as sent to a community.
+#[derive(Clone)]
+struct MyProfile {
+    name: String,
+    color: String,
+    avatar: String,
+    bio: String,
 }
 
-fn join_request(url: &str, code: &str, name: &str, color: &str, secs: u64) -> AppResult<Value> {
-    http_t("POST", &format!("{url}/api/v1/join"), None, Some(json!({ "invite": code, "name": name, "color": color })), secs)
+fn my_profile(conn: &Connection) -> MyProfile {
+    db::current_member(conn)
+        .and_then(|id| {
+            conn.query_row("SELECT name, color, avatar, bio FROM members WHERE id = ?1", [id], |r| {
+                Ok(MyProfile { name: r.get(0)?, color: r.get(1)?, avatar: r.get(2)?, bio: r.get(3)? })
+            })
+            .ok()
+        })
+        .unwrap_or(MyProfile { name: "Member".into(), color: "sky".into(), avatar: String::new(), bio: String::new() })
+}
+
+fn join_request(url: &str, code: &str, name: &str, p: &MyProfile, secs: u64) -> AppResult<Value> {
+    let body = json!({ "invite": code, "name": name, "color": p.color, "avatar": p.avatar, "bio": p.bio });
+    http_t("POST", &format!("{url}/api/v1/join"), None, Some(body), secs)
         .map_err(|e| bad(e.to_string().trim_start_matches("UNAUTHORIZED: ").to_string()))
+}
+
+/// Push local profile edits (name, color, picture, bio) to the community.
+fn push_profile(db: &Db, sess: &Session) -> AppResult<()> {
+    let p = {
+        let conn = db.conn()?;
+        if meta(&conn, "profileDirty").is_none() {
+            return Ok(());
+        }
+        my_profile(&conn)
+    };
+    let url = format!("{}/api/v1/me", sess.url);
+    let full = json!({ "name": p.name, "color": p.color, "avatar": p.avatar, "bio": p.bio });
+    let res = match http("PATCH", &url, Some(&sess.token), Some(full)) {
+        Err(AppError::Msg(m)) if m.contains("already uses that name") => {
+            // Keep the community name; sync everything else.
+            let conn = db.conn()?;
+            set_meta(&conn, "nameTaken", &p.name)?;
+            drop(conn);
+            http("PATCH", &url, Some(&sess.token), Some(json!({ "color": p.color, "avatar": p.avatar, "bio": p.bio })))?
+        }
+        r => {
+            let v = r?;
+            let conn = db.conn()?;
+            del_meta(&conn, "nameTaken")?;
+            del_meta(&conn, "renamed")?;
+            v
+        }
+    };
+    let conn = db.conn()?;
+    if let Some(n) = res["user"]["name"].as_str() {
+        set_meta(&conn, "userName", n)?;
+    }
+    del_meta(&conn, "profileDirty")?;
+    Ok(())
+}
+
+/// Download pictures of members whose avatar changed since we last fetched it.
+fn fetch_avatars(db: &Db, sess: &Session, members: &Value) -> AppResult<()> {
+    let wanted: Vec<(String, i64)> = {
+        let conn = db.conn()?;
+        let me = meta(&conn, "userUid").unwrap_or_default();
+        members
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|m| Some((m["uid"].as_str()?.to_string(), m["avatarRev"].as_i64().unwrap_or(0))))
+            .filter(|(uid, rev)| {
+                *uid != me
+                    && conn
+                        .query_row("SELECT avatar_rev FROM members WHERE uid = ?1", [uid], |r| r.get::<_, i64>(0))
+                        .map(|local| local != *rev)
+                        .unwrap_or(false)
+            })
+            .collect()
+    };
+    for (uid, rev) in wanted {
+        let avatar = if rev == 0 {
+            String::new()
+        } else {
+            let v = http("GET", &format!("{}/api/v1/avatars/{uid}", sess.url), Some(&sess.token), None)?;
+            v["avatar"].as_str().unwrap_or("").to_string()
+        };
+        let conn = db.conn()?;
+        conn.execute("UPDATE members SET avatar = ?1, avatar_rev = ?2 WHERE uid = ?3", params![avatar, rev, uid])?;
+    }
+    Ok(())
 }
 
 fn save_connection(conn: &Connection, url: &str, res: &Value) -> AppResult<()> {
@@ -874,6 +1020,12 @@ fn save_connection(conn: &Connection, url: &str, res: &Value) -> AppResult<()> {
     set_meta(conn, "token", token)?;
     set_meta(conn, "communityName", res["community"]["name"].as_str().unwrap_or("Community"))?;
     set_meta(conn, "userUid", res["user"]["uid"].as_str().unwrap_or(""))?;
+    set_meta(conn, "userName", res["user"]["name"].as_str().unwrap_or(""))?;
+    if res["renamed"].as_bool().unwrap_or(false) {
+        set_meta(conn, "renamed", "1")?;
+    } else {
+        del_meta(conn, "renamed")?;
+    }
     apply_members(conn, &json!([]), &res["user"])?;
     if let Ok(mut st) = STATUS.lock() {
         st.last_error = None;
@@ -883,15 +1035,33 @@ fn save_connection(conn: &Connection, url: &str, res: &Value) -> AppResult<()> {
 
 #[tauri::command]
 pub async fn community_connect(db: State<'_, Db>, link: String, name: String) -> AppResult<CommunityStatus> {
-    let (url, code) = parse_invite(&link)?;
-    let color = my_color(&*db.conn()?);
+    let invite = parse_invite(&link)?;
+    let profile = my_profile(&*db.conn()?);
+    let (url, code, peer) = match invite {
+        Invite::Http { url, code } => {
+            crate::tunnel::client_stop();
+            (url, code, None)
+        }
+        Invite::Peer { id, code } => (open_peer(&db, &id).await?, code, Some(id)),
+    };
     let res = {
         let (url, name) = (url.clone(), name.clone());
-        blocking(move || join_request(&url, &code, &name, &color, 15)).await?
+        blocking(move || join_request(&url, &code, &name, &profile, 25)).await
     };
+    let res = res.map_err(|e| {
+        if peer.is_some() && e.to_string().starts_with("Can't reach") {
+            bad("Couldn't reach that community. The host's app needs to be open and online.")
+        } else {
+            e
+        }
+    })?;
     {
         let conn = db.conn()?;
         save_connection(&conn, &url, &res)?;
+        match &peer {
+            Some(id) => set_meta(&conn, "peer", id)?,
+            None => del_meta(&conn, "peer")?,
+        }
     }
     wake();
     let conn = db.conn()?;
@@ -912,9 +1082,10 @@ pub async fn community_disconnect(db: State<'_, Db>, leave: bool) -> AppResult<(
     }
     conn.execute("DELETE FROM sync_tombstones", [])?;
     conn.execute("DELETE FROM sync_pending", [])?;
-    for k in ["url", "token", "communityName", "userUid", "userName", "role", "revoked"] {
+    for k in ["url", "token", "communityName", "userUid", "userName", "role", "revoked", "peer"] {
         del_meta(&conn, k)?;
     }
+    crate::tunnel::client_stop();
     Ok(())
 }
 
@@ -1030,7 +1201,23 @@ pub fn community_sync_now() {
 
 #[tauri::command]
 pub async fn community_members(db: State<'_, Db>) -> AppResult<Value> {
-    Ok(api(&db, "GET", "/api/v1/members".into(), None).await?["members"].clone())
+    let mut members = api(&db, "GET", "/api/v1/members".into(), None).await?["members"].clone();
+    // Attach pictures we already have locally (synced in the background).
+    let conn = db.conn()?;
+    let me = meta(&conn, "userUid").unwrap_or_default();
+    let mine = my_profile(&conn).avatar;
+    if let Some(list) = members.as_array_mut() {
+        for m in list {
+            let uid = m["uid"].as_str().unwrap_or("").to_string();
+            let avatar = if uid == me {
+                mine.clone()
+            } else {
+                conn.query_row("SELECT avatar FROM members WHERE uid = ?1", [&uid], |r| r.get::<_, String>(0)).unwrap_or_default()
+            };
+            m["avatar"] = json!(avatar);
+        }
+    }
+    Ok(members)
 }
 
 #[tauri::command]
@@ -1056,8 +1243,16 @@ pub async fn community_rename(db: State<'_, Db>, name: String) -> AppResult<()> 
 /// Base address other people should use: a configured public URL, otherwise the
 /// server URL, swapping loopback for this computer's network address when hosting.
 fn invite_base(conn: &Connection) -> Option<String> {
-    if let Some(p) = meta(conn, "hostPublicUrl").filter(|_| HOST.lock().map(|h| h.is_some()).unwrap_or(false)) {
+    let hosting = HOST.lock().map(|h| h.is_some()).unwrap_or(false);
+    // A domain the host set up explicitly wins; otherwise peer-to-peer links work anywhere.
+    if let Some(p) = meta(conn, "hostPublicUrl").filter(|p| hosting && !p.trim().is_empty()) {
         return Some(p.trim_end_matches('/').to_string());
+    }
+    if let Some(id) = crate::tunnel::host_id().filter(|_| hosting) {
+        return Some(format!("tallystone://{id}"));
+    }
+    if let Some(peer) = meta(conn, "peer") {
+        return Some(format!("tallystone://{peer}"));
     }
     let url = meta(conn, "url")?;
     if url.contains("://127.0.0.1") || url.contains("://localhost") {
@@ -1096,15 +1291,34 @@ fn host_start_impl(app: &AppHandle, conn: &Connection, port: u16, name: Option<S
     if host.is_some() {
         return Ok(());
     }
-    let dir = app.path().app_data_dir()?.join("community-server");
-    let cfg = tallystone_server::Config { data_dir: dir, bind: format!("0.0.0.0:{port}"), name, public_url: None };
+    let dir = crate::data_dir(app)?.join("community-server");
+    let mut cfg = tallystone_server::Config { data_dir: dir, bind: format!("0.0.0.0:{port}"), name, public_url: None };
     let owner_code = tallystone_server::init(&cfg).map_err(bad)?;
-    let running = tallystone_server::start(&cfg).map_err(bad)?;
+    // Friends connect peer-to-peer, so any free port works if the usual one is taken.
+    let running = match tallystone_server::start(&cfg) {
+        Ok(r) => r,
+        Err(e) if e.starts_with("Could not listen") => {
+            cfg.bind = "0.0.0.0:0".into();
+            tallystone_server::start(&cfg).map_err(bad)?
+        }
+        Err(e) => return Err(bad(e)),
+    };
     let port = running.port;
     *host = Some(running);
     drop(host);
     set_meta(conn, "hostEnabled", "1")?;
     set_meta(conn, "hostPort", &port.to_string())?;
+    let key_file = crate::data_dir(app)?.join("community-server").join("peer.key");
+    let forward: std::net::SocketAddr = ([127, 0, 0, 1], port).into();
+    let handle = app.clone();
+    tauri::async_runtime::spawn(async move {
+        if let Err(e) = crate::tunnel::host_start(&key_file, forward).await {
+            if let Ok(mut st) = STATUS.lock() {
+                st.last_error = Some(e);
+            }
+        }
+        let _ = handle.emit("community-status", ());
+    });
     // If this app is connected to its own server, follow it to the new port.
     if let Some(url) = meta(conn, "url") {
         if url.starts_with("http://127.0.0.1:") || url.starts_with("http://localhost:") {
@@ -1117,8 +1331,14 @@ fn host_start_impl(app: &AppHandle, conn: &Connection, port: u16, name: Option<S
             .and_then(|id| conn.query_row("SELECT name FROM members WHERE id = ?1", [id], |r| r.get(0)).ok())
             .unwrap_or_else(|| "Owner".into());
         let url = format!("http://127.0.0.1:{port}");
-        let res = join_request(&url, &code, &me, &my_color(conn), 5)?;
+        let res = join_request(&url, &code, &me, &my_profile(conn), 5)?;
         save_connection(conn, &url, &res)?;
+    } else if meta(conn, "token").is_none() {
+        // Hosting again after disconnecting: sign back in as the owner.
+        if let Some(res) = tallystone_server::host_owner_login(&cfg).map_err(bad)? {
+            save_connection(conn, &format!("http://127.0.0.1:{port}"), &res)?;
+            set_meta(conn, "profileDirty", "1")?;
+        }
     }
     Ok(())
 }
@@ -1139,6 +1359,7 @@ pub fn community_host_stop(db: State<'_, Db>) -> AppResult<()> {
     if let Some(r) = HOST.lock().map_err(|_| bad("Host is busy"))?.take() {
         r.stop();
     }
+    tauri::async_runtime::spawn(crate::tunnel::host_stop());
     del_meta(&conn, "hostEnabled")?;
     Ok(())
 }
@@ -1154,4 +1375,46 @@ pub fn community_set_public_url(db: State<'_, Db>, url: String) -> AppResult<()>
     } else {
         Err(bad("The address must start with http:// or https://"))
     }
+}
+
+/// Save the local profile; it syncs to the community on the next round.
+#[tauri::command]
+pub fn save_profile(db: State<'_, Db>, name: String, color: String, avatar: String, bio: String) -> AppResult<()> {
+    let name = name.split_whitespace().collect::<Vec<_>>().join(" ");
+    if name.is_empty() {
+        return Err(bad("Your name can't be empty"));
+    }
+    if !avatar.is_empty() && (!avatar.starts_with("data:image/") || avatar.len() > 300 * 1024) {
+        return Err(bad("Profile pictures must be an image under 300 KB"));
+    }
+    let conn = db.conn()?;
+    let id = db::current_member(&conn).ok_or_else(|| bad("No profile selected"))?;
+    let bio: String = bio.chars().take(160).collect();
+    conn.execute(
+        "UPDATE members SET name = ?1, color = ?2, avatar = ?3, bio = ?4 WHERE id = ?5",
+        params![name.chars().take(40).collect::<String>(), color, avatar, bio, id],
+    )?;
+    if meta(&conn, "token").is_some() {
+        set_meta(&conn, "profileDirty", "1")?;
+        drop(conn);
+        wake();
+    }
+    Ok(())
+}
+
+/// Change the name other members see, without changing the local profile name.
+#[tauri::command]
+pub async fn community_set_name(db: State<'_, Db>, name: String) -> AppResult<()> {
+    let res = api(&db, "PATCH", "/api/v1/me".into(), Some(json!({ "name": name.trim() }))).await?;
+    let conn = db.conn()?;
+    set_meta(&conn, "userName", res["user"]["name"].as_str().unwrap_or(name.trim()))?;
+    del_meta(&conn, "renamed")?;
+    del_meta(&conn, "nameTaken")?;
+    Ok(())
+}
+
+/// Whether this computer's public hosting has reached the relay network.
+#[tauri::command]
+pub async fn community_host_reachable() -> bool {
+    crate::tunnel::host_online(Duration::from_secs(12)).await
 }

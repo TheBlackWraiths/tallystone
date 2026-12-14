@@ -1,6 +1,6 @@
 # Tallystone
 
-A fast, local-first project board for Windows. Kanban, table, calendar, timeline and more, with your data in a SQLite file on your own computer. When you want to work with others, share boards through a small community server you host yourself.
+A fast, local-first project board for Windows. Kanban, table, calendar, timeline and more, with your data in a SQLite file on your own computer. When you want to work with others, host a community right from the app and friends anywhere can join with a link. No accounts, no servers to rent, no port forwarding.
 
 Built with Tauri 2, Rust and SQLite on the backend, and React, TypeScript and Tailwind on the frontend.
 
@@ -13,23 +13,27 @@ Built with Tauri 2, Rust and SQLite on the backend, and React, TypeScript and Ta
 - **Automation**: rules with triggers, conditions and actions, plus a run history.
 - **Search**: command palette (`Ctrl+K`, type `>` for commands), advanced search and saved searches.
 - **Personal productivity**: inbox and Windows notifications, My tasks, a daily planner, focus mode with a Pomodoro timer, quick capture.
-- **Analytics, themes** (dark, slate, light, system), accent colors and rebindable shortcuts.
+- **Make it yours**: dark, light and system themes, or a custom theme where you pick every color. Accent colors, density and rebindable shortcuts.
+- **Profile**: your name, picture, color and a short bio, synced to the communities you join.
 - **Your data**: automatic daily backups, restore, JSON export and import, Trello JSON import, CSV export.
-- **Integrations**: outgoing webhooks and a local REST API.
-- **Community sync**: share boards with a team or community through a self-hosted server. [Read more](docs/community-server.md).
+- **Integrations**: webhooks that post to Discord, Slack or any URL, with a delivery log and test button, plus a local REST API.
+- **Community sync**: share boards with friends or a team anywhere. Hosting is peer-to-peer and encrypted, or run the standalone server. [Read more](docs/community-server.md).
+- **Automatic updates**: the app checks GitHub releases, asks, then updates in place.
 
 ## Community boards in 30 seconds
 
 1. One person opens **Settings → Community → Start a community** (or runs the [standalone server](docs/community-server.md#2-standalone-binary)).
-2. They click **Create link** and send the invite link.
+2. They click **Create link** and send the invite link. It works over the internet straight away.
 3. Everyone else pastes the link in **Settings → Community → Join a community**.
 4. Share any board from its **⋯** menu, or add shared boards from **Settings → Community**.
 
-Only boards you share leave your computer. See [docs/community-server.md](docs/community-server.md) for hosting options, HTTPS, roles and what syncs.
+Only boards you share leave your computer. If two people use the same name in a community, the newcomer gets a random name they can change in **Settings → Profile**. See [docs/community-server.md](docs/community-server.md) for hosting options, HTTPS, roles and what syncs.
 
 ## Install
 
-Download the installer from the [Releases](../../releases) page, or build it yourself.
+Download `Tallystone_<version>_Setup.exe` from the [Releases](../../releases) page and run it. It installs for your account (no admin needed). After that, Tallystone keeps itself up to date: when a new release is published it shows a prompt, downloads the update and restarts.
+
+The plain NSIS (`_x64-setup.exe`) and MSI installers are attached to each release too.
 
 ## Build from source
 
@@ -39,7 +43,10 @@ Requirements: [Node.js](https://nodejs.org) 20+, [Rust](https://rustup.rs) (stab
 npm install
 npm run tauri dev      # run in development
 npm run tauri build    # build installers into src-tauri/target/release/bundle
+npm run installer      # build the app plus the setup wizard into ./Installers
 ```
+
+Release builds sign their update files. Generate a key once with `npx tauri signer generate -w ~/.tauri/tallystone-updater.key`, put the public key in `src-tauri/tauri.conf.json` under `plugins.updater.pubkey`, and keep the private key secret.
 
 The community server builds on its own:
 
@@ -69,9 +76,20 @@ src-tauri/src/       Desktop backend
   ops.rs             shared card operations
   sync.rs            community sync client and in-app hosting
   automation.rs, webhooks.rs, api.rs, commands/
+  tunnel.rs          peer-to-peer tunnel for public hosting (iroh)
 server/              Community server (library + tallystone-server binary)
+installer/           Setup wizard that wraps the NSIS installer
+scripts/             Build helpers
 docs/                Documentation
 ```
+
+## Releasing
+
+1. Bump `version` in `src-tauri/tauri.conf.json` (and `package.json`).
+2. Push a tag: `git tag v0.2.0 && git push origin v0.2.0`.
+3. The release workflow builds the installers and setup wizard, signs the update files and publishes the release with `latest.json`. Installed apps see it within a few hours.
+
+The workflow needs repository secrets `TAURI_SIGNING_PRIVATE_KEY` (the contents of the private key file) and `TAURI_SIGNING_PRIVATE_KEY_PASSWORD` (empty if the key has no password).
 
 ## Contributing
 

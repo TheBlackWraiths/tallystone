@@ -1,6 +1,8 @@
 name: Release
 
-# Push a tag like v0.2.0 to build installers and server binaries into a draft release.
+# Push a tag like v0.2.0 (matching the version in tauri.conf.json) to publish a release.
+# Installed apps see it within a few hours and offer to update in place.
+# Needs repository secrets TAURI_SIGNING_PRIVATE_KEY (and _PASSWORD, may be empty).
 on:
   push:
     tags: ["v*"]
@@ -22,10 +24,25 @@ jobs:
       - uses: tauri-apps/tauri-action@v0
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
         with:
           tagName: ${{ github.ref_name }}
           releaseName: Tallystone ${{ github.ref_name }}
-          releaseDraft: true
+          releaseBody: Download the Tallystone_..._Setup.exe file below to install. Installed copies offer this update automatically.
+          releaseDraft: false
+          includeUpdaterJson: true
+          updaterJsonPreferNsis: true
+      - name: Build setup wizard
+        shell: bash
+        env:
+          SKIP_APP_BUILD: "1"
+        run: node scripts/build-installer.mjs
+      - uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ github.ref_name }}
+          draft: false
+          files: Installers/Tallystone_*_Setup.exe
 
   server:
     strategy:
@@ -50,5 +67,5 @@ jobs:
       - uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ github.ref_name }}
-          draft: true
+          draft: false
           files: ${{ matrix.asset }}

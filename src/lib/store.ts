@@ -22,7 +22,9 @@ export const filtersActive = (f: Filters) =>
   !!f.text || f.priorities.length > 0 || f.labelIds.length > 0 || f.memberIds.length > 0 || f.due !== "any" || f.status !== "all";
 
 export interface Settings {
-  theme: "dark" | "light" | "slate" | "system";
+  theme: "dark" | "light" | "system" | "custom";
+  customTheme: CustomTheme;
+  autoUpdate: boolean;
   accent: string;
   density: "comfortable" | "compact";
   confirmDelete: boolean;
@@ -41,8 +43,37 @@ export interface Settings {
   reduceMotion: boolean;
   shortcuts: Record<string, string>;
 }
+/** Every color token a custom theme can change. */
+export const THEME_TOKENS = [
+  ["app", "Background", "The window behind everything"],
+  ["panel", "Panels", "Sidebar, header and menus"],
+  ["card", "Cards", "Cards, inputs and raised surfaces"],
+  ["hover", "Hover", "Highlight under the pointer"],
+  ["line", "Borders", "Dividers and outlines"],
+  ["line-strong", "Strong borders", "Inputs and emphasized outlines"],
+  ["fg", "Text", "Headings and main text"],
+  ["muted", "Secondary text", "Descriptions and labels"],
+  ["subtle", "Faint text", "Hints and placeholders"],
+  ["accent", "Accent", "Selection, progress and highlights"],
+] as const;
+export type ThemeToken = (typeof THEME_TOKENS)[number][0];
+export interface CustomTheme {
+  base: "dark" | "light";
+  colors: Record<ThemeToken, string>;
+}
+export const THEME_PRESETS: Record<string, CustomTheme> = {
+  Graphite: { base: "dark", colors: { app: "#111111", panel: "#141414", card: "#1a1a1a", hover: "#202020", line: "#262626", "line-strong": "#303030", fg: "#f5f5f5", muted: "#a3a3a3", subtle: "#737373", accent: "#e5e5e5" } },
+  Midnight: { base: "dark", colors: { app: "#0b0f19", panel: "#0f1422", card: "#151b2c", hover: "#1b2336", line: "#1f2840", "line-strong": "#2b3654", fg: "#eef2ff", muted: "#a5b0cf", subtle: "#6b7697", accent: "#818cf8" } },
+  Forest: { base: "dark", colors: { app: "#0e1411", panel: "#111915", card: "#16201b", hover: "#1c2822", line: "#213029", "line-strong": "#2d4036", fg: "#ecf5ef", muted: "#a2b8aa", subtle: "#6a8173", accent: "#4ade80" } },
+  Ember: { base: "dark", colors: { app: "#151010", panel: "#1a1313", card: "#211818", hover: "#2a1e1e", line: "#302222", "line-strong": "#3f2c2c", fg: "#fbefeb", muted: "#c4aaa3", subtle: "#8b726b", accent: "#fb923c" } },
+  Paper: { base: "light", colors: { app: "#f6f4ef", panel: "#fbfaf7", card: "#ffffff", hover: "#efece4", line: "#e4e0d6", "line-strong": "#d3cec1", fg: "#22201b", muted: "#5d584d", subtle: "#9a9486", accent: "#b45309" } },
+  Frost: { base: "light", colors: { app: "#f3f6fa", panel: "#f9fbfd", card: "#ffffff", hover: "#e9eef5", line: "#dde4ee", "line-strong": "#c8d2e0", fg: "#162033", muted: "#4f5d75", subtle: "#8d99ae", accent: "#2563eb" } },
+};
+
 export const DEFAULT_SETTINGS: Settings = {
   theme: "dark",
+  customTheme: THEME_PRESETS.Midnight,
+  autoUpdate: true,
   accent: "neutral",
   density: "comfortable",
   confirmDelete: true,

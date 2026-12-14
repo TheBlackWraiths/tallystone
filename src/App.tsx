@@ -11,10 +11,12 @@ import { SettingsView } from "./components/SettingsView";
 import { Sidebar } from "./components/Sidebar";
 import { TopBar } from "./components/TopBar";
 import { ContextMenuHost, IconButton } from "./components/ui";
+import { UpdateBanner } from "./components/UpdateBanner";
+import { startUpdateChecks } from "./lib/updater";
 import { ConfirmDialog, HomeView, NewBoardDialog, ShortcutsModal, TemplatesView } from "./components/Views";
 import { api, type BoardViewKind } from "./lib/api";
 import { bindings, comboFromEvent, SHORTCUT_DEFS } from "./lib/shortcuts";
-import { useStore } from "./lib/store";
+import { THEME_TOKENS, useStore } from "./lib/store";
 import { ACCENTS, isTyping } from "./lib/utils";
 
 function useSystemDark() {
@@ -48,18 +50,36 @@ export default function App() {
     s.init();
   }, []);
 
+  // Background update checks
+  useEffect(() => startUpdateChecks(() => useStore.getState().settings.autoUpdate), []);
+
   // Theme, accent and motion
   const theme = s.settings.theme;
-  const light = theme === "light" || (theme === "system" && !systemDark);
+  const custom = theme === "custom" ? s.settings.customTheme : null;
+  const light = custom ? custom.base === "light" : theme === "light" || (theme === "system" && !systemDark);
+  const customKey = custom ? JSON.stringify(custom) : "";
   useEffect(() => {
     const el = document.documentElement;
+    el.classList.add("theme-fade");
+    const t = window.setTimeout(() => el.classList.remove("theme-fade"), 320);
     el.classList.toggle("light", light);
     el.classList.toggle("dark", !light);
-    el.classList.toggle("slate", theme === "slate");
     el.classList.toggle("reduce-motion", s.settings.reduceMotion);
-    const acc = ACCENTS[s.settings.accent] ?? ACCENTS.neutral;
-    el.style.setProperty("--c-accent", light ? acc.light : acc.dark);
-  }, [light, theme, s.settings.accent, s.settings.reduceMotion]);
+    for (const [k] of THEME_TOKENS) {
+      if (custom) el.style.setProperty(`--c-${k}`, custom.colors[k]);
+      else el.style.removeProperty(`--c-${k}`);
+    }
+    if (custom) {
+      el.style.setProperty("--c-primary", custom.colors.fg);
+      el.style.setProperty("--c-primary-fg", custom.colors.app);
+    } else {
+      el.style.removeProperty("--c-primary");
+      el.style.removeProperty("--c-primary-fg");
+      const acc = ACCENTS[s.settings.accent] ?? ACCENTS.neutral;
+      el.style.setProperty("--c-accent", light ? acc.light : acc.dark);
+    }
+    return () => window.clearTimeout(t);
+  }, [light, theme, customKey, s.settings.accent, s.settings.reduceMotion]);
 
   // Notifications: reminders + desktop alerts for new unread items.
   const lastSeen = useRef<number | null>(null);
@@ -231,9 +251,10 @@ export default function App() {
       {s.focusOpen && <FocusMode />}
       <ConfirmDialog />
       <ContextMenuHost />
+      <UpdateBanner />
 
       {s.toast && (
-        <div className="fixed bottom-5 left-1/2 z-[60] flex -translate-x-1/2 items-center gap-3 rounded-lg border border-line-strong bg-card py-2 pl-4 pr-2 text-[13px] shadow-lg shadow-black/25">
+        <div key={s.toast} className="anim-rise fixed bottom-5 left-1/2 z-[60] flex -translate-x-1/2 items-center gap-3 rounded-lg border border-line-strong bg-card py-2 pl-4 pr-2 text-[13px] shadow-lg shadow-black/25">
           <span>{s.toast}</span>
           <IconButton icon={X} label="Dismiss" className="h-6 w-6" size={14} onClick={() => s.set({ toast: null })} />
         </div>

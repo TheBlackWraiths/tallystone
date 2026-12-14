@@ -6,6 +6,7 @@ mod error;
 mod models;
 mod ops;
 mod sync;
+mod tunnel;
 mod webhooks;
 
 use api::*;
@@ -46,14 +47,25 @@ fn migrate_legacy_data(dir: &std::path::Path) -> Option<std::path::PathBuf> {
     }
 }
 
+/// Where the database, attachments and backups live.
+/// TALLYSTONE_DATA_DIR runs a separate copy (testing, portable use).
+pub fn data_dir<R: tauri::Runtime, M: tauri::Manager<R>>(app: &M) -> tauri::Result<std::path::PathBuf> {
+    match std::env::var_os("TALLYSTONE_DATA_DIR") {
+        Some(d) => Ok(std::path::PathBuf::from(d)),
+        None => app.path().app_data_dir(),
+    }
+}
+
 pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_notification::init())
+        .plugin(tauri_plugin_updater::Builder::new().build())
+        .plugin(tauri_plugin_process::init())
         .setup(|app| {
-            let dir = app.path().app_data_dir()?;
-            let migrated_from = migrate_legacy_data(&dir);
+            let dir = data_dir(app)?;
+            let migrated_from = if std::env::var_os("TALLYSTONE_DATA_DIR").is_some() { None } else { migrate_legacy_data(&dir) };
             std::fs::create_dir_all(&dir)?;
             let path = dir.join("data.db");
             let conn = db::open(&path)?;
@@ -104,14 +116,15 @@ pub fn run() {
             create_backup, list_backups, restore_backup, delete_backup, open_data_folder, export_all, import_all,
             export_board, import_board, export_board_csv,
             // integrations
-            list_webhooks, save_webhook, delete_webhook, test_webhook, api_status, set_api_enabled, regenerate_api_token,
+            list_webhooks, save_webhook, delete_webhook, test_webhook, list_webhook_deliveries, preview_webhook, api_status, set_api_enabled, regenerate_api_token,
             // dev
             seed_demo_data, clear_demo_data,
             // community sync
             community_status, community_connect, community_disconnect, community_share_board, community_unlink_board,
             community_remote_boards, community_join_board, community_sync_now, community_members, community_set_role,
             community_remove_member, community_rename, community_create_invite, community_invites, community_revoke_invite,
-            community_host_start, community_host_stop, community_set_public_url,
+            community_host_start, community_host_stop, community_set_public_url, save_profile, community_set_name,
+            community_host_reachable,
         ])
         .run(tauri::generate_context!())
         .expect("error while running application");

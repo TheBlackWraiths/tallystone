@@ -93,7 +93,68 @@ pub fn open(dir: &Path) -> rusqlite::Result<Connection> {
     let conn = Connection::open(dir.join("community.db"))?;
     conn.execute_batch("PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL; PRAGMA foreign_keys = ON;")?;
     conn.execute_batch(SCHEMA)?;
+    // Columns added after the first release.
+    let cols: Vec<String> = conn.prepare("PRAGMA table_info(users)")?.query_map([], |r| r.get(1))?.collect::<Result<_, _>>()?;
+    for (col, ddl) in [
+        ("avatar", "ALTER TABLE users ADD COLUMN avatar TEXT NOT NULL DEFAULT ''"),
+        ("avatar_rev", "ALTER TABLE users ADD COLUMN avatar_rev INTEGER NOT NULL DEFAULT 0"),
+        ("bio", "ALTER TABLE users ADD COLUMN bio TEXT NOT NULL DEFAULT ''"),
+    ] {
+        if !cols.iter().any(|c| c == col) {
+            conn.execute_batch(ddl)?;
+        }
+    }
     Ok(conn)
+}
+
+pub const MAX_AVATAR_BYTES: usize = 300 * 1024;
+
+pub fn valid_avatar(a: &str) -> bool {
+    a.is_empty() || (a.len() <= MAX_AVATAR_BYTES && a.starts_with("data:image/") && a.contains(";base64,"))
+}
+
+pub fn clean_name(name: &str) -> String {
+    let n: String = name.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(40).collect();
+    if n.is_empty() { "Member".into() } else { n }
+}
+
+/// Whether another member already uses this name (case-insensitive).
+pub fn name_taken(conn: &Connection, name: &str, except_uid: Option<&str>) -> bool {
+    conn.query_row(
+        "SELECT COUNT(*) FROM users WHERE lower(name) = lower(?1) AND uid != COALESCE(?2, '')",
+        params![name, except_uid],
+        |r| r.get::<_, i64>(0),
+    )
+    .map(|n| n > 0)
+    .unwrap_or(false)
+}
+
+const ADJECTIVES: &[&str] = &[
+    "Amber", "Brisk", "Calm", "Clever", "Cobalt", "Crimson", "Dapper", "Eager", "Fable", "Gentle", "Golden", "Hazel",
+    "Indigo", "Jolly", "Keen", "Lively", "Lunar", "Mellow", "Misty", "Nimble", "Olive", "Plucky", "Quiet", "Rapid",
+    "Rustic", "Silver", "Sunny", "Swift", "Tidy", "Velvet", "Witty", "Zesty",
+];
+const ANIMALS: &[&str] = &[
+    "Badger", "Bison", "Crane", "Falcon", "Ferret", "Finch", "Fox", "Gecko", "Heron", "Ibis", "Koala", "Lark", "Lemur",
+    "Lynx", "Marten", "Moose", "Newt", "Ocelot", "Otter", "Owl", "Panda", "Puffin", "Quail", "Raven", "Robin", "Seal",
+    "Sparrow", "Stoat", "Tapir", "Viper", "Walrus", "Wren",
+];
+
+fn random_index(n: usize) -> usize {
+    let mut b = [0u8; 4];
+    getrandom::getrandom(&mut b).expect("OS random number generator unavailable");
+    u32::from_le_bytes(b) as usize % n
+}
+
+/// A friendly random name nobody in the community uses yet.
+pub fn random_name(conn: &Connection) -> String {
+    for _ in 0..200 {
+        let n = format!("{} {}", ADJECTIVES[random_index(ADJECTIVES.len())], ANIMALS[random_index(ANIMALS.len())]);
+        if !name_taken(conn, &n, None) {
+            return n;
+        }
+    }
+    format!("Member {}", &random_hex(3))
 }
 
 pub fn meta(conn: &Connection, key: &str) -> Option<String> {
@@ -131,13 +192,19 @@ pub struct User {
     pub role: String,
     pub created_at: i64,
     pub last_seen: i64,
+    /// Changes whenever the avatar changes; fetch it from /avatars/{uid}.
+    pub avatar_rev: i64,
+    pub bio: String,
 }
 
 fn user_row(r: &rusqlite::Row) -> rusqlite::Result<User> {
-    Ok(User { uid: r.get(0)?, name: r.get(1)?, color: r.get(2)?, role: r.get(3)?, created_at: r.get(4)?, last_seen: r.get(5)? })
+    Ok(User {
+        uid: r.get(0)?, name: r.get(1)?, color: r.get(2)?, role: r.get(3)?, created_at: r.get(4)?, last_seen: r.get(5)?,
+        avatar_rev: r.get(6)?, bio: r.get(7)?,
+    })
 }
 
-const USER_COLS: &str = "uid, name, color, role, created_at, last_seen";
+const USER_COLS: &str = "uid, name, color, role, created_at, last_seen, avatar_rev, bio";
 
 pub fn user_by_token(conn: &Connection, token: &str) -> Option<User> {
     let u = conn
@@ -198,8 +265,16 @@ pub fn invites(conn: &Connection) -> rusqlite::Result<Vec<Invite>> {
     v
 }
 
-/// Redeem an invite: creates the user and returns (user, token).
-pub fn redeem(conn: &Connection, code: &str, name: &str, color: &str) -> Result<(User, String), String> {
+pub struct Profile<'a> {
+    pub name: &'a str,
+    pub color: &'a str,
+    pub avatar: &'a str,
+    pub bio: &'a str,
+}
+
+/// Redeem an invite: creates the user and returns (user, token, renamed). When the
+/// requested name is taken, the member gets a random unique name they can change.
+pub fn redeem(conn: &Connection, code: &str, p: &Profile) -> Result<(User, String, bool), String> {
     let tx = conn.unchecked_transaction().map_err(|e| e.to_string())?;
     let inv: Option<(i64, String, i64, Option<i64>)> = tx
         .query_row("SELECT id, role, uses_left, expires_at FROM invites WHERE code_hash = ?1", [hash(code.trim())], |r| {
@@ -213,17 +288,20 @@ pub fn redeem(conn: &Connection, code: &str, name: &str, color: &str) -> Result<
     }
     let uid = random_hex(12);
     let token = format!("ts_{}", random_hex(32));
-    let name = name.trim();
-    let name = if name.is_empty() { "Member" } else { name };
-    let name: String = name.chars().take(60).collect();
+    let wanted = clean_name(p.name);
+    let renamed = name_taken(&tx, &wanted, None);
+    let name = if renamed { random_name(&tx) } else { wanted };
+    let avatar = if valid_avatar(p.avatar) { p.avatar } else { "" };
+    let bio: String = p.bio.chars().take(160).collect();
     tx.execute(
-        "INSERT INTO users (uid, name, color, role, token_hash, created_at, last_seen) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?6)",
-        params![uid, name, color, role, hash(&token), now()],
+        "INSERT INTO users (uid, name, color, role, token_hash, created_at, last_seen, avatar, avatar_rev, bio) \
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?6, ?7, ?8, ?9)",
+        params![uid, name, p.color, role, hash(&token), now(), avatar, if avatar.is_empty() { 0 } else { now() }, bio],
     )
     .map_err(|e| e.to_string())?;
     tx.execute("UPDATE invites SET uses_left = uses_left - 1 WHERE id = ?1", [id]).map_err(|e| e.to_string())?;
     tx.commit().map_err(|e| e.to_string())?;
-    Ok((user(conn, &uid).ok_or("user vanished")?, token))
+    Ok((user(conn, &uid).ok_or("user vanished")?, token, renamed))
 }
 
 #[derive(Serialize)]

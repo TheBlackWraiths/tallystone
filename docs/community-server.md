@@ -8,7 +8,7 @@ One server hosts one community. It is a single small program with a built-in SQL
 
 | Option | Best for | Reachable from |
 | --- | --- | --- |
-| **Host in the app** | Trying it out, a team in one office or home | Your local network (or the internet if you forward the port) |
+| **Host in the app** | Friends and small teams | Anywhere on the internet (peer-to-peer), plus your local network |
 | **Standalone binary** | A spare PC, home server or VPS | Wherever you run it |
 | **Docker** | Servers that already run containers | Wherever you run it |
 
@@ -20,7 +20,9 @@ One server hosts one community. It is a single small program with a built-in SQL
 
 The server runs while the app is open and starts again with the app. Windows may ask whether to allow network access the first time; allow it on private networks so others on your network can connect.
 
-To let people outside your network join, forward the port (default `7420`) on your router or use a tunnel, then enter the public address under **Hosting on this computer → Public address** so invite links use it.
+**Reaching people anywhere.** Invite links from an app-hosted community look like `tallystone://<id>/join/<code>`. The id is your computer's public key. A friend's app finds you by that key through public discovery, then connects directly to you (it punches through home routers, so there's no port forwarding). When a direct path isn't possible, traffic goes through a public relay. Connections are end-to-end encrypted either way, so relays can't read your boards. This uses [iroh](https://iroh.computer) with its free public discovery and relay servers. **Hosting on this computer** shows whether you're reachable.
+
+If you'd rather use your own domain, put the server behind it and enter the address under **Show advanced addresses → Public address**. Invite links then use that address instead.
 
 ### 2. Standalone binary
 

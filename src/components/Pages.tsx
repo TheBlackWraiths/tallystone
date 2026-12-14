@@ -586,7 +586,7 @@ export function WorkspaceView() {
           </div>
           {members.map((m) => (
             <div key={m.member.id} className="flex items-center gap-3 border-b border-line px-5 py-2.5 last:border-b-0">
-              <Avatar name={m.member.name} color={m.member.color} size={28} />
+              <Avatar name={m.member.name} color={m.member.color} src={m.member.avatar || undefined} size={28} />
               <div className="min-w-0 flex-1">
                 <div className="text-[13px] font-medium">
                   {m.member.name} {m.member.id === s.currentMemberId && <span className="text-xs font-normal text-subtle">(you)</span>}

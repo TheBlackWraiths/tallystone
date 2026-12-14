@@ -20,7 +20,7 @@ export interface Label { id: number; boardId: number; name: string; color: strin
 export interface ChecklistItem { id: number; cardId: number; parentId: number | null; text: string; done: boolean; position: number }
 export interface Attachment { id: number; cardId: number; name: string; path: string; size: number; createdAt: number }
 export interface Activity { id: number; boardId: number; cardId: number | null; memberId: number | null; action: string; createdAt: number }
-export interface Member { id: number; name: string; email: string; color: string }
+export interface Member { id: number; name: string; email: string; color: string; avatar: string; bio: string; community: boolean }
 export type Role = "owner" | "admin" | "member" | "viewer";
 export interface WorkspaceMember { member: Member; role: Role }
 export interface Comment { id: number; cardId: number; memberId: number | null; body: string; createdAt: number; updatedAt: number }
@@ -111,7 +111,10 @@ export interface Analytics {
   daily: { date: string; created: number; completed: number }[];
 }
 export interface BackupInfo { name: string; size: number; createdAt: number; auto: boolean }
-export interface Webhook { id: number; url: string; events: string; enabled: boolean; lastStatus: string; createdAt: number }
+export type WebhookFormat = "json" | "discord" | "slack";
+export interface Webhook { id: number; name: string; url: string; events: string; format: WebhookFormat; enabled: boolean; lastStatus: string; createdAt: number }
+export interface WebhookDelivery { id: number; event: string; ok: boolean; status: string; durationMs: number; payload: string; createdAt: number }
+export interface DeliveryResult { ok: boolean; status: string; durationMs: number }
 export interface ApiStatus { running: boolean; port: number; token: string }
 
 const call = <T>(cmd: string, args?: Record<string, unknown>) => invoke<T>(cmd, args);
@@ -128,10 +131,13 @@ export interface CommunityStatus {
   lastSync: number | null;
   lastError: string | null;
   linkedBoardIds: number[];
-  host: { running: boolean; port: number | null; lanUrl: string | null; publicUrl: string | null };
+  renamed: boolean;
+  nameTaken: string | null;
+  peer: boolean;
+  host: { running: boolean; port: number | null; lanUrl: string | null; publicUrl: string | null; publicId: string | null };
 }
 export interface RemoteBoard { uid: string; name: string; cards: number; createdBy: string | null; localBoardId: number | null }
-export interface CommunityMember { uid: string; name: string; color: string; role: CommunityRole; createdAt: number; lastSeen: number }
+export interface CommunityMember { uid: string; name: string; color: string; avatar: string; bio: string; role: CommunityRole; createdAt: number; lastSeen: number }
 export interface CommunityInvite { id: number; role: CommunityRole; usesLeft: number; expiresAt: number | null; createdBy: string | null; createdAt: number }
 
 export const api = {
@@ -267,9 +273,11 @@ export const api = {
   exportBoardCsv: (boardId: number, path: string) => call<void>("export_board_csv", { boardId, path }),
 
   listWebhooks: () => call<Webhook[]>("list_webhooks"),
-  saveWebhook: (id: number | null, url: string, events: string, enabled: boolean) => call<void>("save_webhook", { id, url, events, enabled }),
+  saveWebhook: (w: { id: number | null; name: string; url: string; events: string; format: WebhookFormat; enabled: boolean }) => call<number>("save_webhook", w),
+  listWebhookDeliveries: (webhookId: number) => call<WebhookDelivery[]>("list_webhook_deliveries", { webhookId }),
+  previewWebhook: (format: WebhookFormat, event: string) => call<string>("preview_webhook", { format, event }),
   deleteWebhook: (id: number) => call<void>("delete_webhook", { id }),
-  testWebhook: (id: number) => call<void>("test_webhook", { id }),
+  testWebhook: (id: number) => call<DeliveryResult>("test_webhook", { id }),
   apiStatus: () => call<ApiStatus>("api_status"),
   setApiEnabled: (enabled: boolean, port?: number) => call<ApiStatus>("set_api_enabled", { enabled, port: port ?? null }),
   regenerateApiToken: () => call<ApiStatus>("regenerate_api_token"),
@@ -293,6 +301,9 @@ export const api = {
   communityHostStart: (port: number, name: string) => call<CommunityStatus>("community_host_start", { port, name }),
   communityHostStop: () => call<void>("community_host_stop"),
   communitySetPublicUrl: (url: string) => call<void>("community_set_public_url", { url }),
+  communitySetName: (name: string) => call<void>("community_set_name", { name }),
+  communityHostReachable: () => call<boolean>("community_host_reachable"),
+  saveProfile: (name: string, color: string, avatar: string, bio: string) => call<void>("save_profile", { name, color, avatar, bio }),
 
   // Dev builds only
   seedDemoData: () => call<number>("seed_demo_data"),

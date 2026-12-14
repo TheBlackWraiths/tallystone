@@ -169,10 +169,10 @@ export function Modal({
   if (!open) return null;
   return (
     <div
-      className="fixed inset-0 z-40 flex items-start justify-center overflow-y-auto bg-overlay px-4 py-[8vh]"
+      className="anim-fade fixed inset-0 z-40 flex items-start justify-center overflow-y-auto bg-overlay px-4 py-[8vh]"
       onMouseDown={(e) => e.target === e.currentTarget && onClose()}
     >
-      <div className={cn("w-full rounded-xl border border-line-strong bg-panel shadow-2xl shadow-black/40", width)}>
+      <div className={cn("anim-scale w-full rounded-xl border border-line-strong bg-panel shadow-2xl shadow-black/40", width)}>
         {title && (
           <div className="flex items-center justify-between border-b border-line px-5 py-3.5">
             <h2 className="text-sm font-semibold">{title}</h2>
@@ -232,7 +232,7 @@ export function Popover({
       {open && (
         <div
           className={cn(
-            "absolute top-full z-30 mt-1.5 rounded-lg border border-line-strong bg-panel p-1 shadow-lg shadow-black/20",
+            "anim-drop absolute top-full z-30 mt-1.5 rounded-lg border border-line-strong bg-panel p-1 shadow-lg shadow-black/20",
             align === "right" ? "right-0" : "left-0",
             width,
           )}
@@ -338,7 +338,7 @@ export function ContextMenuHost() {
     <div
       ref={ref}
       style={{ left: pos.x, top: pos.y }}
-      className="fixed z-50 min-w-48 rounded-lg border border-line-strong bg-panel p-1 shadow-lg shadow-black/25"
+      className="anim-drop fixed z-50 min-w-48 rounded-lg border border-line-strong bg-panel p-1 shadow-lg shadow-black/25"
       onContextMenu={(e) => e.preventDefault()}
     >
       {menu.items.map((it, i) =>
@@ -498,8 +498,20 @@ const AVATAR_BG: Record<string, string> = {
   sky: "bg-sky-500", violet: "bg-violet-500", rose: "bg-rose-500", teal: "bg-teal-500",
 };
 
-export function Avatar({ name, color, size = 22, className, title }: { name: string; color: string; size?: number; className?: string; title?: string }) {
+export function Avatar({ name, color, size = 22, className, title, src }: { name: string; color: string; size?: number; className?: string; title?: string; src?: string }) {
   const text = name.split(/\s+/).filter(Boolean).slice(0, 2).map((p) => p[0]!.toUpperCase()).join("") || "?";
+  if (src) {
+    return (
+      <img
+        src={src}
+        alt={name}
+        title={title ?? name}
+        draggable={false}
+        style={{ width: size, height: size }}
+        className={cn("inline-block shrink-0 rounded-full object-cover ring-2 ring-panel", className)}
+      />
+    );
+  }
   return (
     <span
       title={title ?? name}
@@ -511,12 +523,12 @@ export function Avatar({ name, color, size = 22, className, title }: { name: str
   );
 }
 
-export function AvatarStack({ members, size = 20, max = 3 }: { members: { id: number; name: string; color: string }[]; size?: number; max?: number }) {
+export function AvatarStack({ members, size = 20, max = 3 }: { members: { id: number; name: string; color: string; avatar?: string }[]; size?: number; max?: number }) {
   const shown = members.slice(0, max);
   return (
     <span className="inline-flex -space-x-1.5">
       {shown.map((m) => (
-        <Avatar key={m.id} name={m.name} color={m.color} size={size} />
+        <Avatar key={m.id} name={m.name} color={m.color} size={size} src={m.avatar} />
       ))}
       {members.length > max && (
         <span style={{ width: size, height: size }} className="inline-flex items-center justify-center rounded-full bg-hover text-[10px] text-muted ring-2 ring-panel">

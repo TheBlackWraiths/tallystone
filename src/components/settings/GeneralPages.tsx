@@ -1,0 +1,298 @@
+import { open as openDialog, save as saveDialog } from "@tauri-apps/plugin-dialog";
+import { isPermissionGranted, requestPermission } from "@tauri-apps/plugin-notification";
+import { Bell, Database, Download, FolderOpen, Keyboard as KeyboardIcon, RotateCcw, Send, SlidersHorizontal, Timer, Upload, X } from "lucide-react";
+import { useEffect, useState } from "react";
+import { api, type BackupInfo, type BoardData } from "../../lib/api";
+import { bindings, comboFromEvent, SHORTCUT_DEFS } from "../../lib/shortcuts";
+import { useStore } from "../../lib/store";
+import { cn, formatSize, timeAgo } from "../../lib/utils";
+import { Button, IconButton, Kbd, Select, Toggle } from "../ui";
+import { BoolSetting, Card, NumberSetting, Page, Row, Segmented } from "./kit";
+
+export function BehaviorPage() {
+  return (
+    <Page icon={SlidersHorizontal} title="Behavior" description="How cards are added, confirmations, and calendar defaults.">
+      <Card>
+        <Row title="New card position" desc="Where cards are added within a list.">
+          <div className="w-40"><Segmented k="newCardPosition" options={[["bottom", "Bottom"], ["top", "Top"]]} /></div>
+        </Row>
+        <Row title="Confirm before deleting" desc="Ask before anything is permanently deleted."><BoolSetting k="confirmDelete" /></Row>
+        <Row title="Week starts on" desc="Used by the calendar and planner.">
+          <div className="w-44"><Segmented k="weekStart" options={[[1, "Monday"], [0, "Sunday"]]} /></div>
+        </Row>
+      </Card>
+    </Page>
+  );
+}
+
+export function NotificationsPage() {
+  const s = useStore();
+  const [granted, setGranted] = useState<boolean | null>(null);
+  const [sent, setSent] = useState(false);
+  useEffect(() => {
+    isPermissionGranted().then(setGranted).catch(() => setGranted(false));
+  }, []);
+  return (
+    <Page
+      icon={Bell}
+      title="Notifications"
+      description="Choose what reaches your inbox and Windows notifications."
+      actions={
+        <Button
+          size="sm"
+          icon={sent ? undefined : Send}
+          className="press"
+          onClick={async () => {
+            const { sendNotification } = await import("@tauri-apps/plugin-notification");
+            let ok = await isPermissionGranted();
+            if (!ok) ok = (await requestPermission()) === "granted";
+            if (!ok) return s.notify("Notifications are blocked in Windows settings");
+            sendNotification({ title: "Tallystone", body: "Notifications are working." });
+            setSent(true);
+            setTimeout(() => setSent(false), 2000);
+          }}
+        >
+          {sent ? <span className="anim-pop">Sent</span> : "Send test"}
+        </Button>
+      }
+    >
+      <Card>
+        <Row title="Desktop notifications" desc={granted === false ? "Windows hasn't allowed notifications for Tallystone yet." : "Show Windows notifications for new items."}>
+          <div className="flex items-center gap-2">
+            {granted === false && <Button size="sm" onClick={async () => setGranted((await requestPermission()) === "granted")}>Allow</Button>}
+            <BoolSetting k="desktopNotifications" />
+          </div>
+        </Row>
+      </Card>
+      <Card title="Notify me about">
+        <Row title="Due dates" desc="Cards that are due soon or overdue."><BoolSetting k="notifyDue" /></Row>
+        <Row title="Reminder lead time" desc="How early due reminders start."><NumberSetting k="reminderDays" min={0} max={14} suffix="days" /></Row>
+        <Row title="Mentions" desc="Someone @mentions you in a comment."><BoolSetting k="notifyMentions" /></Row>
+        <Row title="Assignments" desc="You're assigned to a card."><BoolSetting k="notifyAssigned" /></Row>
+        <Row title="Automation messages" desc="Messages sent by your automation rules."><BoolSetting k="notifyAutomation" /></Row>
+      </Card>
+    </Page>
+  );
+}
+
+export function ProductivityPage() {
+  const s = useStore();
+  const [boardId, setBoardId] = useState<number>(0);
+  const [data, setData] = useState<BoardData | null>(null);
+  const boards = s.boards.filter((b) => !b.archived);
+  useEffect(() => {
+    (async () => {
+      for (const b of boards) {
+        if (!s.settings.captureListId) break;
+        const d = await api.getBoardData(b.id).catch(() => null);
+        if (d?.lists.some((l) => l.id === s.settings.captureListId)) {
+          setBoardId(b.id);
+          setData(d);
+          return;
+        }
+      }
+    })();
+  }, []);
+  const pickBoard = async (id: number) => {
+    setBoardId(id);
+    setData(id ? await api.getBoardData(id) : null);
+  };
+  return (
+    <Page icon={Timer} title="Productivity" description="Focus sessions and where quick capture puts new cards.">
+      <Card title="Focus timer">
+        <Row title="Focus length"><NumberSetting k="pomodoroWork" min={5} max={120} suffix="minutes" /></Row>
+        <Row title="Break length"><NumberSetting k="pomodoroBreak" min={1} max={60} suffix="minutes" /></Row>
+      </Card>
+      <Card title="Quick capture" description="Where Ctrl+Shift+Space adds cards by default.">
+        <Row title="Destination">
+          <div className="flex gap-2">
+            <Select value={boardId} onChange={(e) => pickBoard(Number(e.target.value))} className="w-40">
+              <option value={0}>Choose board…</option>
+              {boards.map((b) => <option key={b.id} value={b.id}>{b.name}</option>)}
+            </Select>
+            <Select value={s.settings.captureListId} disabled={!data} onChange={(e) => s.setSetting("captureListId", Number(e.target.value))} className="w-36">
+              <option value={0}>Choose list…</option>
+              {data?.lists.map((l) => <option key={l.id} value={l.id}>{l.name}</option>)}
+            </Select>
+          </div>
+        </Row>
+      </Card>
+    </Page>
+  );
+}
+
+export function KeyboardPage() {
+  const { settings, setSetting } = useStore();
+  const [recording, setRecording] = useState<string | null>(null);
+  const [filter, setFilter] = useState("");
+  const b = bindings(settings.shortcuts);
+  useEffect(() => {
+    if (!recording) return;
+    const h = (e: KeyboardEvent) => {
+      e.preventDefault();
+      e.stopPropagation();
+      if (e.key === "Escape") return setRecording(null);
+      const combo = comboFromEvent(e);
+      if (!combo) return;
+      const clash = Object.entries(b).find(([id, c]) => id !== recording && c.toLowerCase() === combo.toLowerCase());
+      if (clash) {
+        useStore.getState().notify(`${combo} is already used by "${SHORTCUT_DEFS.find((d) => d.id === clash[0])?.label}"`);
+        return;
+      }
+      setSetting("shortcuts", { ...settings.shortcuts, [recording]: combo });
+      setRecording(null);
+    };
+    window.addEventListener("keydown", h, true);
+    return () => window.removeEventListener("keydown", h, true);
+  }, [recording, settings.shortcuts]);
+  const defs = SHORTCUT_DEFS.filter((d) => !filter || d.label.toLowerCase().includes(filter.toLowerCase()));
+  return (
+    <Page
+      icon={KeyboardIcon}
+      title="Keyboard"
+      description="Click a shortcut, then press the keys you want."
+      actions={
+        Object.keys(settings.shortcuts).length > 0 && (
+          <Button size="sm" variant="ghost" icon={RotateCcw} onClick={() => setSetting("shortcuts", {})}>Reset all</Button>
+        )
+      }
+    >
+      <Card>
+        <div className="py-3">
+          <input value={filter} onChange={(e) => setFilter(e.target.value)} placeholder="Filter shortcuts…" className="h-8 w-full rounded-lg border border-line-strong bg-app px-3 text-[13px] outline-none focus:border-subtle" />
+        </div>
+        <div className="divide-y divide-line">
+          {defs.map((d) => {
+            const custom = d.id in settings.shortcuts;
+            return (
+              <div key={d.id} className="flex items-center gap-3 py-2 text-[13px]">
+                <span className="flex-1">{d.label}</span>
+                <button onClick={() => setRecording(d.id)} className="press rounded-md px-1 py-0.5 hover:bg-hover">
+                  {recording === d.id ? (
+                    <span className="anim-pulse rounded border border-accent px-2 py-0.5 text-xs text-accent">Press keys…</span>
+                  ) : (
+                    <span className="flex gap-1">{b[d.id].split("+").map((k, i) => <Kbd key={i}>{k}</Kbd>)}</span>
+                  )}
+                </button>
+                <IconButton
+                  icon={RotateCcw}
+                  label="Reset to default"
+                  size={13}
+                  className={cn("h-7 w-7", !custom && "invisible")}
+                  onClick={() => {
+                    const next = { ...settings.shortcuts };
+                    delete next[d.id];
+                    setSetting("shortcuts", next);
+                  }}
+                />
+              </div>
+            );
+          })}
+        </div>
+      </Card>
+    </Page>
+  );
+}
+
+export function DataPage() {
+  const s = useStore();
+  const [backups, setBackups] = useState<BackupInfo[]>([]);
+  const [auto, setAuto] = useState(true);
+  const load = () => api.listBackups().then(setBackups).catch((e) => s.notify(String(e)));
+  useEffect(() => {
+    load();
+    api.getSettings().then((r) => setAuto(r.autoBackup !== "false"));
+  }, []);
+  const afterRestore = async () => {
+    await s.init();
+    s.setView("home");
+  };
+  return (
+    <Page
+      icon={Database}
+      title="Data & backups"
+      description="Everything lives on this computer. Back it up, move it, or start over."
+      actions={<Button size="sm" variant="ghost" icon={FolderOpen} onClick={() => s.run(() => api.openDataFolder())}>Open folder</Button>}
+    >
+      <Card
+        title="Backups"
+        description="Point-in-time copies of your data."
+        actions={<Button size="sm" variant="primary" icon={Database} className="press" onClick={async () => { const n = await s.run(() => api.createBackup()); if (n) s.notify(`Backup created: ${n}`); load(); }}>Back up now</Button>}
+      >
+        <Row title="Daily automatic backup" desc="Made at startup once a day. The latest 7 are kept.">
+          <Toggle checked={auto} onChange={async (v) => { setAuto(v); await s.run(() => api.setSetting("autoBackup", String(v))); }} />
+        </Row>
+        {backups.length > 0 && (
+          <div className="stagger max-h-64 overflow-y-auto py-2">
+            {backups.map((b) => (
+              <div key={b.name} className="group flex items-center gap-3 rounded-lg px-2 py-1.5 text-[13px] hover:bg-hover/50">
+                <Database size={14} className="text-subtle" />
+                <span className="min-w-0 flex-1 truncate">{b.name}</span>
+                <span className="text-xs text-subtle">{formatSize(b.size)} · {timeAgo(b.createdAt)}</span>
+                <Button
+                  size="sm"
+                  variant="ghost"
+                  onClick={() =>
+                    s.ask({
+                      title: "Restore backup",
+                      message: `All current data will be replaced with "${b.name}". A safety backup of the current data is made first.`,
+                      action: "Restore",
+                      onConfirm: async () => {
+                        const ok = await s.run(() => api.restoreBackup(b.name).then(() => true));
+                        if (ok) {
+                          s.notify("Backup restored");
+                          await afterRestore();
+                        }
+                      },
+                    })
+                  }
+                >
+                  Restore
+                </Button>
+                <IconButton icon={X} label="Delete backup" size={13} className="h-7 w-7 opacity-0 group-hover:opacity-100" onClick={async () => { await s.run(() => api.deleteBackup(b.name)); load(); }} />
+              </div>
+            ))}
+          </div>
+        )}
+      </Card>
+      <Card title="Move your data">
+        <Row title="Export everything" desc="One JSON file with all workspaces, boards, cards, settings and history.">
+          <Button
+            size="sm"
+            icon={Download}
+            onClick={async () => {
+              const path = await saveDialog({ defaultPath: "tallystone-export.json", filters: [{ name: "JSON", extensions: ["json"] }] });
+              if (path && (await s.run(() => api.exportAll(path).then(() => true)))) s.notify(`Exported to ${path}`);
+            }}
+          >
+            Export
+          </Button>
+        </Row>
+        <Row title="Import everything" desc="Replace all data with a full export. A backup is made first. Single boards and Trello files import from the Boards page.">
+          <Button
+            size="sm"
+            icon={Upload}
+            onClick={async () => {
+              const path = await openDialog({ multiple: false, directory: false, filters: [{ name: "JSON", extensions: ["json"] }] });
+              if (!path || Array.isArray(path)) return;
+              s.ask({
+                title: "Replace all data",
+                message: "Everything in the app will be replaced with the contents of this file. A backup of the current data is made first.",
+                action: "Import and replace",
+                onConfirm: async () => {
+                  const ok = await s.run(() => api.importAll(path).then(() => true));
+                  if (ok) {
+                    s.notify("Import complete");
+                    await afterRestore();
+                  }
+                },
+              });
+            }}
+          >
+            Import
+          </Button>
+        </Row>
+      </Card>
+    </Page>
+  );
+}

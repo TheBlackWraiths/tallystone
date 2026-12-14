@@ -231,12 +231,16 @@ pub struct Member {
     pub name: String,
     pub email: String,
     pub color: String,
+    pub avatar: String,
+    pub bio: String,
+    /// Set when this profile belongs to a community account.
+    pub community: bool,
 }
 
 impl Member {
-    pub const COLS: &'static str = "id, name, email, color";
+    pub const COLS: &'static str = "id, name, email, color, avatar, bio, uid IS NOT NULL";
     pub fn from_row(r: &Row) -> rusqlite::Result<Self> {
-        Ok(Member { id: r.get(0)?, name: r.get(1)?, email: r.get(2)?, color: r.get(3)? })
+        Ok(Member { id: r.get(0)?, name: r.get(1)?, email: r.get(2)?, color: r.get(3)?, avatar: r.get(4)?, bio: r.get(5)?, community: r.get(6)? })
     }
 }
 
@@ -408,6 +412,8 @@ pub struct Webhook {
     pub enabled: bool,
     pub last_status: String,
     pub created_at: i64,
+    pub name: String,
+    pub format: String,
 }
 
 #[derive(Serialize)]

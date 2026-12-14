@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Map};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use tauri::{AppHandle, Manager, State};
+use tauri::{AppHandle, State};
 use tauri_plugin_opener::OpenerExt;
 
 /// Tables in dependency order (parents first).
@@ -20,7 +20,7 @@ const TABLES: &[&str] = &[
 ];
 
 fn backup_dir(app: &AppHandle) -> AppResult<PathBuf> {
-    let dir = app.path().app_data_dir()?.join("backups");
+    let dir = crate::data_dir(app)?.join("backups");
     std::fs::create_dir_all(&dir)?;
     Ok(dir)
 }
@@ -129,7 +129,7 @@ pub fn delete_backup(app: AppHandle, name: String) -> AppResult<()> {
 
 #[tauri::command]
 pub fn open_data_folder(app: AppHandle) -> AppResult<()> {
-    let dir = app.path().app_data_dir()?;
+    let dir = crate::data_dir(&app)?;
     app.opener().open_path(dir.to_string_lossy(), None::<&str>).map_err(|e| bad(e.to_string()))
 }
 

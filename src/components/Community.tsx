@@ -1,8 +1,9 @@
-import { Check, Cloud, CloudOff, Copy, Link2, LogOut, Plus, RefreshCw, Server, Trash2, Users } from "lucide-react";
+import { Check, Cloud, CloudOff, Copy, Globe, Link2, Loader2, LogOut, Plus, RefreshCw, Server, Trash2, Users } from "lucide-react";
 import { useEffect, useState } from "react";
 import { api, type CommunityInvite, type CommunityMember, type CommunityRole, type RemoteBoard } from "../lib/api";
 import { useStore } from "../lib/store";
 import { cn, errMsg, timeAgo } from "../lib/utils";
+import { Card, Dot, Page } from "./settings/kit";
 import { Avatar, Button, IconButton, Input, Select } from "./ui";
 
 const ROLES: [CommunityRole, string][] = [["owner", "Owner"], ["admin", "Admin"], ["member", "Member"], ["viewer", "Viewer"]];
@@ -35,12 +36,15 @@ export function CommunitySettings() {
     return () => window.clearInterval(t);
   }, []);
   return (
-    <section id="settings-community" className="scroll-mt-6">
-      <h2 className="mb-1 mt-8 text-[11px] font-medium uppercase tracking-wide text-subtle">Community</h2>
-      <div className="rounded-xl border border-line bg-panel px-5">
-        {!c ? <div className="py-4 text-xs text-muted">Loading…</div> : c.connected ? <Connected /> : <NotConnected />}
-      </div>
-    </section>
+    <Page icon={Users} title="Community" description="Share boards with friends or a team anywhere in the world. Other boards stay private on this computer.">
+      {!c ? (
+        <div className="shimmer h-40 rounded-2xl" />
+      ) : c.connected ? (
+        <Card><Connected /></Card>
+      ) : (
+        <NotConnected />
+      )}
+    </Page>
   );
 }
 
@@ -73,37 +77,34 @@ function NotConnected() {
   };
   return (
     <>
-      <div className="py-4 text-xs leading-5 text-muted">
-        Share boards with your team or community. Everyone's app keeps shared boards in sync through a small server you control. Your other boards stay private on this computer.
-      </div>
-      <Panel title="Join a community" icon={Link2} desc="Paste the invite link someone sent you.">
-        <div className="space-y-2">
-          <Input value={link} placeholder="https://boards.example.com/join/…" onChange={(e) => setLink(e.target.value)} />
+      <Card title="Join a community" description="Paste the invite link someone sent you. It works from anywhere, no setup needed.">
+        <div className="space-y-2 pb-4 pt-2">
+          <Input value={link} placeholder="tallystone://… or https://…/join/…" onChange={(e) => setLink(e.target.value)} />
           <div className="flex gap-2">
             <Input value={name} placeholder="Your display name" className="flex-1" onChange={(e) => setName(e.target.value)} />
-            <Button variant="primary" onClick={join} disabled={!link.trim() || !name.trim() || busy !== null}>
-              {busy === "join" ? "Joining…" : "Join"}
+            <Button variant="primary" className="press" onClick={join} disabled={!link.trim() || !name.trim() || busy !== null}>
+              {busy === "join" ? <><Loader2 size={14} className="animate-spin" /> Joining</> : "Join"}
             </Button>
           </div>
+          <p className="text-[11px] text-subtle">If someone already uses your name there, you'll get a random one you can change in Profile.</p>
         </div>
-      </Panel>
-      <Panel
+      </Card>
+      <Card
         title="Start a community"
-        icon={Server}
-        desc={
-          <>
-            Run the community server inside this app. People on your network can join right away. To reach people over the internet, forward the port or run the standalone server on a host (see the project README).
-          </>
-        }
+        description="Host it right here. Friends anywhere can join with your invite link: connections are encrypted and go directly between computers, with no port forwarding or accounts."
       >
-        <div className="flex gap-2">
+        <div className="flex gap-2 pb-4 pt-2">
           <Input value={hostName} placeholder="Community name" className="flex-1" onChange={(e) => setHostName(e.target.value)} />
           <Input value={port} className="w-24" title="Port" onChange={(e) => setPort(e.target.value.replace(/\D/g, ""))} />
-          <Button variant="primary" onClick={host} disabled={busy !== null || !hostName.trim()}>
-            {busy === "host" ? "Starting…" : "Start hosting"}
+          <Button variant="primary" className="press" onClick={host} disabled={busy !== null || !hostName.trim()}>
+            {busy === "host" ? <><Loader2 size={14} className="animate-spin" /> Starting</> : "Start hosting"}
           </Button>
         </div>
-      </Panel>
+        <div className="flex items-start gap-2 border-t border-line py-3 text-[11.5px] text-muted">
+          <Globe size={13} className="mt-0.5 shrink-0" />
+          Keep this app open while others sync. Prefer an always-on server? Run the standalone community server on any machine (see the README).
+        </div>
+      </Card>
     </>
   );
 }
@@ -165,7 +166,7 @@ function Connected() {
             </button>
           )}
           <div className="truncate text-xs text-muted">
-            {c.url} · signed in as {c.userName || "you"} ({role})
+            {c.peer ? "Peer-to-peer" : c.url} · you're {c.userName || "you"} ({role})
           </div>
         </div>
         <div className="text-right text-xs">
@@ -196,12 +197,12 @@ function Connected() {
               const canManage = isAdmin && m.uid !== c.userUid && RANK[m.role] <= RANK[role];
               return (
                 <div key={m.uid} className="flex items-center gap-2.5 rounded-md px-1 py-1">
-                  <Avatar name={m.name} color={m.color} size={24} />
+                  <Avatar name={m.name} color={m.color} src={m.avatar || undefined} size={26} />
                   <div className="min-w-0 flex-1">
                     <div className="truncate text-[13px]">
                       {m.name} {m.uid === c.userUid && <span className="text-subtle">(you)</span>}
                     </div>
-                    <div className="text-[11px] text-subtle">{m.lastSeen ? `Active ${timeAgo(m.lastSeen)}` : "Never active"}</div>
+                    <div className="truncate text-[11px] text-subtle">{m.lastSeen ? `Active ${timeAgo(m.lastSeen)}` : "Never active"}{m.bio && ` · ${m.bio}`}</div>
                   </div>
                   {canManage ? (
                     <>
@@ -254,13 +255,37 @@ function HostPanel() {
   const s = useStore();
   const h = s.community!.host;
   const [pub, setPub] = useState(h.publicUrl ?? "");
+  const [reach, setReach] = useState<boolean | null>(null);
+  const [advanced, setAdvanced] = useState(!!h.publicUrl);
+  useEffect(() => {
+    if (!h.publicId) return;
+    let live = true;
+    api.communityHostReachable().then((r) => live && setReach(r)).catch(() => live && setReach(false));
+    return () => {
+      live = false;
+    };
+  }, [h.publicId]);
   return (
     <Panel
       title="Hosting on this computer"
       icon={Server}
-      desc="The server runs while this app is open and starts again with it. Keep this computer on so others can sync."
+      desc="Runs while this app is open and starts again with it. Keep this computer on so others can sync."
     >
-      <div className="space-y-2 text-xs">
+      <div className="mb-3 flex items-center gap-2.5 rounded-lg border border-line bg-app px-3 py-2.5 text-xs">
+        {h.publicId ? (
+          reach === null ? (
+            <><Loader2 size={13} className="animate-spin text-muted" /> Checking that friends can reach you…</>
+          ) : reach ? (
+            <><Dot tone="ok" pulse /> <span><span className="font-medium">Reachable from anywhere.</span> <span className="text-muted">Invite links work over the internet, end-to-end encrypted.</span></span></>
+          ) : (
+            <><Dot tone="warn" /> <span><span className="font-medium">Only your local network for now.</span> <span className="text-muted">The relay network couldn't be reached. Check your internet connection.</span></span></>
+          )
+        ) : (
+          <><Dot tone="warn" /> <span className="text-muted">Public hosting didn't start. People on your network can still join.</span></>
+        )}
+      </div>
+      <button className="mb-2 text-xs text-muted hover:text-fg" onClick={() => setAdvanced(!advanced)}>{advanced ? "Hide" : "Show"} advanced addresses</button>
+      {advanced && <div className="anim-drop space-y-2 text-xs">
         <div className="flex items-center gap-2">
           <span className="w-28 text-muted">Network address</span>
           <code className="min-w-0 flex-1 truncate rounded bg-app px-2 py-1 font-mono">{h.lanUrl ?? `port ${h.port}`}</code>
@@ -281,8 +306,8 @@ function HostPanel() {
             Save
           </Button>
         </div>
-        <div className="text-subtle">Set a public address if you forward the port or put the server behind a tunnel or domain. Invite links use it.</div>
-      </div>
+        <div className="text-subtle">Only needed if you also put the server behind your own domain. Leave empty to use peer-to-peer invite links.</div>
+      </div>}
     </Panel>
   );
 }
