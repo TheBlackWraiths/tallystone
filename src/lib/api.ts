@@ -5,7 +5,9 @@ export type BoardViewKind = "kanban" | "table" | "calendar" | "timeline" | "list
 export interface Board {
   id: number; workspaceId: number; name: string; description: string; position: number; starred: boolean;
   createdAt: number; updatedAt: number; background: string; archived: boolean; defaultView: BoardViewKind; listWidth: number;
+  wallpaper: string; labelStyle: "subtle" | "solid"; cardAging: boolean; swimlanes: Swimlanes;
 }
+export type Swimlanes = "" | "member" | "priority" | "label";
 export interface List {
   id: number; boardId: number; name: string; position: number; wipLimit: number; archived: boolean; color: string; isDone: boolean;
 }
@@ -15,6 +17,18 @@ export interface Card {
   position: number; createdAt: number; updatedAt: number; estimate: number; recurrence: string; milestoneId: number | null;
   checklistTotal: number; checklistDone: number; attachmentCount: number; commentCount: number; timeSpent: number;
   timerStarted: number | null; blockedBy: number; labelIds: number[]; memberIds: number[];
+  cover: string; isTemplate: boolean; remindAt: number | null; snoozedUntil: number | null; remindRepeat: string;
+}
+export interface Presence { uid: string; name: string; memberId: number | null; boardId: number | null; cardId: number | null; typing: boolean }
+export interface CommunityActivity { kind: string; title: string | null; deleted: boolean; completed: boolean; at: number; board: string; by: string | null; byUid: string | null }
+export interface DigestConfig { enabled: boolean; url: string; frequency: "daily" | "weekly"; hour: number; workspaceId: number; lastSent: string }
+export interface KeyResult {
+  id: number; goalId: number; title: string; kind: "number" | "cards"; startValue: number; target: number; current: number;
+  unit: string; cardIds: number[]; cardsDone: number; progress: number;
+}
+export interface Goal {
+  id: number; workspaceId: number; title: string; description: string; dueDate: string | null; color: string; createdAt: number;
+  keyResults: KeyResult[]; progress: number;
 }
 export interface Label { id: number; boardId: number; name: string; color: string }
 export interface ChecklistItem { id: number; cardId: number; parentId: number | null; text: string; done: boolean; position: number }
@@ -23,7 +37,10 @@ export interface Activity { id: number; boardId: number; cardId: number | null; 
 export interface Member { id: number; name: string; email: string; color: string; avatar: string; bio: string; community: boolean }
 export type Role = "owner" | "admin" | "member" | "viewer";
 export interface WorkspaceMember { member: Member; role: Role }
-export interface Comment { id: number; cardId: number; memberId: number | null; body: string; createdAt: number; updatedAt: number }
+export interface Comment {
+  id: number; cardId: number; memberId: number | null; body: string; createdAt: number; updatedAt: number;
+  parentId: number | null; reactions: { emoji: string; memberIds: number[] }[];
+}
 export type FieldKind = "text" | "number" | "date" | "select" | "checkbox";
 export interface CustomField { id: number; boardId: number; name: string; kind: FieldKind; options: string[]; position: number }
 export interface FieldValue { cardId: number; fieldId: number; value: string }
@@ -77,7 +94,10 @@ export type Condition =
   | { type: "has_due_date" }
   | { type: "no_due_date" }
   | { type: "overdue" }
-  | { type: "is_complete"; value: boolean };
+  | { type: "is_complete"; value: boolean }
+  | { type: "due_within_days"; days: number }
+  | { type: "checklist_done" }
+  | { type: "description_contains"; value: string };
 export type Action =
   | { type: "move_to_list"; listId: number }
   | { type: "set_priority"; value: number }
@@ -93,7 +113,17 @@ export type Action =
   | { type: "restore" }
   | { type: "add_comment"; text: string }
   | { type: "add_checklist_item"; text: string }
-  | { type: "notify"; text: string };
+  | { type: "notify"; text: string }
+  | { type: "set_cover"; cover: string }
+  | { type: "move_to_top" }
+  | { type: "move_to_bottom" }
+  | { type: "copy_to_list"; listId: number }
+  | { type: "set_start_in_days"; days: number }
+  | { type: "remind_in_hours"; hours: number }
+  | { type: "clear_assignees" }
+  | { type: "clear_labels" }
+  | { type: "create_card"; listId: number; title: string }
+  | { type: "post_webhook"; url: string; text: string };
 export interface Rule { trigger: Trigger; conditions: Condition[]; actions: Action[] }
 export interface Automation { id: number; boardId: number; name: string; enabled: boolean; rule: Rule; runCount: number; lastRunAt: number | null }
 export interface AutomationRun {
@@ -120,7 +150,13 @@ export interface ApiStatus { running: boolean; port: number; token: string }
 const call = <T>(cmd: string, args?: Record<string, unknown>) => invoke<T>(cmd, args);
 
 export type CommunityRole = "owner" | "admin" | "member" | "viewer";
+export interface CommunitySummary { id: number; name: string; connected: boolean; revoked: boolean; role: CommunityRole | null; lastError: string | null; boardIds: number[] }
+
 export interface CommunityStatus {
+  communities: CommunitySummary[];
+  active: number;
+  readOnlyBoardIds: number[];
+  pending: boolean;
   connected: boolean;
   revoked: boolean;
   url: string | null;
@@ -138,6 +174,7 @@ export interface CommunityStatus {
 }
 export interface RemoteBoard { uid: string; name: string; cards: number; createdBy: string | null; localBoardId: number | null }
 export interface CommunityMember { uid: string; name: string; color: string; avatar: string; bio: string; role: CommunityRole; createdAt: number; lastSeen: number }
+export interface CommunityBan { id: number; name: string; bannedBy: string | null; createdAt: number; enforced: boolean }
 export interface CommunityInvite { id: number; role: CommunityRole; usesLeft: number; expiresAt: number | null; createdBy: string | null; createdAt: number }
 
 export const api = {
@@ -152,6 +189,37 @@ export const api = {
   createBoard: (workspaceId: number, name: string, templateId?: number | null) =>
     call<number>("create_board", { workspaceId, name, templateId: templateId ?? null }),
   updateBoard: (id: number, name: string, description: string) => call<void>("update_board", { id, name, description }),
+  setBoardWallpaper: (boardId: number, image: string) => call<string>("set_board_wallpaper", { boardId, image }),
+  getBlob: (hash: string) => call<string>("get_blob", { hash }),
+  updateBoardDisplay: (boardId: number, labelStyle: string, cardAging: boolean, swimlanes: string) =>
+    call<void>("update_board_display", { boardId, labelStyle, cardAging, swimlanes }),
+  setCardCover: (cardId: number, cover: string) => call<void>("set_card_cover", { cardId, cover }),
+  setCardTemplate: (cardId: number, isTemplate: boolean) => call<void>("set_card_template", { cardId, isTemplate }),
+  createFromTemplate: (templateId: number, listId: number, top: boolean) => call<number>("create_from_template", { templateId, listId, top }),
+  attachmentImage: (id: number) => call<string>("attachment_image", { id }),
+  communityPresence: (boardId: number | null, cardId: number | null, typing: boolean, away = false) =>
+    call<void>("community_presence", { boardId, cardId, typing, away }),
+  communityActivity: () => call<CommunityActivity[]>("community_activity"),
+  getDigest: () => call<DigestConfig>("get_digest"),
+  saveDigest: (config: DigestConfig) => call<void>("save_digest", { config }),
+  sendDigestNow: (url: string, frequency: string, workspaceId: number) => call<string>("send_digest_now", { url, frequency, workspaceId }),
+  previewDigest: (frequency: string, workspaceId: number) => call<string>("preview_digest", { frequency, workspaceId }),
+  replyComment: (cardId: number, parentId: number, body: string) => call<number>("reply_comment", { cardId, parentId, body }),
+  toggleReaction: (commentId: number, emoji: string) => call<void>("toggle_reaction", { commentId, emoji }),
+  setCardReminder: (cardId: number, remindAt: number | null, repeat: string) => call<void>("set_card_reminder", { cardId, remindAt, repeat }),
+  snoozeCard: (cardId: number, until: number | null, notificationId?: number) => call<void>("snooze_card", { cardId, until, notificationId: notificationId ?? null }),
+  exportIcs: (boardId: number | null, path: string) => call<void>("export_ics", { boardId, path }),
+  setQuickAddShortcut: (shortcut: string) => call<void>("set_quick_add_shortcut", { shortcut }),
+  getQuickAddShortcut: () => call<string>("get_quick_add_shortcut"),
+  listGoals: (workspaceId: number) => call<Goal[]>("list_goals", { workspaceId }),
+  saveGoal: (id: number | null, workspaceId: number, title: string, description: string, dueDate: string | null, color: string) =>
+    call<number>("save_goal", { id, workspaceId, title, description, dueDate, color }),
+  deleteGoal: (id: number) => call<void>("delete_goal", { id }),
+  saveKeyResult: (id: number | null, goalId: number, title: string, kind: string, startValue: number, target: number, current: number, unit: string) =>
+    call<number>("save_key_result", { id, goalId, title, kind, startValue, target, current, unit }),
+  setKeyResultValue: (id: number, current: number) => call<void>("set_key_result_value", { id, current }),
+  deleteKeyResult: (id: number) => call<void>("delete_key_result", { id }),
+  toggleKeyResultCard: (keyResultId: number, cardId: number) => call<void>("toggle_key_result_card", { keyResultId, cardId }),
   updateBoardLayout: (id: number, background: string, defaultView: string, listWidth: number) =>
     call<void>("update_board_layout", { id, background, defaultView, listWidth }),
   toggleStarBoard: (id: number) => call<void>("toggle_star_board", { id }),
@@ -286,7 +354,17 @@ export const api = {
   communityStatus: () => call<CommunityStatus>("community_status"),
   communityConnect: (link: string, name: string) => call<CommunityStatus>("community_connect", { link, name }),
   communityDisconnect: (leave: boolean) => call<void>("community_disconnect", { leave }),
-  communityShareBoard: (boardId: number) => call<void>("community_share_board", { boardId }),
+  communityShareBoard: (boardId: number, community?: number) => call<void>("community_share_board", { boardId, community: community ?? null }),
+  communityExtra: <T = any>(method: "GET" | "POST" | "PATCH" | "DELETE", path: string, body?: unknown) =>
+    call<T>("community_extra", { method, path, body: body ?? null }),
+  communityMobileLink: () => call<string>("community_mobile_link"),
+  discordRegister: (appId: string, botToken: string) => call<void>("discord_register", { appId, botToken }),
+  getCrashReports: () => call<boolean>("get_crash_reports"),
+  setCrashReports: (on: boolean) => call<void>("set_crash_reports", { on }),
+  cardCode: (cardId: number) => call<string | null>("card_code", { cardId }),
+  boardListUids: (boardUid: string) => call<{ uid: string; name: string }[]>("board_list_uids", { boardUid }),
+  communitySelect: (id: number) => call<CommunityStatus>("community_select", { id }),
+  communityAdd: () => call<CommunityStatus>("community_add"),
   communityUnlinkBoard: (boardId: number, removeForEveryone: boolean) => call<void>("community_unlink_board", { boardId, removeForEveryone }),
   communityRemoteBoards: () => call<RemoteBoard[]>("community_remote_boards"),
   communityJoinBoard: (uid: string, name: string, workspaceId: number) => call<number>("community_join_board", { uid, name, workspaceId }),
@@ -302,6 +380,18 @@ export const api = {
   communityHostStop: () => call<void>("community_host_stop"),
   communitySetPublicUrl: (url: string) => call<void>("community_set_public_url", { url }),
   communitySetName: (name: string) => call<void>("community_set_name", { name }),
+  communityBanMember: (uid: string) => call<void>("community_ban_member", { uid }),
+  communityBoardAccess: (boardId: number) =>
+    call<{ access: "everyone" | "restricted"; members: { uid: string; role: "editor" | "viewer" }[]; createdBy: string | null; canManage: boolean }>("community_board_access", { boardId }),
+  communitySetBoardAccess: (boardId: number, access: string, members: { uid: string; role: string }[]) =>
+    call<void>("community_set_board_access", { boardId, access, members }),
+  communityModlog: () => call<{ id: number; actor: string; action: string; target: string; details: string; at: number }[]>("community_modlog"),
+  communitySettings: () => call<{ requireApproval: boolean }>("community_settings"),
+  communitySetApproval: (require: boolean) => call<{ requireApproval: boolean }>("community_set_approval", { require }),
+  communityPending: () => call<CommunityMember[]>("community_pending"),
+  communityReviewJoin: (uid: string, approve: boolean) => call<void>("community_review_join", { uid, approve }),
+  communityBans: () => call<CommunityBan[]>("community_bans"),
+  communityUnban: (id: number) => call<void>("community_unban", { id }),
   communityHostReachable: () => call<boolean>("community_host_reachable"),
   saveProfile: (name: string, color: string, avatar: string, bio: string) => call<void>("save_profile", { name, color, avatar, bio }),
 

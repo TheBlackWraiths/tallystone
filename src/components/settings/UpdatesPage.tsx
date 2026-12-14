@@ -5,6 +5,7 @@ import { useUpdater } from "../../lib/updater";
 import { timeAgo } from "../../lib/utils";
 import { Button } from "../ui";
 import { BoolSetting, Card, Dot, Page, Row } from "./kit";
+import { t as tr } from "../../lib/i18n";
 
 const REPO = "https://github.com/TheBlackWraiths/tallystone";
 
@@ -14,7 +15,7 @@ export function UpdatesPage() {
     if (u.phase === "idle") u.check(true);
   }, []);
   return (
-    <Page icon={Sparkles} title="About & updates" description="Tallystone updates itself from its public releases. No reinstalling.">
+    <Page icon={Sparkles} title={tr("About & updates")} description="Tallystone updates itself from its public releases. No reinstalling.">
       <Card padded>
         <div className="flex items-center gap-4">
           <img src="/icon.png" alt="" className="anim-pop h-14 w-14 rounded-2xl" onError={(e) => (e.currentTarget.style.display = "none")} />
@@ -46,7 +47,7 @@ export function UpdatesPage() {
             <div>
               <div className="flex items-center gap-2.5">
                 <span className="flex-1 text-[13px] font-semibold">Version {u.latest} is ready to install</span>
-                <Button variant="primary" icon={ArrowDownToLine} className="press" onClick={u.install}>Update now</Button>
+                <Button variant="primary" icon={ArrowDownToLine} className="press" onClick={u.install}>{tr("Update now")}</Button>
               </div>
               {u.notes && <div className="mt-3 max-h-60 overflow-y-auto whitespace-pre-wrap border-t border-line pt-3 text-xs leading-5 text-muted">{u.notes}</div>}
             </div>
@@ -63,7 +64,7 @@ export function UpdatesPage() {
             <div className="flex items-center gap-2.5 text-[13px]">
               <span className="anim-pop flex h-6 w-6 items-center justify-center rounded-full bg-emerald-500/15 text-emerald-500"><Check size={14} /></span>
               <span className="flex-1">Installed. Restart to start using {u.latest}.</span>
-              <Button variant="primary" icon={RotateCw} className="press" onClick={u.restart}>Restart</Button>
+              <Button variant="primary" icon={RotateCw} className="press" onClick={u.restart}>{tr("Restart")}</Button>
             </div>
           )}
         </div>

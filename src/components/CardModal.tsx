@@ -3,18 +3,21 @@ import {
   Activity as ActivityIcon, AlignLeft, Archive, ArrowRight, Ban, Bold, CalendarDays, CalendarPlus, Check, CheckCircle2,
   Circle, Clock, Code, Copy, CornerDownRight, Diamond, File, Italic, Link2, List as ListIcon, ListChecks, MessageSquare,
   Paperclip, Pencil, Play, Plus, Repeat, Square, SquareStack, Tag, Timer, Trash2, Users, X, Heading, ListTodo, SlidersHorizontal,
+  PanelTop, LayoutTemplate, BellRing, SmilePlus,
 } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { api, type CardDetail, type CardPatch, type CardRef, type ChecklistItem, type CustomField, type Label } from "../lib/api";
 import { Markdown, toggleTaskLine } from "../lib/markdown";
-import { useCanEdit, useStore } from "../lib/store";
+import { reportTyping, useCanEdit, usePresence, useStore } from "../lib/store";
 import {
   cn, DUE_STYLES, dueState, errMsg, formatClock, formatMinutes, formatSize, LABEL_COLORS, labelColor, parseDuration,
-  PRIORITIES, RECURRENCES, timeAgo, todayStr,
+  PRIORITIES, RECURRENCES, SWATCH_NAMES, swatch, timeAgo, todayStr, snoozeTimes, formatWhen,
 } from "../lib/utils";
+import { attachmentUrl, useImage } from "../lib/images";
 import { ActivityItem } from "./ActivityPanel";
-import { PriorityBars } from "./board/CardItem";
-import { Avatar, Button, IconButton, Input, MenuItem, MenuSeparator, Popover, Select, Tabs, Textarea } from "./ui";
+import { PriorityBars, TypingDots } from "./board/CardItem";
+import { Avatar, Button, MemberAvatar, IconButton, Input, MenuItem, MenuSeparator, Popover, Select, Tabs, Textarea } from "./ui";
+import { t as tr } from "../lib/i18n";
 
 export function CardModal() {
   const s = useStore();
@@ -82,11 +85,13 @@ export function CardModal() {
       className="fixed inset-0 z-40 flex items-start justify-center overflow-y-auto bg-overlay px-4 py-[5vh]"
       onMouseDown={(e) => e.target === e.currentTarget && close()}
     >
-      <div className="w-full max-w-4xl rounded-xl border border-line-strong bg-panel shadow-xl shadow-black/25">
+      <div role="dialog" aria-modal="true" aria-label={card ? `Card: ${card.title}` : "Card"} className="w-full max-w-4xl rounded-xl border border-line-strong bg-panel shadow-xl shadow-black/25">
         {!card || !d || !board ? (
           <div className="h-64" />
         ) : (
           <>
+            <CoverBanner cover={card.cover} />
+            <PresenceBanner boardId={board.board.id} cardId={card.id} />
             <div className="flex items-start gap-3 border-b border-line px-6 pb-4 pt-5">
               <button
                 disabled={!canEdit}
@@ -102,10 +107,11 @@ export function CardModal() {
                   in <span className="font-medium text-fg">{board.board.name}</span> / <span className="font-medium text-fg">{d.listName}</span>
                   {card.archived && <span className="ml-2 rounded bg-hover px-1.5 py-0.5">Archived</span>}
                   {!canEdit && <span className="ml-2 rounded bg-hover px-1.5 py-0.5">View only</span>}
+                  <CardCode boardId={board.board.id} cardId={card.id} />
                 </p>
               </div>
               <TimerButton cardId={card.id} started={card.timerStarted} disabled={!canEdit} onChange={() => Promise.all([load(), s.reloadBoard(), s.refreshTimer()])} />
-              <IconButton icon={X} label="Close (Esc)" onClick={close} />
+              <IconButton icon={X} label={tr("Close (Esc)")} onClick={close} />
             </div>
 
             <fieldset disabled={!canEdit} className="contents">
@@ -166,12 +172,12 @@ export function CardModal() {
                     )}
                   </div>
 
-                  <Section icon={AlignLeft} title="Description">
+                  <Section icon={AlignLeft} title={tr("Description")}>
                     <DescriptionEditor value={card.description} readOnly={!canEdit} onSave={(description) => patch({ description }, "Edit description")} />
                   </Section>
 
                   {board.fields.length > 0 && (
-                    <Section icon={SlidersHorizontal} title="Custom fields">
+                    <Section icon={SlidersHorizontal} title={tr("Custom fields")}>
                       <div className="grid grid-cols-2 gap-3">
                         {board.fields.map((f) => (
                           <FieldInput
@@ -191,7 +197,7 @@ export function CardModal() {
 
                   <Section
                     icon={Paperclip}
-                    title="Attachments"
+                    title={tr("Attachments")}
                     aside={
                       <Button
                         size="sm"
@@ -272,6 +278,15 @@ export function CardModal() {
                         );
                       })}
                     </Popover>
+                    <Popover width="w-60" align="right" trigger={({ toggle }) => <SideButton icon={PanelTop} onClick={toggle}>Cover</SideButton>}>
+                      {(closeP) => (
+                        <CoverPicker
+                          cover={card.cover}
+                          images={d.attachments.filter((a) => IMAGE_EXT.test(a.name))}
+                          onPick={(c) => { closeP(); act(() => api.setCardCover(card.id, c)); }}
+                        />
+                      )}
+                    </Popover>
                     <Popover width="w-44" align="right" trigger={({ toggle }) => <SideButton icon={PriorityIcon} onClick={toggle}>Priority</SideButton>}>
                       {(closeP) =>
                         PRIORITIES.map((p, i) => (
@@ -281,8 +296,9 @@ export function CardModal() {
                         ))
                       }
                     </Popover>
-                    <DateField label="Start" icon={CalendarDays} value={card.startDate} onChange={(v) => patch({ startDate: v }, "Set start date")} />
-                    <DateField label="Due" icon={CalendarDays} value={card.dueDate} onChange={(v) => patch({ dueDate: v }, "Set due date")} />
+                    <DateField label={tr("Start")} icon={CalendarDays} value={card.startDate} onChange={(v) => patch({ startDate: v }, "Set start date")} />
+                    <DateField label={tr("Due")} icon={CalendarDays} value={card.dueDate} onChange={(v) => patch({ dueDate: v }, "Set due date")} />
+                    <ReminderField card={card} onChange={(at, repeat) => act(() => api.setCardReminder(card.id, at, repeat))} />
                     <label className="flex h-8 items-center gap-2 rounded-md border border-line-strong bg-card px-2 text-[13px]" title="Repeat">
                       <Repeat size={15} className="shrink-0 text-muted" />
                       <select value={card.recurrence} onChange={(e) => patch({ recurrence: e.target.value }, "Set repeat")} className="min-w-0 flex-1 bg-transparent text-[13px] outline-none">
@@ -324,6 +340,9 @@ export function CardModal() {
                       }}
                     >
                       Duplicate
+                    </SideButton>
+                    <SideButton icon={LayoutTemplate} onClick={() => act(() => api.setCardTemplate(card.id, !card.isTemplate)).then(() => s.notify(card.isTemplate ? "No longer a template" : "Saved as a template: pick it from “Add card” in any list"))}>
+                      {card.isTemplate ? "Stop using as template" : "Make template"}
                     </SideButton>
                     <SideButton icon={Archive} onClick={() => (card.archived ? act(() => api.archiveCard(card.id, false)) : s.archiveCard(card))}>
                       {card.archived ? "Restore" : "Archive"}
@@ -415,7 +434,7 @@ function TimeSection({ d, act, onEstimate }: { d: CardDetail; act: (fn: () => Pr
     setNote("");
   };
   return (
-    <Section icon={Clock} title="Time tracking" aside={<span className="text-xs text-muted">{formatMinutes(spent)} logged{d.card.estimate > 0 && ` of ${formatMinutes(d.card.estimate)}`}</span>}>
+    <Section icon={Clock} title={tr("Time tracking")} aside={<span className="text-xs text-muted">{formatMinutes(spent)} logged{d.card.estimate > 0 && ` of ${formatMinutes(d.card.estimate)}`}</span>}>
       {d.card.estimate > 0 && (
         <div className="mb-3 h-1.5 overflow-hidden rounded-full bg-hover">
           <div className={cn("h-full rounded-full", spent > d.card.estimate ? "bg-rose-400/70" : "bg-accent")} style={{ width: `${Math.min(100, (spent / d.card.estimate) * 100)}%` }} />
@@ -490,7 +509,7 @@ function Checklist({ items, cardId, act, onOpenCard }: { items: ChecklistItem[];
       </div>
     ));
   return (
-    <Section icon={ListChecks} title="Checklist & subtasks" aside={items.length > 0 && <span className="text-xs text-muted">{done}/{items.length}</span>}>
+    <Section icon={ListChecks} title={tr("Checklist & subtasks")} aside={items.length > 0 && <span className="text-xs text-muted">{done}/{items.length}</span>}>
       {items.length > 0 && (
         <div className="mb-2 h-1 overflow-hidden rounded-full bg-line">
           <div className="h-full rounded-full bg-accent transition-[width]" style={{ width: `${(done / items.length) * 100}%` }} />
@@ -542,10 +561,10 @@ function ChecklistRow({ item, depth, onToggle, onRename, onDelete, onAddSub, onC
       )}
       {!editing && (
         <div className="flex opacity-0 group-hover:opacity-100">
-          {depth < 3 && <IconButton icon={Plus} label="Add subtask" className="h-6 w-6" size={13} onClick={onAddSub} />}
-          <IconButton icon={SquareStack} label="Convert to card" className="h-6 w-6" size={13} onClick={onConvert} />
-          <IconButton icon={Pencil} label="Edit" className="h-6 w-6" size={13} onClick={() => setEditing(true)} />
-          <IconButton icon={Trash2} label="Delete" className="h-6 w-6" size={13} onClick={onDelete} />
+          {depth < 3 && <IconButton icon={Plus} label={tr("Add subtask")} className="h-6 w-6" size={13} onClick={onAddSub} />}
+          <IconButton icon={SquareStack} label={tr("Convert to card")} className="h-6 w-6" size={13} onClick={onConvert} />
+          <IconButton icon={Pencil} label={tr("Edit")} className="h-6 w-6" size={13} onClick={() => setEditing(true)} />
+          <IconButton icon={Trash2} label={tr("Delete")} className="h-6 w-6" size={13} onClick={onDelete} />
         </div>
       )}
     </div>
@@ -603,7 +622,7 @@ function Relations({ d, act }: { d: CardDetail; act: (fn: () => Promise<unknown>
         {r.title}
       </button>
       <span className="truncate text-[11px] text-subtle">{r.boardName} / {r.listName}</span>
-      <IconButton icon={X} label="Remove" size={12} className="h-6 w-6 opacity-0 group-hover:opacity-100" onClick={onRemove} />
+      <IconButton icon={X} label={tr("Remove")} size={12} className="h-6 w-6 opacity-0 group-hover:opacity-100" onClick={onRemove} />
     </div>
   );
   const empty = !d.blockedBy.length && !d.blocking.length && !d.links.length;
@@ -658,13 +677,99 @@ function CardPicker({ label, exclude, onPick }: { label: string; exclude: number
 
 // ---------- Comments & activity ----------
 
+const QUICK_REACTIONS = ["👍", "❤️", "🎉", "😄", "👀", "🚀", "✅", "🙏"];
+
 function Discussion({ d, act }: { d: CardDetail; act: (fn: () => Promise<unknown>) => Promise<void> }) {
   const s = useStore();
   const [tab, setTab] = useState<"comments" | "activity">("comments");
-  const members = s.board?.members.map((m) => m.member) ?? s.members;
   const byId = new Map(s.members.map((m) => [m.id, m]));
+  // Mention suggestions: people on this board plus everyone in the community for shared boards.
+  const members = useMemo(() => {
+    const seen = new Map<number, (typeof s.members)[number]>();
+    for (const m of s.board?.members.map((x) => x.member) ?? []) seen.set(m.id, m);
+    for (const m of s.members) if (m.community) seen.set(m.id, m);
+    return [...seen.values()].filter((m) => m.id !== s.currentMemberId);
+  }, [s.board, s.members, s.currentMemberId]);
   const [editing, setEditing] = useState<number | null>(null);
   const [editText, setEditText] = useState("");
+  const [replyTo, setReplyTo] = useState<number | null>(null);
+  const top = d.comments.filter((c) => !c.parentId);
+  const replies = (id: number) => d.comments.filter((c) => c.parentId === id).sort((a, b) => a.createdAt - b.createdAt);
+
+  const one = (c: CardDetail["comments"][number], reply: boolean) => {
+    const m = c.memberId ? byId.get(c.memberId) : undefined;
+    const mine = c.memberId === s.currentMemberId;
+    return (
+      <div key={c.id} className="group flex gap-2.5">
+        {m ? <Avatar name={m.name} color={m.color} src={m.avatar || undefined} size={reply ? 22 : 26} /> : <span className={cn("shrink-0 rounded-full bg-hover", reply ? "h-[22px] w-[22px]" : "h-[26px] w-[26px]")} />}
+        <div className="min-w-0 flex-1">
+          <div className="flex items-center gap-2 text-xs">
+            <span className="font-semibold">{m?.name ?? "Unknown"}</span>
+            <span className="text-subtle">{timeAgo(c.createdAt)}{c.updatedAt !== c.createdAt && " · edited"}</span>
+            {mine && editing !== c.id && (
+              <span className="ml-auto flex opacity-0 group-hover:opacity-100">
+                <IconButton icon={Pencil} label="Edit comment" size={12} className="h-6 w-6" onClick={() => { setEditing(c.id); setEditText(c.body); }} />
+                <IconButton icon={Trash2} label="Delete comment" size={12} className="h-6 w-6"
+                  onClick={() => s.ask({ title: "Delete comment", message: reply ? "This reply will be permanently deleted." : "This comment and its replies will be permanently deleted.", action: "Delete", onConfirm: () => act(() => api.deleteComment(c.id)) })} />
+              </span>
+            )}
+          </div>
+          {editing === c.id ? (
+            <div className="mt-1 space-y-1.5">
+              <Textarea autoFocus rows={3} value={editText} onChange={(e) => setEditText(e.target.value)} onKeyDown={(e) => e.stopPropagation()} />
+              <div className="flex gap-1.5">
+                <Button size="sm" variant="primary" onClick={async () => { await act(() => api.updateComment(c.id, editText)); setEditing(null); }}>Save</Button>
+                <Button size="sm" variant="ghost" onClick={() => setEditing(null)}>Cancel</Button>
+              </div>
+            </div>
+          ) : (
+            <div className="mt-1 rounded-lg border border-line bg-card px-3 py-2"><Markdown text={c.body} /></div>
+          )}
+          <div className="mt-1 flex flex-wrap items-center gap-1">
+            {c.reactions.map((r) => {
+              const me = s.currentMemberId !== null && r.memberIds.includes(s.currentMemberId);
+              const who = r.memberIds.map((id) => byId.get(id)?.name ?? "Someone").join(", ");
+              return (
+                <button
+                  key={r.emoji}
+                  title={who}
+                  onClick={() => act(() => api.toggleReaction(c.id, r.emoji))}
+                  className={cn("anim-pop inline-flex h-6 items-center gap-1 rounded-full border px-2 text-xs tabular-nums transition-colors",
+                    me ? "border-accent/60 bg-accent/15 text-fg" : "border-line-strong text-muted hover:bg-hover")}
+                >
+                  <span>{r.emoji}</span>{r.memberIds.length || 1}
+                </button>
+              );
+            })}
+            <Popover
+              width="w-auto"
+              trigger={({ toggle }) => (
+                <button onClick={toggle} title="Add reaction" className="inline-flex h-6 w-6 items-center justify-center rounded-full text-subtle opacity-0 transition-opacity hover:bg-hover hover:text-fg group-hover:opacity-100">
+                  <SmilePlus size={13} />
+                </button>
+              )}
+            >
+              {(close) => (
+                <div className="flex gap-0.5 p-1">
+                  {QUICK_REACTIONS.map((e) => (
+                    <button key={e} onClick={() => { close(); act(() => api.toggleReaction(c.id, e)); }} className="flex h-8 w-8 items-center justify-center rounded-md text-base transition-transform hover:scale-125 hover:bg-hover">
+                      {e}
+                    </button>
+                  ))}
+                </div>
+              )}
+            </Popover>
+            {!reply && (
+              <button onClick={() => setReplyTo(replyTo === c.id ? null : c.id)} className="inline-flex h-6 items-center gap-1 rounded px-1.5 text-xs text-subtle hover:bg-hover hover:text-fg">
+                <CornerDownRight size={12} /> Reply
+              </button>
+            )}
+          </div>
+        </div>
+      </div>
+    );
+  };
+
   return (
     <section>
       <div className="mb-3 flex items-center gap-2">
@@ -674,7 +779,7 @@ function Discussion({ d, act }: { d: CardDetail; act: (fn: () => Promise<unknown
           onChange={setTab}
           items={[
             { id: "comments", label: `Comments${d.comments.length ? ` · ${d.comments.length}` : ""}` },
-            { id: "activity", label: "Activity", icon: ActivityIcon },
+            { id: "activity", label: tr("Activity"), icon: ActivityIcon },
           ]}
         />
       </div>
@@ -682,36 +787,26 @@ function Discussion({ d, act }: { d: CardDetail; act: (fn: () => Promise<unknown
         {tab === "comments" ? (
           <div className="space-y-4">
             <CommentComposer members={members} onSubmit={(body) => act(() => api.addComment(d.card.id, body))} />
-            {d.comments.map((c) => {
-              const m = c.memberId ? byId.get(c.memberId) : undefined;
-              const mine = c.memberId === s.currentMemberId;
+            {top.map((c) => {
+              const rs = replies(c.id);
               return (
-                <div key={c.id} className="group flex gap-2.5">
-                  {m ? <Avatar name={m.name} color={m.color} src={m.avatar || undefined} size={26} /> : <span className="h-[26px] w-[26px] rounded-full bg-hover" />}
-                  <div className="min-w-0 flex-1">
-                    <div className="flex items-center gap-2 text-xs">
-                      <span className="font-semibold">{m?.name ?? "Unknown"}</span>
-                      <span className="text-subtle">{timeAgo(c.createdAt)}{c.updatedAt !== c.createdAt && " · edited"}</span>
-                      {mine && editing !== c.id && (
-                        <span className="ml-auto flex opacity-0 group-hover:opacity-100">
-                          <IconButton icon={Pencil} label="Edit comment" size={12} className="h-6 w-6" onClick={() => { setEditing(c.id); setEditText(c.body); }} />
-                          <IconButton icon={Trash2} label="Delete comment" size={12} className="h-6 w-6"
-                            onClick={() => s.ask({ title: "Delete comment", message: "This comment will be permanently deleted.", action: "Delete", onConfirm: () => act(() => api.deleteComment(c.id)) })} />
-                        </span>
+                <div key={c.id} className="space-y-2">
+                  {one(c, false)}
+                  {(rs.length > 0 || replyTo === c.id) && (
+                    <div className="ml-[13px] space-y-2.5 border-l-2 border-line pl-5">
+                      {rs.map((r) => one(r, true))}
+                      {replyTo === c.id && (
+                        <div className="anim-drop">
+                          <CommentComposer
+                            members={members}
+                            autoFocus
+                            placeholder="Reply… Ctrl+Enter to send"
+                            onSubmit={async (body) => { await act(() => api.replyComment(d.card.id, c.id, body)); setReplyTo(null); }}
+                          />
+                        </div>
                       )}
                     </div>
-                    {editing === c.id ? (
-                      <div className="mt-1 space-y-1.5">
-                        <Textarea autoFocus rows={3} value={editText} onChange={(e) => setEditText(e.target.value)} onKeyDown={(e) => e.stopPropagation()} />
-                        <div className="flex gap-1.5">
-                          <Button size="sm" variant="primary" onClick={async () => { await act(() => api.updateComment(c.id, editText)); setEditing(null); }}>Save</Button>
-                          <Button size="sm" variant="ghost" onClick={() => setEditing(null)}>Cancel</Button>
-                        </div>
-                      </div>
-                    ) : (
-                      <div className="mt-1 rounded-lg border border-line bg-card px-3 py-2"><Markdown text={c.body} /></div>
-                    )}
-                  </div>
+                  )}
                 </div>
               );
             })}
@@ -726,9 +821,14 @@ function Discussion({ d, act }: { d: CardDetail; act: (fn: () => Promise<unknown
   );
 }
 
-function CommentComposer({ members, onSubmit }: { members: { id: number; name: string; color: string }[]; onSubmit: (b: string) => Promise<void> }) {
+function CommentComposer({ members, onSubmit, autoFocus, placeholder }: {
+  members: { id: number; name: string; color: string; avatar?: string }[];
+  onSubmit: (b: string) => Promise<void>;
+  autoFocus?: boolean;
+  placeholder?: string;
+}) {
   const [v, setV] = useState("");
-  const [focused, setFocused] = useState(false);
+  const [focused, setFocused] = useState(!!autoFocus);
   const ref = useRef<HTMLTextAreaElement>(null);
   const caret = ref.current?.selectionStart ?? v.length;
   const m = /@([\p{L}\d]*)$/u.exec(v.slice(0, caret));
@@ -755,10 +855,14 @@ function CommentComposer({ members, onSubmit }: { members: { id: number; name: s
         ref={ref}
         rows={focused || v ? 3 : 1}
         value={v}
-        placeholder="Write a comment… Use @ to mention someone. Markdown supported."
+        autoFocus={autoFocus}
+        placeholder={placeholder ?? "Write a comment… Use @ to mention someone. Markdown supported."}
         onFocus={() => setFocused(true)}
         onBlur={() => setTimeout(() => setFocused(false), 150)}
-        onChange={(e) => setV(e.target.value)}
+        onChange={(e) => {
+          setV(e.target.value);
+          reportTyping();
+        }}
         onKeyDown={(e) => {
           e.stopPropagation();
           if (suggestions.length && (e.key === "Tab" || e.key === "Enter") && !e.ctrlKey) {
@@ -774,7 +878,7 @@ function CommentComposer({ members, onSubmit }: { members: { id: number; name: s
         <div className="absolute left-0 top-full z-20 mt-1 w-56 rounded-lg border border-line-strong bg-panel p-1 shadow-lg shadow-black/20">
           {suggestions.map((x) => (
             <MenuItem key={x.id} onClick={() => insert(x.name)}>
-              <span className="inline-flex items-center gap-2"><Avatar name={x.name} color={x.color} size={18} />{x.name}</span>
+              <span className="inline-flex items-center gap-2"><Avatar name={x.name} color={x.color} src={x.avatar || undefined} size={18} />{x.name}</span>
             </MenuItem>
           ))}
         </div>
@@ -870,6 +974,95 @@ function Section({ icon: Icon, title, aside, children }: { icon: React.ElementTy
   );
 }
 
+const REMIND_REPEATS: [string, string][] = [["", "Once"], ["daily", "Every day"], ["weekdays", "Weekdays"], ["weekly", "Every week"], ["monthly", "Every month"]];
+
+const toLocalInput = (ms: number) => {
+  const d = new Date(ms);
+  d.setMinutes(d.getMinutes() - d.getTimezoneOffset());
+  return d.toISOString().slice(0, 16);
+};
+
+function ReminderField({ card, onChange }: { card: { remindAt: number | null; remindRepeat: string }; onChange: (at: number | null, repeat: string) => void }) {
+  const [custom, setCustom] = useState(card.remindAt ? toLocalInput(card.remindAt) : "");
+  return (
+    <Popover
+      width="w-64"
+      align="right"
+      trigger={({ toggle }) => (
+        <button onClick={toggle} className={cn("flex h-8 w-full items-center gap-2 rounded-md border border-line-strong bg-card px-2 text-left text-[13px] hover:bg-hover", card.remindAt && "text-accent")}>
+          <BellRing size={15} className="shrink-0" />
+          <span className="min-w-0 flex-1 truncate">{card.remindAt ? formatWhen(card.remindAt) : <span className="text-muted">Remind me</span>}</span>
+          {card.remindRepeat && <Repeat size={12} className="shrink-0 text-muted" />}
+        </button>
+      )}
+    >
+      {(close) => (
+        <div className="space-y-2 p-2">
+          <div className="text-[11px] font-semibold uppercase tracking-wide text-subtle">Remind me</div>
+          {snoozeTimes().map(([label, t]) => (
+            <MenuItem key={label} onClick={() => { close(); onChange(t, card.remindRepeat); }} hint={<span className="text-[11px]">{formatWhen(t)}</span>}>{label}</MenuItem>
+          ))}
+          <MenuSeparator />
+          <input
+            type="datetime-local"
+            value={custom}
+            onChange={(e) => setCustom(e.target.value)}
+            className="h-8 w-full rounded-md border border-line-strong bg-card px-2 text-[13px] outline-none focus:border-subtle"
+          />
+          <Select value={card.remindRepeat} onChange={(e) => card.remindAt && onChange(card.remindAt, e.target.value)} className="w-full" disabled={!card.remindAt}>
+            {REMIND_REPEATS.map(([v, l]) => <option key={v} value={v}>{l}</option>)}
+          </Select>
+          <div className="flex gap-1.5">
+            <Button size="sm" variant="primary" className="flex-1" disabled={!custom} onClick={() => { close(); onChange(new Date(custom).getTime(), card.remindRepeat); }}>Set</Button>
+            {card.remindAt && <Button size="sm" variant="ghost" onClick={() => { close(); onChange(null, ""); }}>Clear</Button>}
+          </div>
+        </div>
+      )}
+    </Popover>
+  );
+}
+
+const IMAGE_EXT = /\.(png|jpe?g|gif|webp)$/i;
+
+function CoverBanner({ cover }: { cover: string }) {
+  const img = cover.startsWith("image:") ? Number(cover.slice(6)) : null;
+  const src = useImage(img ? () => attachmentUrl(img) : null, cover);
+  if (!cover || cover.startsWith("image-uid:")) return null;
+  if (img) return src ? <img src={src} alt="" className="anim-fade h-44 w-full rounded-t-xl object-cover" /> : <div className="shimmer h-44 w-full rounded-t-xl" />;
+  return <div className={cn("h-16 w-full rounded-t-xl", swatch(cover))} />;
+}
+
+function CoverThumb({ id, active, onClick }: { id: number; active: boolean; onClick: () => void }) {
+  const src = useImage(() => attachmentUrl(id), `a${id}`);
+  return (
+    <button onClick={onClick} className={cn("h-12 overflow-hidden rounded-md border-2", active ? "border-fg" : "border-transparent hover:border-line-strong")}>
+      {src ? <img src={src} alt="" className="h-full w-full object-cover" /> : <div className="shimmer h-full w-full" />}
+    </button>
+  );
+}
+
+function CoverPicker({ cover, images, onPick }: { cover: string; images: { id: number; name: string }[]; onPick: (c: string) => void }) {
+  return (
+    <div className="space-y-2.5 p-2">
+      <div className="text-[11px] font-semibold uppercase tracking-wide text-subtle">Color</div>
+      <div className="grid grid-cols-4 gap-1.5">
+        {SWATCH_NAMES.map((c) => (
+          <button key={c} title={c} onClick={() => onPick(c)} className={cn("h-8 rounded-md border-2", swatch(c), cover === c ? "border-fg" : "border-transparent")} />
+        ))}
+      </div>
+      <div className="text-[11px] font-semibold uppercase tracking-wide text-subtle">Image</div>
+      {images.length === 0 ? (
+        <p className="text-xs text-muted">Attach a picture to this card to use it as the cover.</p>
+      ) : (
+        <div className="grid grid-cols-3 gap-1.5">
+          {images.map((a) => <CoverThumb key={a.id} id={a.id} active={cover === `image:${a.id}`} onClick={() => onPick(`image:${a.id}`)} />)}
+        </div>
+      )}
+      {cover && <Button size="sm" variant="ghost" className="w-full" onClick={() => onPick("")}>Remove cover</Button>}
+    </div>
+  );
+}
+
 function SideGroup({ title, children }: { title: string; children: React.ReactNode }) {
   return (
     <div>
@@ -944,12 +1137,39 @@ const TOOLBAR: { icon: React.ElementType; label: string; wrap: [string, string];
   { icon: ListTodo, label: "Task list", wrap: ["- [ ] ", ""], line: true },
 ];
 
+function PresenceBanner({ boardId, cardId }: { boardId: number; cardId: number }) {
+  const others = usePresence(boardId, cardId);
+  if (!others.length) return null;
+  const typing = others.filter((o) => o.typing);
+  const names = (list: typeof others) => list.map((o) => o.name).join(", ");
+  return (
+    <div className="anim-drop flex items-center gap-2 border-b border-line bg-accent/10 px-6 py-2 text-xs">
+      <span className="flex -space-x-1">{others.slice(0, 3).map((o) => <MemberAvatar key={o.uid} memberId={o.memberId} name={o.name} size={18} />)}</span>
+      {typing.length ? (
+        <span className="inline-flex items-center gap-1.5"><b>{names(typing)}</b> {typing.length === 1 ? "is" : "are"} typing here <TypingDots /></span>
+      ) : (
+        <span><b>{names(others)}</b> {others.length === 1 ? "has" : "have"} this card open. Edits sync instantly, so coordinate before both changing the description.</span>
+      )}
+    </div>
+  );
+}
+
 function DescriptionEditor({ value, onSave, readOnly }: { value: string; onSave: (v: string) => void; readOnly?: boolean }) {
   const [editing, setEditing] = useState(false);
   const [preview, setPreview] = useState(false);
   const [v, setV] = useState(value);
   const ref = useRef<HTMLTextAreaElement>(null);
-  useEffect(() => setV(value), [value]);
+  // The description you started editing from; if it changes underneath you, warn instead of discarding your draft.
+  const base = useRef(value);
+  const [conflict, setConflict] = useState(false);
+  useEffect(() => {
+    if (editing && v !== base.current && value !== base.current) {
+      setConflict(true);
+      return;
+    }
+    setV(value);
+    base.current = value;
+  }, [value]);
   if (!editing)
     return value ? (
       <div onClick={() => !readOnly && setEditing(true)} className="cursor-text rounded-md px-3 py-2 transition-colors hover:bg-hover/40">
@@ -963,6 +1183,8 @@ function DescriptionEditor({ value, onSave, readOnly }: { value: string; onSave:
   const save = () => {
     setEditing(false);
     setPreview(false);
+    setConflict(false);
+    base.current = v;
     if (v !== value) onSave(v);
   };
   const format = (wrap: [string, string], line?: boolean) => {
@@ -987,8 +1209,15 @@ function DescriptionEditor({ value, onSave, readOnly }: { value: string; onSave:
   };
   return (
     <div className="space-y-2">
+      {conflict && (
+        <div className="anim-drop flex items-center gap-2 rounded-md border border-amber-400/40 bg-amber-400/10 px-3 py-2 text-xs">
+          <span className="flex-1">Someone else changed this description while you were editing. Saving will replace their version.</span>
+          <Button size="sm" variant="ghost" onClick={() => { setV(value); base.current = value; setConflict(false); }}>Use theirs</Button>
+          <Button size="sm" variant="ghost" onClick={() => { navigator.clipboard?.writeText(v); setV(value); base.current = value; setConflict(false); }}>Copy mine, use theirs</Button>
+        </div>
+      )}
       <div className="flex items-center gap-1">
-        <Tabs value={preview ? "preview" : "write"} onChange={(x) => setPreview(x === "preview")} items={[{ id: "write", label: "Write" }, { id: "preview", label: "Preview" }]} />
+        <Tabs value={preview ? "preview" : "write"} onChange={(x) => setPreview(x === "preview")} items={[{ id: "write", label: "Write" }, { id: "preview", label: tr("Preview") }]} />
         {!preview && (
           <div className="ml-2 flex">
             {TOOLBAR.map((t) => (
@@ -1005,7 +1234,10 @@ function DescriptionEditor({ value, onSave, readOnly }: { value: string; onSave:
           autoFocus
           value={v}
           rows={8}
-          onChange={(e) => setV(e.target.value)}
+          onChange={(e) => {
+            setV(e.target.value);
+            reportTyping();
+          }}
           onKeyDown={(e) => {
             if (e.key === "Enter" && e.ctrlKey) save();
             if (e.key === "Escape") {
@@ -1019,7 +1251,7 @@ function DescriptionEditor({ value, onSave, readOnly }: { value: string; onSave:
         />
       )}
       <div className="flex items-center gap-2">
-        <Button size="sm" variant="primary" onClick={save}>Save</Button>
+        <Button size="sm" variant="primary" onClick={save}>{tr("Save")}</Button>
         <Button size="sm" variant="ghost" onClick={() => { setV(value); setEditing(false); setPreview(false); }}>Cancel</Button>
         <span className="ml-auto text-[11px] text-subtle">Ctrl+Enter to save</span>
       </div>
@@ -1057,12 +1289,12 @@ function LabelPicker({ boardId, labels, selected, onToggle, onChanged }: {
           ))}
         </div>
         <div className="flex gap-1.5">
-          <Button size="sm" variant="primary" className="flex-1" onClick={save}>Save</Button>
+          <Button size="sm" variant="primary" className="flex-1" onClick={save}>{tr("Save")}</Button>
           {editing !== "new" && (
             <IconButton icon={Trash2} label="Delete label" className="h-7 w-7" size={14}
               onClick={async () => { await run(() => api.deleteLabel(editing.id)); setEditing(null); onChanged(); }} />
           )}
-          <IconButton icon={X} label="Cancel" className="h-7 w-7" size={14} onClick={() => setEditing(null)} />
+          <IconButton icon={X} label={tr("Cancel")} className="h-7 w-7" size={14} onClick={() => setEditing(null)} />
         </div>
       </div>
     );
@@ -1086,5 +1318,26 @@ function LabelPicker({ boardId, labels, selected, onToggle, onChanged }: {
       {labels.length > 0 && <MenuSeparator />}
       <MenuItem icon={Plus} onClick={() => startEdit("new")}>Create label</MenuItem>
     </>
+  );
+}
+
+/** Code for linking GitHub pull requests to a shared card (click to copy). */
+function CardCode({ boardId, cardId }: { boardId: number; cardId: number }) {
+  const shared = useStore((s) => !!s.community?.linkedBoardIds.includes(boardId));
+  const notify = useStore((s) => s.notify);
+  const [code, setCode] = useState<string | null>(null);
+  useEffect(() => {
+    if (shared) api.cardCode(cardId).then(setCode).catch(() => setCode(null));
+  }, [shared, cardId]);
+  if (!shared || !code) return null;
+  return (
+    <button
+      type="button"
+      title="Card code: put it in a GitHub pull request to link it here. Click to copy."
+      onClick={() => navigator.clipboard.writeText(code).then(() => notify(`Copied ${code}`))}
+      className="ml-2 rounded bg-hover px-1.5 py-0.5 font-mono text-[11px] hover:text-fg"
+    >
+      {code}
+    </button>
   );
 }

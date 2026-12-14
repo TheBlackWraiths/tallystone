@@ -100,6 +100,36 @@ fn record(c: &Connection, id: i64, event: &str, r: &DeliveryResult, body: &str) 
     );
 }
 
+/// Body for posting plain text to a chat webhook, picked from the URL.
+pub fn text_body(url: &str, text: &str) -> String {
+    let u = url.to_lowercase();
+    if u.contains("discord.com/api/webhooks") || u.contains("discordapp.com/api/webhooks") {
+        let content: String = text.chars().take(1990).collect();
+        json!({ "username": "Tallystone", "content": content }).to_string()
+    } else if u.contains("hooks.slack.com") {
+        json!({ "text": text.replace("**", "*") }).to_string()
+    } else {
+        json!({ "text": text }).to_string()
+    }
+}
+
+pub fn valid_url(url: &str) -> bool {
+    url.starts_with("https://") || url.starts_with("http://")
+}
+
+/// Post text to a Discord/Slack/JSON webhook URL. Blocking; returns (ok, status).
+pub fn post_text_blocking(url: &str, text: &str) -> (bool, String) {
+    let r = send(url, &text_body(url, text));
+    (r.ok, r.status)
+}
+
+/// Post text in the background (automations).
+pub fn post_text(url: String, text: String) {
+    std::thread::spawn(move || {
+        let _ = post_text_blocking(&url, &text);
+    });
+}
+
 fn deliver(id: i64, url: String, event: String, body: String) {
     std::thread::spawn(move || {
         let r = send(&url, &body);

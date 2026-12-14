@@ -1,12 +1,14 @@
-import { Diamond, History, Play, Plus, Settings2, SlidersHorizontal, Trash2, Workflow, X } from "lucide-react";
-import { useEffect, useState } from "react";
+import { Diamond, History, ImagePlus, Play, Plus, Settings2, SlidersHorizontal, Trash2, Workflow, X } from "lucide-react";
+import { useEffect, useRef, useState } from "react";
+import { blobUrl, shrinkImage, useImage } from "../../lib/images";
 import {
   api, type Action, type Automation, type AutomationRun, type BoardData, type Condition, type CustomField, type FieldKind,
   type Milestone, type Rule, type Trigger,
 } from "../../lib/api";
 import { useStore } from "../../lib/store";
-import { BOARD_BACKGROUNDS, cn, PRIORITIES, timeAgo } from "../../lib/utils";
+import { BOARD_BACKGROUNDS, cn, errMsg, PRIORITIES, SWATCH_NAMES, timeAgo } from "../../lib/utils";
 import { Button, EmptyState, Field, IconButton, Input, Modal, Select, Tabs, Textarea, Toggle } from "../ui";
+import { t as tr } from "../../lib/i18n";
 
 type Tab = "general" | "fields" | "milestones" | "automations" | "history";
 
@@ -22,10 +24,10 @@ export function BoardSettings() {
           value={tab}
           onChange={(t) => s.set({ boardSettings: t })}
           items={[
-            { id: "general", label: "General", icon: Settings2 },
-            { id: "fields", label: "Custom fields", icon: SlidersHorizontal },
-            { id: "milestones", label: "Milestones", icon: Diamond },
-            { id: "automations", label: "Automations", icon: Workflow },
+            { id: "general", label: tr("General"), icon: Settings2 },
+            { id: "fields", label: tr("Custom fields"), icon: SlidersHorizontal },
+            { id: "milestones", label: tr("Milestones"), icon: Diamond },
+            { id: "automations", label: tr("Automations"), icon: Workflow },
             { id: "history", label: "Run history", icon: History },
           ]}
         />
@@ -56,15 +58,19 @@ function General({ data }: { data: BoardData }) {
     await s.run(() => api.updateBoardLayout(b.id, p.background ?? b.background, p.defaultView ?? b.defaultView, p.listWidth ?? b.listWidth));
     await Promise.all([s.reloadBoard(), s.refreshNav()]);
   };
+  const display = async (p: Partial<{ labelStyle: string; cardAging: boolean; swimlanes: string }>) => {
+    await s.run(() => api.updateBoardDisplay(b.id, p.labelStyle ?? b.labelStyle, p.cardAging ?? b.cardAging, p.swimlanes ?? b.swimlanes));
+    await s.reloadBoard();
+  };
   return (
     <div className="space-y-5">
-      <Field label="Name">
+      <Field label={tr("Name")}>
         <Input value={name} onChange={(e) => setName(e.target.value)} onBlur={() => name.trim() && name !== b.name && saveText()} />
       </Field>
-      <Field label="Description">
+      <Field label={tr("Description")}>
         <Textarea rows={3} value={desc} onChange={(e) => setDesc(e.target.value)} onBlur={() => desc !== b.description && saveText()} placeholder="What is this board for?" />
       </Field>
-      <Field label="Background">
+      <Field label={tr("Background")}>
         <div className="flex flex-wrap gap-2">
           {Object.entries(BOARD_BACKGROUNDS).map(([k, color]) => (
             <button
@@ -77,15 +83,39 @@ function General({ data }: { data: BoardData }) {
           ))}
         </div>
       </Field>
+      <Wallpaper data={data} />
       <div className="grid grid-cols-2 gap-4">
-        <Field label="Default view" hint="Opened when you visit this board.">
+        <Field label={tr("Label style")} hint="Solid labels use the full color.">
+          <Select value={b.labelStyle} onChange={(e) => display({ labelStyle: e.target.value })} className="w-full">
+            <option value="subtle">Subtle</option>
+            <option value="solid">Full color</option>
+          </Select>
+        </Field>
+        <Field label={tr("Swimlanes")} hint="Split the board into rows.">
+          <Select value={b.swimlanes} onChange={(e) => display({ swimlanes: e.target.value })} className="w-full">
+            <option value="">Off</option>
+            <option value="member">By assignee</option>
+            <option value="priority">By priority</option>
+            <option value="label">By label</option>
+          </Select>
+        </Field>
+      </div>
+      <label className="flex items-start gap-3 rounded-lg border border-line px-3 py-2.5">
+        <Toggle checked={b.cardAging} onChange={(v) => display({ cardAging: v })} />
+        <span>
+          <span className="block text-[13px] font-medium">Card aging</span>
+          <span className="block text-xs text-muted">Cards fade when nobody has touched them for a week or more.</span>
+        </span>
+      </label>
+      <div className="grid grid-cols-2 gap-4">
+        <Field label={tr("Default view")} hint="Opened when you visit this board.">
           <Select value={b.defaultView} onChange={(e) => layout({ defaultView: e.target.value })} className="w-full">
             {["kanban", "table", "list", "calendar", "timeline", "dashboard", "workload"].map((v) => (
               <option key={v} value={v}>{v === "kanban" ? "Board" : v[0].toUpperCase() + v.slice(1)}</option>
             ))}
           </Select>
         </Field>
-        <Field label="List width">
+        <Field label={tr("List width")}>
           <Select value={b.listWidth} onChange={(e) => layout({ listWidth: Number(e.target.value) })} className="w-full">
             <option value={240}>Narrow</option>
             <option value={272}>Normal</option>
@@ -95,6 +125,66 @@ function General({ data }: { data: BoardData }) {
         </Field>
       </div>
     </div>
+  );
+}
+
+function Wallpaper({ data }: { data: BoardData }) {
+  const s = useStore();
+  const b = data.board;
+  const input = useRef<HTMLInputElement>(null);
+  const [busy, setBusy] = useState(false);
+  const src = useImage(b.wallpaper ? () => blobUrl(b.wallpaper) : null, b.wallpaper);
+  const pick = async (file?: File) => {
+    if (!file) return;
+    setBusy(true);
+    try {
+      const url = await shrinkImage(file);
+      await api.setBoardWallpaper(b.id, url);
+      await s.reloadBoard();
+      s.notify("Wallpaper updated");
+    } catch (e) {
+      s.notify(errMsg(e));
+    } finally {
+      setBusy(false);
+    }
+  };
+  const clear = async () => {
+    await s.run(() => api.setBoardWallpaper(b.id, ""));
+    await s.reloadBoard();
+  };
+  return (
+    <Field label={tr("Wallpaper")} hint="A picture behind your lists. Shared boards show it to everyone.">
+      <div
+        className="flex items-center gap-3"
+        onDragOver={(e) => e.preventDefault()}
+        onDrop={(e) => {
+          e.preventDefault();
+          pick(e.dataTransfer.files[0]);
+        }}
+      >
+        <button
+          onClick={() => input.current?.click()}
+          disabled={busy}
+          className={cn(
+            "group relative flex h-20 w-36 shrink-0 items-center justify-center overflow-hidden rounded-lg border-2 border-dashed border-line-strong text-muted transition-colors hover:border-accent hover:text-fg",
+            src && "border-solid",
+            busy && "shimmer",
+          )}
+          title="Choose an image"
+        >
+          {src ? <img src={src} alt="" className="anim-fade absolute inset-0 h-full w-full object-cover" /> : <ImagePlus size={20} />}
+          {src && <span className="absolute inset-0 flex items-center justify-center bg-black/40 text-xs font-medium text-white opacity-0 transition-opacity group-hover:opacity-100">Change</span>}
+        </button>
+        <div className="space-y-1.5 text-xs text-muted">
+          <div>JPEG, PNG, WebP or GIF. Drop an image here or click to choose one.</div>
+          <div className="flex gap-2">
+            <Button size="sm" icon={ImagePlus} onClick={() => input.current?.click()} disabled={busy}>{src ? "Change" : "Choose image"}</Button>
+            {b.wallpaper && <Button size="sm" variant="ghost" onClick={clear}>{tr("Remove")}</Button>}
+          </div>
+        </div>
+        <input ref={input} type="file" accept="image/*" hidden onChange={(e) => { pick(e.target.files?.[0]); e.target.value = ""; }} />
+      </div>
+    </Field>
   );
 }
 
@@ -153,7 +243,7 @@ function Fields({ data }: { data: BoardData }) {
       {edit ? (
         <div className="space-y-3 rounded-lg border border-line-strong p-3">
           <div className="grid grid-cols-2 gap-3">
-            <Field label="Name"><Input autoFocus value={name} onChange={(e) => setName(e.target.value)} /></Field>
+            <Field label={tr("Name")}><Input autoFocus value={name} onChange={(e) => setName(e.target.value)} /></Field>
             <Field label="Type">
               <Select value={kind} onChange={(e) => setKind(e.target.value as FieldKind)} className="w-full">
                 {KINDS.map(([k, l]) => <option key={k} value={k}>{l}</option>)}
@@ -161,7 +251,7 @@ function Fields({ data }: { data: BoardData }) {
             </Field>
           </div>
           {kind === "select" && (
-            <Field label="Options" hint="One per line.">
+            <Field label={tr("Options")} hint="One per line.">
               <Textarea rows={4} value={options} onChange={(e) => setOptions(e.target.value)} />
             </Field>
           )}
@@ -250,6 +340,9 @@ const CONDITIONS: [Condition["type"], string][] = [
   ["no_due_date", "Card has no due date"],
   ["overdue", "Card is overdue"],
   ["is_complete", "Card completion is"],
+  ["due_within_days", "Due within N days"],
+  ["checklist_done", "Checklist is finished"],
+  ["description_contains", "Description contains"],
 ];
 const ACTIONS: [Action["type"], string][] = [
   ["move_to_list", "Move to list"],
@@ -266,6 +359,16 @@ const ACTIONS: [Action["type"], string][] = [
   ["add_comment", "Add comment"],
   ["add_checklist_item", "Add checklist item"],
   ["notify", "Send notification"],
+  ["set_cover", "Set cover color"],
+  ["move_to_top", "Move to top of list"],
+  ["move_to_bottom", "Move to bottom of list"],
+  ["copy_to_list", "Copy card to list"],
+  ["set_start_in_days", "Set start date in N days"],
+  ["remind_in_hours", "Remind assignees in N hours"],
+  ["clear_assignees", "Remove all assignees"],
+  ["clear_labels", "Remove all labels"],
+  ["create_card", "Create another card"],
+  ["post_webhook", "Post to Discord / Slack / webhook"],
 ];
 
 /** Default params for a rule part of a given type, using the first list/label/member as a starting value. */
@@ -275,7 +378,13 @@ function defaults(type: string, data: BoardData): Record<string, unknown> {
   const member = data.members[0]?.member.id ?? 0;
   const milestone = data.milestones[0]?.id ?? 0;
   switch (type) {
-    case "in_list": case "move_to_list": return { listId: list };
+    case "in_list": case "move_to_list": case "copy_to_list": return { listId: list };
+    case "create_card": return { listId: list, title: "Follow up on {card}" };
+    case "post_webhook": return { url: "", text: "**{card}** moved to {list} on {board}" };
+    case "set_cover": return { cover: "violet" };
+    case "due_within_days": case "set_start_in_days": return { days: 2 };
+    case "remind_in_hours": return { hours: 24 };
+    case "description_contains": return { value: "" };
     case "has_label": case "lacks_label": case "add_label": case "remove_label": return { labelId: label };
     case "has_member": case "assign_member": case "unassign_member": return { memberId: member };
     case "priority_at_least": case "set_priority": return { value: 3 };
@@ -315,9 +424,25 @@ function Params({ part, data, onChange, optional }: { part: Record<string, unkno
         <option value="false">Incomplete</option>
       </Select>,
     );
+  if (part.type === "set_cover")
+    els.push(
+      <Select key="cv" value={part.cover as string} onChange={(e) => set("cover", e.target.value)}>
+        <option value="">No cover</option>
+        {SWATCH_NAMES.map((c) => <option key={c} value={c}>{c[0].toUpperCase() + c.slice(1)}</option>)}
+      </Select>,
+    );
+  if (part.type === "due_within_days" || part.type === "set_start_in_days")
+    els.push(<Input key="dd" type="number" className="w-24" value={part.days as number} onChange={(e) => set("days", Number(e.target.value))} />);
+  if (part.type === "remind_in_hours") els.push(<Input key="h" type="number" className="w-24" value={part.hours as number} onChange={(e) => set("hours", Number(e.target.value))} />);
+  if (part.type === "description_contains") els.push(<Input key="dc" className="w-48" value={part.value as string} onChange={(e) => set("value", e.target.value)} placeholder="text" />);
+  if (part.type === "create_card") els.push(<Input key="ct" className="min-w-56 flex-1" value={part.title as string} onChange={(e) => set("title", e.target.value)} placeholder="Card title ({card}, {list}, {board})" />);
+  if (part.type === "post_webhook")
+    els.push(
+      <Input key="u" className="min-w-56 flex-1" value={part.url as string} onChange={(e) => set("url", e.target.value)} placeholder="https://discord.com/api/webhooks/…" />,
+    );
   if (part.type === "title_contains") els.push(<Input key="t" className="w-48" value={part.value as string} onChange={(e) => set("value", e.target.value)} placeholder="text" />);
   if (part.type === "set_due_in_days") els.push(<Input key="d" type="number" className="w-24" value={part.days as number} onChange={(e) => set("days", Number(e.target.value))} />);
-  if ("text" in part) els.push(<Input key="x" className="min-w-56 flex-1" value={part.text as string} onChange={(e) => set("text", e.target.value)} placeholder={part.type === "notify" ? "Notification text" : "Text"} />);
+  if ("text" in part) els.push(<Input key="x" className="min-w-56 flex-1" value={part.text as string} onChange={(e) => set("text", e.target.value)} placeholder={part.type === "notify" ? "Notification text ({card}, {list}, {board})" : part.type === "post_webhook" ? "Message ({card}, {list}, {board}, {due})" : "Text"} />);
   return <>{els}</>;
 }
 
@@ -332,7 +457,7 @@ function RuleEditor({ data, initial, onDone }: { data: BoardData; initial: Autom
   const row = "flex flex-wrap items-center gap-2 rounded-lg border border-line bg-app px-3 py-2";
   return (
     <div className="space-y-4">
-      <Field label="Name"><Input autoFocus value={name} onChange={(e) => setName(e.target.value)} placeholder="e.g. Finish cards moved to Done" /></Field>
+      <Field label={tr("Name")}><Input autoFocus value={name} onChange={(e) => setName(e.target.value)} placeholder="e.g. Finish cards moved to Done" /></Field>
       <div>
         <div className="mb-1.5 text-xs font-semibold uppercase tracking-wide text-subtle">When</div>
         <div className={row}>
@@ -398,7 +523,7 @@ function RuleEditor({ data, initial, onDone }: { data: BoardData; initial: Autom
       </div>
       <div className="flex gap-2 border-t border-line pt-3">
         <Button variant="primary" onClick={save} disabled={!name.trim() || !rule.actions.length}>Save automation</Button>
-        <Button variant="ghost" onClick={onDone}>Cancel</Button>
+        <Button variant="ghost" onClick={onDone}>{tr("Cancel")}</Button>
       </div>
     </div>
   );
@@ -432,7 +557,7 @@ function Automations({ data }: { data: BoardData }) {
       )}
       {items?.map((a) => (
         <div key={a.id} className="flex items-center gap-3 rounded-lg border border-line px-3 py-2.5">
-          <Toggle checked={a.enabled} label="Enabled" onChange={async (v) => { await s.run(() => api.toggleAutomation(a.id, v)); load(); }} />
+          <Toggle checked={a.enabled} label={tr("Enabled")} onChange={async (v) => { await s.run(() => api.toggleAutomation(a.id, v)); load(); }} />
           <button className="min-w-0 flex-1 text-left" onClick={() => setEditing(a)}>
             <div className="text-[13px] font-medium">{a.name}</div>
             <div className="truncate text-xs text-muted">{describe(a, data)}</div>

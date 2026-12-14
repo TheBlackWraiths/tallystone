@@ -5,10 +5,11 @@ import {
   Timer, Trash2, Undo2, Users, Workflow, X, Zap,
 } from "lucide-react";
 import { useEffect, useState } from "react";
-import { api, type BoardViewKind, type Card, type List } from "../lib/api";
-import { EMPTY_FILTERS, filtersActive, useCanEdit, useIsShared, useStore, type DueFilter, type StatusFilter } from "../lib/store";
+import { api, type BoardViewKind, type Card, type CommunityMember, type List } from "../lib/api";
+import { EMPTY_FILTERS, filtersActive, useCanEdit, useIsShared, usePresence, useStore, type DueFilter, type StatusFilter } from "../lib/store";
 import { cn, errMsg, formatClock, labelColor, PRIORITIES } from "../lib/utils";
 import { Avatar, Button, EmptyState, IconButton, InlineEdit, Input, Kbd, MenuItem, MenuLabel, MenuSeparator, Modal, Popover } from "./ui";
+import { t as tr } from "../lib/i18n";
 
 const TITLES: Record<string, string> = {
   templates: "Templates", settings: "Settings", home: "Boards", mytasks: "My tasks", planner: "Planner",
@@ -65,28 +66,29 @@ export function TopBar() {
       </div>
 
       <button
+        data-tour="search"
         onClick={() => s.set({ searchOpen: true })}
         className="flex h-8 w-72 items-center gap-2 rounded-md border border-line-strong bg-panel px-2.5 text-[13px] text-subtle transition-colors hover:border-subtle"
       >
         <Search size={14} />
-        <span className="flex-1 text-left">Search or run a command…</span>
+        <span className="flex-1 text-left">{tr("Search or run a command…")}</span>
         <Kbd>Ctrl K</Kbd>
       </button>
 
       <div className="flex flex-1 items-center justify-end gap-1">
         <RunningTimer />
         <PomodoroChip />
-        <IconButton icon={Undo2} label="Undo (Ctrl+Z)" onClick={() => s.undo()} />
-        <IconButton icon={Redo2} label="Redo (Ctrl+Shift+Z)" onClick={() => s.redo()} />
+        <IconButton icon={Undo2} label={tr("Undo (Ctrl+Z)")} onClick={() => s.undo()} />
+        <IconButton icon={Redo2} label={tr("Redo (Ctrl+Shift+Z)")} onClick={() => s.redo()} />
         <div className="relative">
-          <IconButton icon={Bell} label="Inbox" active={s.view === "inbox"} onClick={() => s.setView("inbox")} />
+          <IconButton icon={Bell} label={tr("Inbox")} active={s.view === "inbox"} onClick={() => s.setView("inbox")} />
           {s.unread > 0 && (
             <span className="pointer-events-none absolute right-1 top-1 flex h-3.5 min-w-3.5 items-center justify-center rounded-full bg-accent px-0.5 text-[9px] font-bold text-app">
               {s.unread > 9 ? "9+" : s.unread}
             </span>
           )}
         </div>
-        <IconButton icon={Keyboard} label="Keyboard shortcuts (?)" onClick={() => s.set({ shortcutsOpen: true })} />
+        <IconButton icon={Keyboard} label={tr("Keyboard shortcuts (?)")} onClick={() => s.set({ shortcutsOpen: true })} />
       </div>
     </header>
   );
@@ -145,16 +147,37 @@ function PomodoroChip() {
 }
 
 const VIEWS: { id: BoardViewKind; label: string; icon: typeof Kanban }[] = [
-  { id: "kanban", label: "Board", icon: Kanban },
-  { id: "table", label: "Table", icon: Table2 },
-  { id: "list", label: "List", icon: ListIcon },
-  { id: "calendar", label: "Calendar", icon: CalendarDays },
-  { id: "timeline", label: "Timeline", icon: GanttChart },
-  { id: "dashboard", label: "Dashboard", icon: LayoutDashboard },
-  { id: "workload", label: "Workload", icon: Users },
+  { id: "kanban", label: tr("Board"), icon: Kanban },
+  { id: "table", label: tr("Table"), icon: Table2 },
+  { id: "list", label: tr("List"), icon: ListIcon },
+  { id: "calendar", label: tr("Calendar"), icon: CalendarDays },
+  { id: "timeline", label: tr("Timeline"), icon: GanttChart },
+  { id: "dashboard", label: tr("Dashboard"), icon: LayoutDashboard },
+  { id: "workload", label: tr("Workload"), icon: Users },
 ];
 
 /** Second header row for boards: view switcher and board actions. */
+/** Avatars of community members who have this board open. */
+function BoardPresence({ boardId }: { boardId: number }) {
+  const here = usePresence(boardId);
+  const members = useStore((s) => s.members);
+  if (!here.length) return null;
+  return (
+    <div className="anim-fade mr-1 flex -space-x-1.5" title={`${here.map((p) => p.name).join(", ")} ${here.length === 1 ? "is" : "are"} here`}>
+      {here.slice(0, 5).map((p) => {
+        const m = members.find((x) => x.id === p.memberId);
+        return (
+          <span key={p.uid} className="relative rounded-full ring-2 ring-app">
+            <Avatar name={p.name} color={m?.color ?? "sky"} src={m?.avatar || undefined} size={22} />
+            <span className="absolute -bottom-0.5 -right-0.5 h-2 w-2 rounded-full bg-emerald-400 ring-2 ring-app" />
+          </span>
+        );
+      })}
+      {here.length > 5 && <span className="flex h-[22px] w-[22px] items-center justify-center rounded-full bg-hover text-[10px] ring-2 ring-app">+{here.length - 5}</span>}
+    </div>
+  );
+}
+
 export function BoardToolbar() {
   const s = useStore();
   const canEdit = useCanEdit();
@@ -163,18 +186,21 @@ export function BoardToolbar() {
   const [archivedOpen, setArchivedOpen] = useState(false);
   const [templateOpen, setTemplateOpen] = useState(false);
   const [dupOpen, setDupOpen] = useState(false);
-  const exportFile = async (kind: "json" | "csv") => {
+  const [accessOpen, setAccessOpen] = useState(false);
+  const exportFile = async (kind: "json" | "csv" | "ics") => {
     const path = await saveDialog({
       defaultPath: `${board.name.replace(/[\\/:*?"<>|]/g, "_")}.${kind}`,
-      filters: [{ name: kind.toUpperCase(), extensions: [kind] }],
+      filters: [{ name: kind === "ics" ? "Calendar" : kind.toUpperCase(), extensions: [kind] }],
     });
     if (!path) return;
-    const ok = await s.run(() => (kind === "json" ? api.exportBoard(board.id, path) : api.exportBoardCsv(board.id, path)).then(() => true));
+    const ok = await s.run(() =>
+      (kind === "json" ? api.exportBoard(board.id, path) : kind === "csv" ? api.exportBoardCsv(board.id, path) : api.exportIcs(board.id, path)).then(() => true),
+    );
     if (ok) s.notify(`Exported to ${path}`);
   };
   return (
     <div className="flex h-11 shrink-0 items-center gap-2 border-b border-line bg-app px-3">
-      <div className="flex min-w-0 items-center gap-0.5 overflow-x-auto">
+      <div data-tour="views" className="flex min-w-0 items-center gap-0.5 overflow-x-auto">
         {VIEWS.map((v) => (
           <button
             key={v.id}
@@ -190,6 +216,7 @@ export function BoardToolbar() {
         ))}
       </div>
       <div className="flex-1" />
+      {shared && <BoardPresence boardId={board.id} />}
       {shared && (
         <button
           onClick={() => s.setView("settings")}
@@ -197,14 +224,14 @@ export function BoardToolbar() {
           className="mr-1 inline-flex h-7 items-center gap-1.5 rounded-md border border-line px-2 text-xs text-muted hover:bg-hover hover:text-fg"
         >
           {s.community?.lastError ? <CloudOff size={13} className="text-amber-500" /> : <Cloud size={13} />}
-          Shared
+          {tr("Shared")}
         </button>
       )}
       <BoardMembers />
       <FilterMenu />
       <IconButton icon={Activity} label="Activity (A)" active={s.activityOpen} onClick={() => s.set({ activityOpen: !s.activityOpen })} />
-      {canEdit && <IconButton icon={Workflow} label="Automations" onClick={() => s.set({ boardSettings: "automations" })} />}
-      <Popover align="right" width="w-60" trigger={({ toggle }) => <IconButton icon={MoreHorizontal} label="Board menu" onClick={toggle} />}>
+      {canEdit && <IconButton icon={Workflow} label={tr("Automations")} onClick={() => s.set({ boardSettings: "automations" })} />}
+      <Popover align="right" width="w-60" trigger={({ toggle }) => <IconButton icon={MoreHorizontal} label={tr("Board menu")} onClick={toggle} />}>
         {(close) => (
           <>
             {canEdit && <MenuItem icon={Settings2} onClick={() => (close(), s.set({ boardSettings: "general" }))}>Board settings</MenuItem>}
@@ -215,11 +242,13 @@ export function BoardToolbar() {
             <MenuItem icon={LayoutTemplate} onClick={() => (close(), setTemplateOpen(true))}>Save as template</MenuItem>
             <MenuItem icon={Download} onClick={() => (close(), exportFile("json"))}>Export / share board file</MenuItem>
             <MenuItem icon={FileSpreadsheet} onClick={() => (close(), exportFile("csv"))}>Export as CSV</MenuItem>
-            {s.community?.connected && !s.community.revoked && (
+            <MenuItem icon={CalendarDays} onClick={() => (close(), exportFile("ics"))}>Export calendar (.ics)</MenuItem>
+            {(s.community?.communities ?? []).some((x) => x.connected && !x.revoked) && (
               <>
                 <MenuSeparator />
                 {shared ? (
                   <>
+                    <MenuItem icon={Users} onClick={() => (close(), setAccessOpen(true))}>Who has access…</MenuItem>
                     <MenuItem
                       icon={CloudOff}
                       onClick={() => {
@@ -237,7 +266,7 @@ export function BoardToolbar() {
                     >
                       Stop syncing
                     </MenuItem>
-                    {(s.community.role === "owner" || s.community.role === "admin") && (
+                    {["owner", "admin"].includes(s.community?.communities.find((x) => x.boardIds.includes(board.id))?.role ?? "") && (
                       <MenuItem
                         icon={CloudOff}
                         danger
@@ -259,21 +288,24 @@ export function BoardToolbar() {
                     )}
                   </>
                 ) : (
-                  s.community.role !== "viewer" && (
-                    <MenuItem
-                      icon={Cloud}
-                      onClick={async () => {
-                        close();
-                        const ok = await s.run(() => api.communityShareBoard(board.id).then(() => true));
-                        if (ok) {
-                          await s.refreshCommunity();
-                          s.notify(`Shared with ${s.community?.communityName ?? "your community"}`);
-                        }
-                      }}
-                    >
-                      Share with {s.community.communityName ?? "community"}
-                    </MenuItem>
-                  )
+                  (s.community?.communities ?? [])
+                    .filter((x) => x.connected && !x.revoked && x.role !== "viewer")
+                    .map((x) => (
+                      <MenuItem
+                        key={x.id}
+                        icon={Cloud}
+                        onClick={async () => {
+                          close();
+                          const ok = await s.run(() => api.communityShareBoard(board.id, x.id).then(() => true));
+                          if (ok) {
+                            await s.refreshCommunity();
+                            s.notify(`Shared with ${x.name}`);
+                          }
+                        }}
+                      >
+                        Share with {x.name}
+                      </MenuItem>
+                    ))
                 )}
               </>
             )}
@@ -316,6 +348,7 @@ export function BoardToolbar() {
         )}
       </Popover>
       {archivedOpen && <ArchivedModal boardId={board.id} onClose={() => setArchivedOpen(false)} />}
+      {accessOpen && <BoardAccessModal boardId={board.id} onClose={() => setAccessOpen(false)} />}
       {templateOpen && <SaveTemplateModal boardId={board.id} defaultName={board.name} onClose={() => setTemplateOpen(false)} />}
       {dupOpen && <DuplicateModal boardId={board.id} defaultName={`${board.name} copy`} onClose={() => setDupOpen(false)} />}
     </div>
@@ -329,7 +362,7 @@ function BoardMembers() {
   return (
     <button onClick={() => setView("workspace")} title="Workspace members" className="mr-1 flex -space-x-1.5 rounded-md p-1 hover:bg-hover">
       {members.slice(0, 4).map((m) => (
-        <Avatar key={m.member.id} name={m.member.name} color={m.member.color} size={22} title={`${m.member.name} · ${m.role}`} />
+        <Avatar key={m.member.id} name={m.member.name} color={m.member.color} src={m.member.avatar || undefined} size={22} title={`${m.member.name} · ${m.role}`} />
       ))}
       {members.length > 4 && <span className="flex h-[22px] w-[22px] items-center justify-center rounded-full bg-hover text-[10px] text-muted ring-2 ring-panel">+{members.length - 4}</span>}
     </button>
@@ -371,7 +404,7 @@ function FilterMenu() {
       onOpenChange={(o) => set({ filterOpen: o })}
       trigger={({ toggle: t, open }) => (
         <Button variant={active ? "secondary" : "ghost"} icon={Filter} onClick={t} className={cn(open && "bg-hover")}>
-          Filter{count > 0 && <span className="ml-0.5 rounded bg-primary px-1.5 text-[11px] text-primary-fg">{count}</span>}
+          {tr("Filter")}{count > 0 && <span className="ml-0.5 rounded bg-primary px-1.5 text-[11px] text-primary-fg">{count}</span>}
         </Button>
       )}
     >
@@ -438,6 +471,88 @@ function FilterMenu() {
   );
 }
 
+function BoardAccessModal({ boardId, onClose }: { boardId: number; onClose: () => void }) {
+  const s = useStore();
+  const [info, setInfo] = useState<Awaited<ReturnType<typeof api.communityBoardAccess>> | null>(null);
+  const [people, setPeople] = useState<CommunityMember[]>([]);
+  const [access, setAccess] = useState<"everyone" | "restricted">("everyone");
+  const [roles, setRoles] = useState<Record<string, string>>({});
+  useEffect(() => {
+    Promise.all([api.communityBoardAccess(boardId), api.communityMembers()])
+      .then(([a, m]) => {
+        setInfo(a);
+        setPeople(m);
+        setAccess(a.access);
+        setRoles(Object.fromEntries(a.members.map((x) => [x.uid, x.role])));
+      })
+      .catch((e) => s.notify(errMsg(e)));
+  }, [boardId]);
+  const save = async () => {
+    const members = Object.entries(roles).filter(([, r]) => r === "editor" || r === "viewer").map(([uid, role]) => ({ uid, role }));
+    const ok = await s.run(() => api.communitySetBoardAccess(boardId, access, members).then(() => true));
+    if (ok) {
+      s.notify(access === "everyone" ? "Everyone in the community can see this board" : `Only ${members.length} chosen ${members.length === 1 ? "person" : "people"} (plus admins) can see this board`);
+      onClose();
+    }
+  };
+  const manage = info?.canManage ?? false;
+  const always = (m: CommunityMember) => m.role === "owner" || m.role === "admin" || m.uid === info?.createdBy;
+  return (
+    <Modal
+      open
+      onClose={onClose}
+      title="Who has access"
+      width="max-w-lg"
+      footer={manage ? <><Button variant="ghost" onClick={onClose}>{tr("Cancel")}</Button><Button variant="primary" onClick={save}>{tr("Save")}</Button></> : <Button onClick={onClose}>{tr("Close")}</Button>}
+    >
+      {!info ? (
+        <div className="shimmer m-5 h-32 rounded-lg" />
+      ) : (
+        <div className="space-y-4 p-5">
+          {!manage && <p className="text-xs text-muted">Only admins and the person who shared this board can change who has access.</p>}
+          <div className="grid grid-cols-2 gap-2">
+            {(["everyone", "restricted"] as const).map((a) => (
+              <button
+                key={a}
+                disabled={!manage}
+                onClick={() => setAccess(a)}
+                className={cn("rounded-lg border p-3 text-left transition-colors", access === a ? "border-accent bg-accent/10" : "border-line hover:bg-hover/40")}
+              >
+                <div className="text-[13px] font-medium">{a === "everyone" ? "Everyone in the community" : "Only people I choose"}</div>
+                <div className="mt-0.5 text-xs text-muted">{a === "everyone" ? "Members edit, viewers read." : "Others won't see this board at all."}</div>
+              </button>
+            ))}
+          </div>
+          {access === "restricted" && (
+            <div className="anim-drop max-h-72 space-y-1 overflow-y-auto">
+              {people.map((m) => (
+                <div key={m.uid} className="flex items-center gap-3 rounded-md px-2 py-1.5 hover:bg-hover/40">
+                  <Avatar name={m.name} color={m.color} src={m.avatar || undefined} size={24} />
+                  <span className="min-w-0 flex-1 truncate text-[13px]">{m.name}</span>
+                  {always(m) ? (
+                    <span className="text-xs text-subtle">{m.uid === info.createdBy ? "Shared it" : "Admin"} · always</span>
+                  ) : (
+                    <select
+                      disabled={!manage}
+                      value={roles[m.uid] ?? "none"}
+                      onChange={(e) => setRoles((r) => ({ ...r, [m.uid]: e.target.value }))}
+                      className="h-7 rounded-md border border-line-strong bg-card px-1.5 text-xs"
+                    >
+                      <option value="none">No access</option>
+                      <option value="viewer">Can view</option>
+                      {m.role !== "viewer" && <option value="editor">Can edit</option>}
+                    </select>
+                  )}
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+      )}
+    </Modal>
+  );
+}
+
 function ArchivedModal({ boardId, onClose }: { boardId: number; onClose: () => void }) {
   const s = useStore();
   const [cards, setCards] = useState<Card[] | null>(null);
@@ -458,21 +573,51 @@ function ArchivedModal({ boardId, onClose }: { boardId: number; onClose: () => v
     load();
     s.reloadBoard();
   };
+  const [q, setQ] = useState("");
+  const match = (t: string) => t.toLowerCase().includes(q.trim().toLowerCase());
+  const shownLists = lists.filter((l) => match(l.name));
+  const shownCards = (cards ?? []).filter((c) => match(c.title) || match(listName(c.listId)));
+  const total = (cards?.length ?? 0) + lists.length;
   return (
     <Modal open onClose={onClose} title="Archived items" width="max-w-lg">
+      {total > 0 && (
+        <div className="flex items-center gap-2 border-b border-line px-4 py-2.5">
+          <Input value={q} onChange={(e) => setQ(e.target.value)} placeholder={`Search ${total} archived item${total === 1 ? "" : "s"}…`} className="flex-1" autoFocus />
+          {shownCards.length > 1 && (
+            <Button size="sm" icon={RotateCcw} onClick={() => after(async () => { for (const c of shownCards) await api.archiveCard(c.id, false); })}>
+              Restore {shownCards.length}
+            </Button>
+          )}
+        </div>
+      )}
       <div className="max-h-[60vh] overflow-y-auto p-2">
-        {cards && cards.length === 0 && lists.length === 0 && (
+        {cards && total === 0 && (
           <EmptyState icon={Archive} title="Nothing archived" description="Cards and lists you archive appear here so you can restore them later." />
         )}
-        {lists.length > 0 && <MenuLabel>Lists</MenuLabel>}
-        {lists.map((l) => (
-          <div key={`l${l.id}`} className="flex items-center gap-2 rounded-md px-3 py-2 hover:bg-hover/50">
+        {total > 0 && shownLists.length + shownCards.length === 0 && <p className="px-3 py-6 text-center text-[13px] text-muted">No archived items match “{q}”.</p>}
+        {shownLists.length > 0 && <MenuLabel>Lists</MenuLabel>}
+        {shownLists.map((l) => (
+          <div key={`l${l.id}`} className="group flex items-center gap-2 rounded-md px-3 py-2 hover:bg-hover/50">
             <div className="min-w-0 flex-1 truncate text-[13px] font-medium">{l.name}</div>
             <Button size="sm" icon={RotateCcw} onClick={() => after(() => api.archiveList(l.id, false))}>Restore</Button>
+            <IconButton
+              icon={Trash2}
+              label={tr("Delete permanently")}
+              className="h-7 w-7"
+              size={14}
+              onClick={() =>
+                s.ask({
+                  title: "Delete list",
+                  message: `"${l.name}" and every card in it will be permanently deleted.`,
+                  action: "Delete",
+                  onConfirm: () => after(() => api.deleteList(l.id)),
+                })
+              }
+            />
           </div>
         ))}
-        {cards && cards.length > 0 && <MenuLabel>Cards</MenuLabel>}
-        {cards?.map((c) => (
+        {shownCards.length > 0 && <MenuLabel>Cards</MenuLabel>}
+        {shownCards.map((c) => (
           <div key={c.id} className="flex items-center gap-2 rounded-md px-3 py-2 hover:bg-hover/50">
             <div className="min-w-0 flex-1">
               <div className="truncate text-[13px]">{c.title}</div>
@@ -481,7 +626,7 @@ function ArchivedModal({ boardId, onClose }: { boardId: number; onClose: () => v
             <Button size="sm" icon={RotateCcw} onClick={() => after(() => api.archiveCard(c.id, false))}>Restore</Button>
             <IconButton
               icon={Trash2}
-              label="Delete permanently"
+              label={tr("Delete permanently")}
               className="h-7 w-7"
               size={14}
               onClick={() =>
@@ -513,7 +658,7 @@ function DuplicateModal({ boardId, defaultName, onClose }: { boardId: number; de
     }
   };
   return (
-    <Modal open onClose={onClose} title="Duplicate board" footer={<><Button variant="ghost" onClick={onClose}>Cancel</Button><Button variant="primary" onClick={go} disabled={!name.trim()}>Duplicate</Button></>}>
+    <Modal open onClose={onClose} title="Duplicate board" footer={<><Button variant="ghost" onClick={onClose}>{tr("Cancel")}</Button><Button variant="primary" onClick={go} disabled={!name.trim()}>{tr("Duplicate")}</Button></>}>
       <div className="space-y-3 p-5">
         <Input value={name} onChange={(e) => setName(e.target.value)} autoFocus onKeyDown={(e) => e.key === "Enter" && go()} />
         <label className="flex items-center gap-2 text-[13px]">
@@ -538,7 +683,7 @@ function SaveTemplateModal({ boardId, defaultName, onClose }: { boardId: number;
     }
   };
   return (
-    <Modal open onClose={onClose} title="Save as template" footer={<><Button variant="ghost" onClick={onClose}>Cancel</Button><Button variant="primary" onClick={save} disabled={!name.trim()}>Save template</Button></>}>
+    <Modal open onClose={onClose} title="Save as template" footer={<><Button variant="ghost" onClick={onClose}>{tr("Cancel")}</Button><Button variant="primary" onClick={save} disabled={!name.trim()}>Save template</Button></>}>
       <div className="space-y-3 p-5">
         <label className="block space-y-1.5">
           <span className="text-xs text-muted">Name</span>

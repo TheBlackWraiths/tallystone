@@ -1,6 +1,6 @@
 [package]
 name = "tallystone-server"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2021"
 description = "Self-hostable community sync server for Tallystone"
 license = "GPL-3.0-only"
@@ -20,6 +20,8 @@ serde_json = "1"
 tiny_http = "0.12"
 sha2 = "0.10"
 getrandom = "0.2"
+ed25519-dalek = { version = "2", default-features = false, features = ["std"] }
+lettre = { version = "0.11", default-features = false, features = ["smtp-transport", "builder", "hostname", "rustls", "ring", "webpki-roots"] }
 
 [profile.release]
 # Thin LTO with parallel codegen: a few % larger binary, much faster release builds.

@@ -258,7 +258,8 @@ CREATE INDEX IF NOT EXISTS idx_cards_due ON cards(due_date);
 "#;
 
 /// Tables that sync with a community server: (table, entity kind, columns whose change marks a row dirty).
-pub const SYNC_TABLES: &[(&str, &str, &str)] = &[
+/// Synced columns as of schema v3. Frozen: v3 triggers must only name columns that exist then.
+const SYNC_TABLES_V3: &[(&str, &str, &str)] = &[
     ("boards", "board", "name, description, background, archived, default_view, list_width"),
     ("lists", "list", "name, position, wip_limit, archived, color, is_done, board_id"),
     ("labels", "label", "name, color"),
@@ -268,6 +269,187 @@ pub const SYNC_TABLES: &[(&str, &str, &str)] = &[
     ("milestones", "milestone", "name, due_date, completed"),
     ("custom_fields", "field", "name, kind, options, position"),
 ];
+
+/// Synced tables, their kind and the columns whose changes are pushed.
+pub const SYNC_TABLES: &[(&str, &str, &str)] = &[
+    ("boards", "board", "name, description, background, archived, default_view, list_width, wallpaper, label_style, card_aging"),
+    ("lists", "list", "name, position, wip_limit, archived, color, is_done, board_id"),
+    ("labels", "label", "name, color"),
+    ("cards", "card", "list_id, title, description, priority, due_date, completed, archived, position, start_date, estimate, recurrence, milestone_id, completed_at, cover, is_template"),
+    ("checklist_items", "checklist", "text, done, position, parent_id, card_id"),
+    ("comments", "comment", "body"),
+    ("milestones", "milestone", "name, due_date, completed"),
+    ("custom_fields", "field", "name, kind, options, position"),
+    ("comment_reactions", "reaction", "emoji"),
+    ("attachments", "attachment", "name, blob"),
+    ("time_entries", "time_entry", "started_at, ended_at, note"),
+];
+
+/// Insert/delete sync triggers for a table that was created with sync columns.
+fn row_triggers(t: &str, kind: &str) -> String {
+    let active = "(SELECT applying FROM sync_ctl WHERE id = 1) = 0";
+    format!(
+        "CREATE TRIGGER IF NOT EXISTS sync_{t}_ins AFTER INSERT ON {t} WHEN {active} BEGIN
+           UPDATE sync_ctl SET seq = seq + 1 WHERE id = 1;
+           UPDATE {t} SET uid = COALESCE(uid, lower(hex(randomblob(16)))), sync_dirty = (SELECT seq FROM sync_ctl WHERE id = 1), sync_at = {NOW_MS} WHERE id = NEW.id;
+         END;
+         CREATE TRIGGER IF NOT EXISTS sync_{t}_del AFTER DELETE ON {t} WHEN {active} AND OLD.synced = 1 BEGIN
+           INSERT OR REPLACE INTO sync_tombstones (kind, uid, deleted_at) VALUES ('{kind}', OLD.uid, {NOW_MS});
+         END;"
+    )
+}
+
+/// Trigger that marks a row dirty when one of its synced columns changes.
+fn upd_trigger(t: &str, cols: &str) -> String {
+    let active = "(SELECT applying FROM sync_ctl WHERE id = 1) = 0";
+    format!(
+        "CREATE TRIGGER IF NOT EXISTS sync_{t}_upd AFTER UPDATE OF {cols} ON {t} WHEN {active} BEGIN
+           UPDATE sync_ctl SET seq = seq + 1 WHERE id = 1;
+           UPDATE {t} SET sync_dirty = (SELECT seq FROM sync_ctl WHERE id = 1), sync_at = {NOW_MS} WHERE id = NEW.id;
+         END;"
+    )
+}
+
+/// Pre-release builds created schema v5 before every v5 change existed. Add whatever
+/// is missing; everything here is safe to run again.
+fn repair_v5(conn: &Connection) -> AppResult<()> {
+    let has = |t: &str, c: &str| -> AppResult<bool> {
+        let mut st = conn.prepare(&format!("PRAGMA table_info({t})"))?;
+        let cols = st.query_map([], |r| r.get::<_, String>(1))?.collect::<Result<Vec<_>, _>>()?;
+        Ok(cols.iter().any(|x| x == c))
+    };
+    let columns: &[(&str, &str, &str)] = &[
+        ("boards", "wallpaper", "TEXT NOT NULL DEFAULT ''"),
+        ("boards", "label_style", "TEXT NOT NULL DEFAULT 'subtle'"),
+        ("boards", "card_aging", "INTEGER NOT NULL DEFAULT 0"),
+        ("boards", "swimlanes", "TEXT NOT NULL DEFAULT ''"),
+        ("cards", "cover", "TEXT NOT NULL DEFAULT ''"),
+        ("cards", "is_template", "INTEGER NOT NULL DEFAULT 0"),
+        ("cards", "remind_at", "INTEGER"),
+        ("cards", "snoozed_until", "INTEGER"),
+        ("cards", "remind_repeat", "TEXT NOT NULL DEFAULT ''"),
+        ("comments", "parent_id", "INTEGER REFERENCES comments(id) ON DELETE CASCADE"),
+        ("attachments", "uid", "TEXT"),
+        ("attachments", "blob", "TEXT NOT NULL DEFAULT ''"),
+        ("attachments", "mime", "TEXT NOT NULL DEFAULT ''"),
+        ("attachments", "sync_dirty", "INTEGER NOT NULL DEFAULT 0"),
+        ("attachments", "sync_at", "INTEGER NOT NULL DEFAULT 0"),
+        ("attachments", "synced", "INTEGER NOT NULL DEFAULT 0"),
+        ("time_entries", "uid", "TEXT"),
+        ("time_entries", "sync_dirty", "INTEGER NOT NULL DEFAULT 0"),
+        ("time_entries", "sync_at", "INTEGER NOT NULL DEFAULT 0"),
+        ("time_entries", "synced", "INTEGER NOT NULL DEFAULT 0"),
+        // Several communities at once: which one a shared board belongs to,
+        // and which communities a delete has reached.
+        ("sync_boards", "community", "INTEGER NOT NULL DEFAULT 1"),
+        ("sync_tombstones", "sent_to", "TEXT NOT NULL DEFAULT ''"),
+    ];
+    let mut changed = false;
+    for (t, c, ddl) in columns {
+        if !has(t, c)? {
+            conn.execute_batch(&format!("ALTER TABLE {t} ADD COLUMN {c} {ddl};"))?;
+            changed = true;
+        }
+    }
+    let triggers: i64 = conn.query_row("SELECT COUNT(*) FROM sqlite_master WHERE type = 'trigger' AND name = 'sync_time_entries_upd'", [], |r| r.get(0))?;
+    if !changed && has("comment_reactions", "emoji")? && triggers == 1 {
+        return Ok(());
+    }
+    // Re-run the idempotent parts of v5 (tables, indexes, triggers).
+    let ddl: String = migration_v5()
+        .lines()
+        .filter(|l| !l.trim_start().starts_with("ALTER TABLE") && l.trim() != "UPDATE attachments SET uid = lower(hex(randomblob(16)));")
+        .collect::<Vec<_>>()
+        .join("\n");
+    conn.execute_batch(&ddl)?;
+    conn.execute("UPDATE attachments SET uid = lower(hex(randomblob(16))) WHERE uid IS NULL", [])?;
+    conn.execute("UPDATE time_entries SET uid = lower(hex(randomblob(16))) WHERE uid IS NULL", [])?;
+    Ok(())
+}
+
+/// v5: card covers and templates, reminders, board wallpaper and display options.
+fn migration_v5() -> String {
+    let mut sql = String::from(
+        "ALTER TABLE boards ADD COLUMN wallpaper TEXT NOT NULL DEFAULT '';
+         ALTER TABLE boards ADD COLUMN label_style TEXT NOT NULL DEFAULT 'subtle';
+         ALTER TABLE boards ADD COLUMN card_aging INTEGER NOT NULL DEFAULT 0;
+         ALTER TABLE boards ADD COLUMN swimlanes TEXT NOT NULL DEFAULT '';
+         ALTER TABLE cards ADD COLUMN cover TEXT NOT NULL DEFAULT '';
+         ALTER TABLE cards ADD COLUMN is_template INTEGER NOT NULL DEFAULT 0;
+         ALTER TABLE cards ADD COLUMN remind_at INTEGER;
+         ALTER TABLE cards ADD COLUMN snoozed_until INTEGER;
+         ALTER TABLE cards ADD COLUMN remind_repeat TEXT NOT NULL DEFAULT '';
+         CREATE TABLE IF NOT EXISTS goals (
+           id INTEGER PRIMARY KEY AUTOINCREMENT,
+           workspace_id INTEGER NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE,
+           title TEXT NOT NULL,
+           description TEXT NOT NULL DEFAULT '',
+           due_date TEXT,
+           color TEXT NOT NULL DEFAULT 'sky',
+           position INTEGER NOT NULL DEFAULT 0,
+           created_at INTEGER NOT NULL
+         );
+         CREATE TABLE IF NOT EXISTS key_results (
+           id INTEGER PRIMARY KEY AUTOINCREMENT,
+           goal_id INTEGER NOT NULL REFERENCES goals(id) ON DELETE CASCADE,
+           title TEXT NOT NULL,
+           kind TEXT NOT NULL DEFAULT 'number',
+           start_value REAL NOT NULL DEFAULT 0,
+           target REAL NOT NULL DEFAULT 100,
+           current REAL NOT NULL DEFAULT 0,
+           unit TEXT NOT NULL DEFAULT '',
+           position INTEGER NOT NULL DEFAULT 0
+         );
+         CREATE TABLE IF NOT EXISTS key_result_cards (
+           key_result_id INTEGER NOT NULL REFERENCES key_results(id) ON DELETE CASCADE,
+           card_id INTEGER NOT NULL REFERENCES cards(id) ON DELETE CASCADE,
+           PRIMARY KEY (key_result_id, card_id)
+         );
+         ALTER TABLE comments ADD COLUMN parent_id INTEGER REFERENCES comments(id) ON DELETE CASCADE;
+         CREATE TABLE IF NOT EXISTS comment_reactions (
+           id INTEGER PRIMARY KEY AUTOINCREMENT,
+           comment_id INTEGER NOT NULL REFERENCES comments(id) ON DELETE CASCADE,
+           member_id INTEGER REFERENCES members(id) ON DELETE CASCADE,
+           emoji TEXT NOT NULL,
+           created_at INTEGER NOT NULL,
+           uid TEXT,
+           sync_dirty INTEGER NOT NULL DEFAULT 0,
+           sync_at INTEGER NOT NULL DEFAULT 0,
+           synced INTEGER NOT NULL DEFAULT 0
+         );
+         CREATE UNIQUE INDEX IF NOT EXISTS idx_comment_reactions_uid ON comment_reactions(uid);
+         CREATE UNIQUE INDEX IF NOT EXISTS idx_comment_reactions_one ON comment_reactions(comment_id, member_id, emoji);
+         ALTER TABLE attachments ADD COLUMN uid TEXT;
+         ALTER TABLE attachments ADD COLUMN blob TEXT NOT NULL DEFAULT '';
+         ALTER TABLE attachments ADD COLUMN mime TEXT NOT NULL DEFAULT '';
+         UPDATE attachments SET uid = lower(hex(randomblob(16)));
+         ALTER TABLE attachments ADD COLUMN sync_dirty INTEGER NOT NULL DEFAULT 0;
+         ALTER TABLE attachments ADD COLUMN sync_at INTEGER NOT NULL DEFAULT 0;
+         ALTER TABLE attachments ADD COLUMN synced INTEGER NOT NULL DEFAULT 0;
+         CREATE UNIQUE INDEX IF NOT EXISTS idx_attachments_uid ON attachments(uid);
+         ALTER TABLE time_entries ADD COLUMN uid TEXT;
+         ALTER TABLE time_entries ADD COLUMN sync_dirty INTEGER NOT NULL DEFAULT 0;
+         ALTER TABLE time_entries ADD COLUMN sync_at INTEGER NOT NULL DEFAULT 0;
+         ALTER TABLE time_entries ADD COLUMN synced INTEGER NOT NULL DEFAULT 0;
+         UPDATE time_entries SET uid = lower(hex(randomblob(16)));
+         CREATE UNIQUE INDEX IF NOT EXISTS idx_time_entries_uid ON time_entries(uid);
+         CREATE TRIGGER IF NOT EXISTS attachments_uid AFTER INSERT ON attachments WHEN NEW.uid IS NULL BEGIN
+           UPDATE attachments SET uid = lower(hex(randomblob(16))) WHERE id = NEW.id;
+         END;
+        ",
+    );
+    for t in ["boards", "cards"] {
+        let cols = SYNC_TABLES.iter().find(|(x, _, _)| *x == t).unwrap().2;
+        sql += &format!("DROP TRIGGER IF EXISTS sync_{t}_upd;\n{}\n", upd_trigger(t, cols));
+    }
+    sql += &row_triggers("comment_reactions", "reaction");
+    for (t, kind) in [("attachments", "attachment"), ("time_entries", "time_entry")] {
+        let cols = SYNC_TABLES.iter().find(|(x, _, _)| *x == t).unwrap().2;
+        sql += &row_triggers(t, kind);
+        sql += &upd_trigger(t, cols);
+    }
+    sql
+}
 
 const NOW_MS: &str = "CAST((julianday('now') - 2440587.5) * 86400000 AS INTEGER)";
 
@@ -292,7 +474,7 @@ fn migration_v3() -> String {
             "UPDATE {table} SET sync_dirty = (SELECT seq FROM sync_ctl WHERE id = 1), sync_at = {NOW_MS} WHERE id = {id_expr};"
         )
     };
-    for (t, kind, cols) in SYNC_TABLES {
+    for (t, kind, cols) in SYNC_TABLES_V3 {
         sql += &format!(
             "ALTER TABLE {t} ADD COLUMN uid TEXT;
              ALTER TABLE {t} ADD COLUMN sync_dirty INTEGER NOT NULL DEFAULT 0;
@@ -358,7 +540,7 @@ CREATE INDEX IF NOT EXISTS idx_deliveries_hook ON webhook_deliveries(webhook_id,
 UPDATE settings SET value = 'dark' WHERE key = 'theme' AND value = 'slate';
 "#;
 
-pub const SCHEMA_VERSION: i64 = 4;
+pub const SCHEMA_VERSION: i64 = 5;
 
 pub fn open(path: &Path) -> AppResult<Connection> {
     let conn = Connection::open(path)?;
@@ -410,6 +592,13 @@ pub fn migrate(conn: &Connection) -> AppResult<()> {
         tx.execute_batch("PRAGMA user_version = 4")?;
         tx.commit()?;
     }
+    if version < 5 {
+        let tx = conn.unchecked_transaction()?;
+        tx.execute_batch(&migration_v5())?;
+        tx.execute_batch("PRAGMA user_version = 5")?;
+        tx.commit()?;
+    }
+    repair_v5(conn)?;
     // First run: add the welcome workspace once the schema is complete.
     if version < 1 {
         seed(conn)?;
@@ -586,6 +775,11 @@ pub fn remove_attachment_files<P: Params>(conn: &Connection, filter: &str, p: P)
         .query_map(p, |r| r.get::<_, String>(0))?
         .collect::<Result<Vec<_>, _>>()?;
     for path in paths {
+        // Synced files live in the shared, content-addressed blobs folder; keep those.
+        let p = std::path::Path::new(&path);
+        if p.parent().and_then(|d| d.file_name()).is_some_and(|n| n == "blobs") {
+            continue;
+        }
         let _ = std::fs::remove_file(path);
     }
     Ok(())
@@ -804,4 +998,38 @@ fn seed(conn: &Connection) -> AppResult<()> {
     };
     create_board_from(conn, ws, "Getting Started", &welcome)?;
     Ok(())
+}
+
+#[cfg(test)]
+mod repair_tests {
+    use super::*;
+
+    /// A database stuck on an early draft of v5 (missing later columns/tables) is repaired on open.
+    #[test]
+    fn repairs_partial_v5() {
+        let dir = std::env::temp_dir().join(format!("ts-repair-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("data.db");
+        let _ = std::fs::remove_file(&path);
+        {
+            let conn = open(&path).unwrap();
+            // Simulate the draft: drop what later v5 added.
+            conn.execute_batch(
+                "DROP TABLE comment_reactions; DROP TABLE key_result_cards; DROP TABLE key_results; DROP TABLE goals;
+                 ALTER TABLE comments DROP COLUMN parent_id; ALTER TABLE cards DROP COLUMN remind_repeat;",
+            )
+            .unwrap();
+        }
+        let conn = open(&path).unwrap();
+        conn.query_row("SELECT parent_id FROM comments LIMIT 1", [], |_| Ok(())).ok();
+        conn.prepare("SELECT parent_id FROM comments").unwrap();
+        conn.prepare("SELECT remind_repeat FROM cards").unwrap();
+        conn.prepare("SELECT emoji FROM comment_reactions").unwrap();
+        conn.prepare("SELECT title FROM goals").unwrap();
+        // Attachment insert trigger still works.
+        let n: i64 = conn.query_row("SELECT COUNT(*) FROM sqlite_master WHERE type='trigger' AND name='attachments_uid'", [], |r| r.get(0)).unwrap();
+        assert_eq!(n, 1);
+        drop(conn);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

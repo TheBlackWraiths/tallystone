@@ -216,12 +216,33 @@ pub fn get_card_detail(db: State<'_, Db>, id: i64) -> AppResult<CardDetail> {
         Activity::COLS
     ))?;
     let activity = stmt.query_map([id], Activity::from_row)?.collect::<Result<Vec<_>, _>>()?;
-    let mut stmt = conn.prepare("SELECT id, card_id, member_id, body, created_at, updated_at FROM comments WHERE card_id = ?1 ORDER BY created_at DESC")?;
-    let comments = stmt
+    let mut stmt = conn.prepare("SELECT id, card_id, member_id, body, created_at, updated_at, parent_id FROM comments WHERE card_id = ?1 ORDER BY created_at DESC")?;
+    let mut comments = stmt
         .query_map([id], |r| {
-            Ok(Comment { id: r.get(0)?, card_id: r.get(1)?, member_id: r.get(2)?, body: r.get(3)?, created_at: r.get(4)?, updated_at: r.get(5)? })
+            Ok(Comment {
+                id: r.get(0)?,
+                card_id: r.get(1)?,
+                member_id: r.get(2)?,
+                body: r.get(3)?,
+                created_at: r.get(4)?,
+                updated_at: r.get(5)?,
+                parent_id: r.get(6)?,
+                reactions: vec![],
+            })
         })?
         .collect::<Result<Vec<_>, _>>()?;
+    let mut stmt = conn.prepare(
+        "SELECT r.comment_id, r.emoji, r.member_id FROM comment_reactions r JOIN comments m ON m.id = r.comment_id WHERE m.card_id = ?1 ORDER BY r.id",
+    )?;
+    let rows = stmt.query_map([id], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?, r.get::<_, Option<i64>>(2)?)))?.collect::<Result<Vec<_>, _>>()?;
+    for (cid, emoji, member) in rows {
+        if let Some(c) = comments.iter_mut().find(|c| c.id == cid) {
+            match c.reactions.iter_mut().find(|x| x.emoji == emoji) {
+                Some(x) => x.member_ids.extend(member),
+                None => c.reactions.push(Reaction { emoji, member_ids: member.into_iter().collect() }),
+            }
+        }
+    }
     let mut stmt = conn.prepare("SELECT id, card_id, member_id, started_at, ended_at, note FROM time_entries WHERE card_id = ?1 ORDER BY started_at DESC")?;
     let time_entries = stmt
         .query_map([id], |r| {
@@ -331,11 +352,18 @@ pub fn add_attachment(app: AppHandle, db: State<'_, Db>, card_id: i64, source: S
     let t = db::now();
     let dest = dir.join(format!("{t}_{name}"));
     std::fs::copy(&src, &dest)?;
+    // Content id so shared boards can transfer the file (large files stay local only).
+    let (blob, mime) = if meta.len() as usize <= crate::blobs::MAX_BLOB {
+        let bytes = std::fs::read(&dest)?;
+        (crate::blobs::hash(&bytes), crate::blobs::mime_of(&bytes).to_string())
+    } else {
+        (String::new(), String::new())
+    };
     let conn = db.conn()?;
     let board_id = db::board_of_card(&conn, card_id)?;
     conn.execute(
-        "INSERT INTO attachments (card_id, name, path, size, created_at) VALUES (?1, ?2, ?3, ?4, ?5)",
-        params![card_id, name, dest.to_string_lossy(), meta.len() as i64, t],
+        "INSERT INTO attachments (card_id, name, path, size, created_at, blob, mime) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+        params![card_id, name, dest.to_string_lossy(), meta.len() as i64, t, blob, mime],
     )?;
     db::log(&conn, board_id, Some(card_id), &format!("attached {name}"))?;
     Ok(())
@@ -343,17 +371,35 @@ pub fn add_attachment(app: AppHandle, db: State<'_, Db>, card_id: i64, source: S
 
 #[tauri::command]
 pub fn open_attachment(app: AppHandle, db: State<'_, Db>, id: i64) -> AppResult<()> {
-    let path: String = db.conn()?.query_row("SELECT path FROM attachments WHERE id = ?1", [id], |r| r.get(0))?;
-    if !std::path::Path::new(&path).exists() {
+    let (path, name): (String, String) = db.conn()?.query_row("SELECT path, name FROM attachments WHERE id = ?1", [id], |r| Ok((r.get(0)?, r.get(1)?)))?;
+    if path.is_empty() {
+        return Err(bad("This file is still downloading from the community. Try again in a moment."));
+    }
+    let p = std::path::Path::new(&path);
+    if !p.exists() {
         return Err(bad("Attachment file is missing"));
     }
-    app.opener().open_path(path, None::<&str>).map_err(|e| bad(e.to_string()))
+    // Synced files are stored by content id; open a copy under the real name.
+    let open = if p.parent().and_then(|d| d.file_name()).is_some_and(|n| n == "blobs") {
+        let dir = std::env::temp_dir().join("tallystone-files").join(p.file_name().unwrap_or_default());
+        std::fs::create_dir_all(&dir)?;
+        let safe: String = name.chars().map(|c| if r#"\/:*?"<>|"#.contains(c) { '_' } else { c }).collect();
+        let dest = dir.join(if safe.is_empty() { "file".to_string() } else { safe });
+        if !dest.exists() {
+            std::fs::copy(p, &dest)?;
+        }
+        dest.to_string_lossy().to_string()
+    } else {
+        path
+    };
+    app.opener().open_path(open, None::<&str>).map_err(|e| bad(e.to_string()))
 }
 
 #[tauri::command]
 pub fn delete_attachment(db: State<'_, Db>, id: i64) -> AppResult<()> {
     let conn = db.conn()?;
     db::remove_attachment_files(&conn, "a.id = ?1", [id])?;
+    conn.execute("UPDATE cards SET cover = '' WHERE cover = ?1", [format!("image:{id}")])?;
     conn.execute("DELETE FROM attachments WHERE id = ?1", [id])?;
     Ok(())
 }

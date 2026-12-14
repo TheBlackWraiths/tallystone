@@ -5,19 +5,27 @@
 //! Run it standalone (`tallystone-server`) or embedded inside the desktop app.
 
 pub mod store;
+mod extras;
 
 use rusqlite::Connection;
 use serde::Deserialize;
 use serde_json::{json, Value};
 use std::io::Read;
 use std::path::PathBuf;
-use std::sync::{Arc, Mutex};
+use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+use std::sync::{Arc, Condvar, Mutex};
+use std::time::Duration;
 use store::{Change, Outcome, User};
 use tiny_http::{Header, Method, Request, Response, Server};
 
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 const MAX_BODY: usize = 8 * 1024 * 1024;
 const WORKERS: usize = 4;
+/// How long a `wait` request is held open before returning "no news".
+const WAIT_SECS: u64 = 20;
+/// Cap on simultaneous `wait` requests (each holds a thread).
+const MAX_WAITERS: usize = 512;
 
 #[derive(Clone, Debug)]
 pub struct Config {
@@ -33,12 +41,15 @@ pub struct Config {
 
 pub struct Running {
     server: Arc<Server>,
+    ctx: Arc<Ctx>,
     threads: Vec<std::thread::JoinHandle<()>>,
     pub port: u16,
 }
 
 impl Running {
     pub fn stop(self) {
+        self.ctx.stopped.store(true, Ordering::SeqCst);
+        self.ctx.changed.notify_all();
         self.server.unblock();
         for _ in 1..self.threads.len() {
             self.server.unblock();
@@ -51,7 +62,60 @@ impl Running {
 
 struct Ctx {
     conn: Mutex<Connection>,
+    data_dir: PathBuf,
     public_url: Option<String>,
+    /// Bumped whenever shared data or membership changes; `wait` requests sleep on it.
+    version: Mutex<u64>,
+    changed: Condvar,
+    waiters: AtomicUsize,
+    stopped: AtomicBool,
+    /// Who is looking at which board/card right now (memory only).
+    presence: Mutex<HashMap<String, Presence>>,
+    /// Bumped when presence changes; separate from `version` so it doesn't trigger syncs.
+    presence_version: AtomicU64,
+}
+
+#[derive(Clone)]
+struct Presence {
+    name: String,
+    board: Option<String>,
+    card: Option<String>,
+    typing: bool,
+    at: std::time::Instant,
+}
+
+/// Presence older than this is dropped (apps send a heartbeat every ~25 s).
+const PRESENCE_TTL: Duration = Duration::from_secs(70);
+/// Typing indicators clear on their own after this long.
+const TYPING_TTL: Duration = Duration::from_secs(8);
+
+impl Ctx {
+    fn bump(&self) {
+        if let Ok(mut v) = self.version.lock() {
+            *v += 1;
+        }
+        self.changed.notify_all();
+    }
+
+    fn bump_presence(&self) {
+        let _v = self.version.lock();
+        self.presence_version.fetch_add(1, Ordering::SeqCst);
+        self.changed.notify_all();
+    }
+
+    fn presence_json(&self) -> Value {
+        let now = std::time::Instant::now();
+        let p = self.presence.lock().unwrap_or_else(|e| e.into_inner());
+        Value::Array(
+            p.iter()
+                .filter(|(_, x)| now.duration_since(x.at) < PRESENCE_TTL)
+                .map(|(uid, x)| {
+                    json!({ "uid": uid, "name": x.name, "boardUid": x.board, "cardUid": x.card,
+                        "typing": x.typing && now.duration_since(x.at) < TYPING_TTL })
+                })
+                .collect(),
+        )
+    }
 }
 
 /// Open (or create) the community database. Returns a one-time owner invite code
@@ -117,19 +181,43 @@ pub fn start(cfg: &Config) -> Result<Running, String> {
     let conn = store::open(&cfg.data_dir).map_err(|e| e.to_string())?;
     let server = Arc::new(Server::http(&cfg.bind).map_err(|e| format!("Could not listen on {}: {e}", cfg.bind))?);
     let port = server.server_addr().to_ip().map(|a| a.port()).unwrap_or(0);
-    let ctx = Arc::new(Ctx { conn: Mutex::new(conn), public_url: cfg.public_url.clone() });
+    let version = store::meta(&conn, "rev").and_then(|v| v.parse().ok()).unwrap_or(0);
+    let ctx = Arc::new(Ctx {
+        conn: Mutex::new(conn),
+        data_dir: cfg.data_dir.clone(),
+        public_url: cfg.public_url.clone(),
+        version: Mutex::new(version),
+        changed: Condvar::new(),
+        waiters: AtomicUsize::new(0),
+        stopped: AtomicBool::new(false),
+        presence: Mutex::new(HashMap::new()),
+        presence_version: AtomicU64::new(1),
+    });
     let threads = (0..WORKERS)
         .map(|_| {
             let server = server.clone();
             let ctx = ctx.clone();
             std::thread::spawn(move || {
                 while let Ok(req) = server.recv() {
-                    handle(&ctx, req);
+                    if req.url().starts_with("/api/v1/wait") && ctx.waiters.load(Ordering::SeqCst) < MAX_WAITERS {
+                        // Long-poll on its own thread so it never blocks normal requests.
+                        let ctx = ctx.clone();
+                        ctx.waiters.fetch_add(1, Ordering::SeqCst);
+                        std::thread::spawn(move || {
+                            wait(&ctx, req);
+                            ctx.waiters.fetch_sub(1, Ordering::SeqCst);
+                        });
+                    } else if req.url().starts_with("/api/v1/blobs/") {
+                        blob(&ctx, req);
+                    } else {
+                        handle(&ctx, req);
+                    }
                 }
             })
         })
         .collect();
-    Ok(Running { server, threads, port })
+    extras::digest_loop(ctx.clone());
+    Ok(Running { server, ctx, threads, port })
 }
 
 // ---------------------------------------------------------------------------
@@ -138,14 +226,18 @@ pub fn start(cfg: &Config) -> Result<Running, String> {
 struct Reply {
     status: u16,
     body: String,
-    html: bool,
+    ctype: &'static str,
 }
 
+const JSON: &str = "application/json";
+const HTML: &str = "text/html; charset=utf-8";
+const ICS: &str = "text/calendar; charset=utf-8";
+
 fn ok(v: Value) -> Reply {
-    Reply { status: 200, body: v.to_string(), html: false }
+    Reply { status: 200, body: v.to_string(), ctype: JSON }
 }
 fn err(status: u16, msg: &str) -> Reply {
-    Reply { status, body: json!({ "error": msg }).to_string(), html: false }
+    Reply { status, body: json!({ "error": msg }).to_string(), ctype: JSON }
 }
 
 fn header(req: &Request, name: &str) -> Option<String> {
@@ -170,20 +262,152 @@ fn handle(ctx: &Ctx, mut req: Request) {
     let reply = if too_big || req.as_reader().take(MAX_BODY as u64 + 1).read_to_string(&mut body).is_err() || body.len() > MAX_BODY {
         err(413, "Request body is too large or not valid UTF-8")
     } else {
-        route(ctx, &req, &method, &path, &body)
+        let before = rev_now(ctx);
+        let reply = route(ctx, &req, &method, &path, &body);
+        // Wake waiting members when shared data changed, or after membership/profile edits.
+        let wrote = method != Method::Get && reply.status < 300;
+        if (wrote && !path.ends_with("/sync") && !path.ends_with("/presence")) || rev_now(ctx) != before {
+            ctx.bump();
+        }
+        reply
     };
-    let ctype = if reply.html { "text/html; charset=utf-8" } else { "application/json" };
+    let ctype = reply.ctype;
     let resp = Response::from_string(reply.body)
         .with_status_code(reply.status)
         .with_header(Header::from_bytes("Content-Type", ctype).unwrap());
     let _ = req.respond(resp);
 }
 
+/// Largest shared file (attachment or wallpaper).
+const MAX_BLOB: usize = 25 * 1024 * 1024;
+
+/// `GET/HEAD/PUT /api/v1/blobs/{sha256}`: content-addressed files for shared boards.
+/// Uploads must hash to their name, so a member can't overwrite someone else's file.
+fn blob(ctx: &Ctx, mut req: Request) {
+    let hash = req.url().trim_start_matches("/api/v1/blobs/").split('?').next().unwrap_or("").to_lowercase();
+    let send = |req: Request, r: Reply| {
+        let resp = Response::from_string(r.body).with_status_code(r.status).with_header(Header::from_bytes("Content-Type", "application/json").unwrap());
+        let _ = req.respond(resp);
+    };
+    if hash.len() != 64 || !hash.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return send(req, err(400, "Invalid file id"));
+    }
+    let user = match ctx.conn.lock() {
+        Ok(c) => auth(&c, &req),
+        Err(_) => Err(err(500, "Server is busy")),
+    };
+    let user = match user {
+        Ok(u) => u,
+        Err(e) => return send(req, e),
+    };
+    let dir = ctx.data_dir.join("blobs");
+    let path = dir.join(&hash);
+    match req.method() {
+        Method::Get | Method::Head => match std::fs::File::open(&path) {
+            Ok(f) => {
+                let head = *req.method() == Method::Head;
+                let len = f.metadata().map(|m| m.len()).unwrap_or(0);
+                if head {
+                    let _ = req.respond(Response::empty(200).with_header(Header::from_bytes("Content-Length", len.to_string()).unwrap()));
+                } else {
+                    let resp = Response::from_file(f).with_header(Header::from_bytes("Content-Type", "application/octet-stream").unwrap());
+                    let _ = req.respond(resp);
+                }
+            }
+            Err(_) => send(req, err(404, "File not found")),
+        },
+        Method::Put => {
+            if store::role_rank(&user.role) < 1 {
+                return send(req, err(403, "Viewers cannot upload files"));
+            }
+            if req.body_length().is_some_and(|n| n > MAX_BLOB) {
+                return send(req, err(413, "File is larger than 25 MB"));
+            }
+            let mut bytes = Vec::new();
+            if req.as_reader().take(MAX_BLOB as u64 + 1).read_to_end(&mut bytes).is_err() || bytes.len() > MAX_BLOB {
+                return send(req, err(413, "File is larger than 25 MB"));
+            }
+            use sha2::Digest;
+            let got = format!("{:x}", sha2::Sha256::digest(&bytes));
+            if got != hash {
+                return send(req, err(400, "File content doesn't match its id"));
+            }
+            if !path.exists() {
+                let tmp = dir.join(format!("{hash}.part"));
+                if std::fs::create_dir_all(&dir).and_then(|_| std::fs::write(&tmp, &bytes)).and_then(|_| std::fs::rename(&tmp, &path)).is_err() {
+                    return send(req, err(500, "Could not store the file"));
+                }
+            }
+            send(req, ok(json!({ "ok": true, "size": bytes.len() })))
+        }
+        _ => send(req, err(405, "Method not allowed")),
+    }
+}
+
+fn rev_now(ctx: &Ctx) -> i64 {
+    ctx.conn.lock().ok().and_then(|c| store::meta(&c, "rev")).and_then(|v| v.parse().ok()).unwrap_or(0)
+}
+
+/// `GET /api/v1/wait?since=N`: returns as soon as the community changes after
+/// version N (or after WAIT_SECS with the same version), so apps sync instantly.
+fn wait(ctx: &Ctx, req: Request) {
+    let param = |name: &str| -> Option<u64> {
+        req.url().split_once('?').and_then(|(_, q)| q.split('&').find_map(|kv| kv.strip_prefix(name).and_then(|v| v.strip_prefix('=')))).and_then(|v| v.parse().ok())
+    };
+    let since: u64 = param("since").unwrap_or(0);
+    // Apps that know about presence pass p=; older apps only wake on data changes.
+    let psince: Option<u64> = param("p");
+    let authed = match ctx.conn.lock() {
+        Ok(c) => auth(&c, &req).map(|_| ()),
+        Err(_) => Err(err(500, "Server is busy")),
+    };
+    let reply = match authed {
+        Err(e) => e,
+        Ok(()) => {
+            let mut v = ctx.version.lock().unwrap_or_else(|e| e.into_inner());
+            let deadline = std::time::Instant::now() + Duration::from_secs(WAIT_SECS);
+            let same_p = || psince.is_none_or(|p| p == ctx.presence_version.load(Ordering::SeqCst));
+            while *v == since && since != 0 && same_p() && !ctx.stopped.load(Ordering::SeqCst) {
+                let left = deadline.saturating_duration_since(std::time::Instant::now());
+                if left.is_zero() {
+                    break;
+                }
+                v = ctx.changed.wait_timeout(v, left).unwrap_or_else(|e| e.into_inner()).0;
+            }
+            let version = *v;
+            drop(v);
+            ok(json!({ "version": version, "presenceVersion": ctx.presence_version.load(Ordering::SeqCst), "presence": ctx.presence_json() }))
+        }
+    };
+    let resp = Response::from_string(reply.body)
+        .with_status_code(reply.status)
+        .with_header(Header::from_bytes("Content-Type", "application/json").unwrap());
+    let _ = req.respond(resp);
+}
+
+/// Signed-in member (pending members are refused until approved).
 fn auth(conn: &Connection, req: &Request) -> Result<User, Reply> {
+    let u = auth_any(conn, req)?;
+    if u.status == "pending" {
+        return Err(err(403, "Waiting for an admin to approve your request to join."));
+    }
+    Ok(u)
+}
+
+/// Any token holder, including members waiting for approval.
+fn auth_any(conn: &Connection, req: &Request) -> Result<User, Reply> {
     let token = header(req, "Authorization")
         .and_then(|h| h.strip_prefix("Bearer ").map(|t| t.trim().to_string()))
         .ok_or_else(|| err(401, "Missing access token"))?;
     store::user_by_token(conn, &token).ok_or_else(|| err(401, "Access token is not valid. You may have been removed from the community."))
+}
+
+fn admin(conn: &Connection, req: &Request) -> Result<User, Reply> {
+    let u = auth(conn, req)?;
+    if store::role_rank(&u.role) < 2 {
+        return Err(err(403, "Only admins can do that"));
+    }
+    Ok(u)
 }
 
 fn parse<T: for<'de> Deserialize<'de>>(body: &str) -> Result<T, Reply> {
@@ -204,13 +428,48 @@ fn page(title: &str, inner: &str) -> Reply {
          <body><main>{inner}</main></body></html>",
         t = esc(title)
     );
-    Reply { status: 200, body, html: true }
+    Reply { status: 200, body, ctype: HTML }
+}
+
+#[derive(Deserialize)]
+struct AccessMember {
+    uid: String,
+    role: String,
+}
+
+#[derive(Deserialize)]
+struct AccessReq {
+    access: String,
+    #[serde(default)]
+    members: Vec<AccessMember>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct SettingsReq {
+    require_approval: Option<bool>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct PresenceReq {
+    #[serde(default)]
+    board_uid: Option<String>,
+    #[serde(default)]
+    card_uid: Option<String>,
+    #[serde(default)]
+    typing: bool,
+    /// The app is closing or idle.
+    #[serde(default)]
+    away: bool,
 }
 
 #[derive(Deserialize)]
 struct JoinReq {
     invite: String,
     name: String,
+    #[serde(default)]
+    device: Option<String>,
     #[serde(default)]
     color: Option<String>,
     #[serde(default)]
@@ -243,6 +502,9 @@ struct ProfileReq {
     avatar: Option<String>,
     #[serde(default)]
     bio: Option<String>,
+    /// Address for the daily email digest ("" to stop).
+    #[serde(default)]
+    email: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -274,6 +536,9 @@ fn route(ctx: &Ctx, req: &Request, method: &Method, path: &str, body: &str) -> R
     };
     let conn = &*conn;
     let seg: Vec<&str> = path.split('/').filter(|s| !s.is_empty()).collect();
+    if let Some(r) = extras::route(ctx, conn, req, method, &seg, body) {
+        return r.unwrap_or_else(|e| e);
+    }
     let result: Result<Reply, Reply> = (|| {
         match (method, seg.as_slice()) {
             (Method::Get, []) => {
@@ -302,17 +567,20 @@ fn route(ctx: &Ctx, req: &Request, method: &Method, path: &str, body: &str) -> R
                 let r: JoinReq = parse(body)?;
                 let color = r.color.unwrap_or_else(|| "sky".into());
                 let profile = store::Profile {
+                    device: r.device.as_deref().unwrap_or(""),
                     name: &r.name,
                     color: &color,
                     avatar: r.avatar.as_deref().unwrap_or(""),
                     bio: r.bio.as_deref().unwrap_or(""),
                 };
                 let (user, token, renamed) = store::redeem(conn, &r.invite, &profile).map_err(|e| err(400, &e))?;
-                Ok(ok(json!({ "token": token, "user": user, "renamed": renamed, "community": { "name": store::community_name(conn), "version": VERSION } })))
+                let pending = user.status == "pending";
+                Ok(ok(json!({ "token": token, "user": user, "renamed": renamed, "pending": pending, "community": { "name": store::community_name(conn), "version": VERSION } })))
             }
             (Method::Get, ["api", "v1", "me"]) => {
-                let u = auth(conn, req)?;
-                Ok(ok(json!({ "user": u, "community": { "name": store::community_name(conn), "version": VERSION } })))
+                let u = auth_any(conn, req)?;
+                let email: String = conn.query_row("SELECT email FROM users WHERE uid = ?1", [&u.uid], |r| r.get(0)).unwrap_or_default();
+                Ok(ok(json!({ "user": u, "email": email, "community": { "name": store::community_name(conn), "version": VERSION } })))
             }
             (Method::Patch, ["api", "v1", "me"]) => {
                 let u = auth(conn, req)?;
@@ -326,6 +594,12 @@ fn route(ctx: &Ctx, req: &Request, method: &Method, path: &str, body: &str) -> R
                 }
                 if let Some(c) = r.color.as_deref().filter(|c| c.len() <= 20) {
                     conn.execute("UPDATE users SET color = ?1 WHERE uid = ?2", [c, &u.uid]).map_err(db)?;
+                }
+                if let Some(e) = r.email.as_deref().map(str::trim) {
+                    if !e.is_empty() && (!e.contains('@') || e.len() > 200 || e.contains(char::is_whitespace)) {
+                        return Err(err(400, "That doesn't look like an email address"));
+                    }
+                    conn.execute("UPDATE users SET email = ?1 WHERE uid = ?2", [e, &u.uid]).map_err(db)?;
                 }
                 if let Some(b) = r.bio.as_deref() {
                     let b: String = b.chars().take(160).collect();
@@ -355,6 +629,7 @@ fn route(ctx: &Ctx, req: &Request, method: &Method, path: &str, body: &str) -> R
                     return Err(err(400, "Name is required"));
                 }
                 store::set_meta(conn, "name", name).map_err(db)?;
+                store::log(conn, &u, "renamed the community", name, "");
                 Ok(ok(json!({ "name": name })))
             }
             (Method::Get, ["api", "v1", "avatars", uid]) => {
@@ -364,6 +639,34 @@ fn route(ctx: &Ctx, req: &Request, method: &Method, path: &str, body: &str) -> R
                     .ok();
                 let (avatar, rev) = a.ok_or_else(|| err(404, "Member not found"))?;
                 Ok(ok(json!({ "avatar": avatar, "avatarRev": rev })))
+            }
+            (Method::Post, ["api", "v1", "presence"]) => {
+                let u = auth(conn, req)?;
+                let r: PresenceReq = parse(body)?;
+                let clean = |v: Option<String>| v.filter(|s| !s.is_empty() && s.len() <= 64);
+                let next = Presence { name: u.name.clone(), board: clean(r.board_uid), card: clean(r.card_uid), typing: r.typing, at: std::time::Instant::now() };
+                let changed = {
+                    let mut p = ctx.presence.lock().unwrap_or_else(|e| e.into_inner());
+                    let now = std::time::Instant::now();
+                    let before = p.len();
+                    p.retain(|_, x| now.duration_since(x.at) < PRESENCE_TTL);
+                    let expired = p.len() != before;
+                    let same = p.get(&u.uid).is_some_and(|x| x.board == next.board && x.card == next.card && x.typing == next.typing && !next.typing);
+                    if r.away {
+                        p.remove(&u.uid).is_some() || expired
+                    } else {
+                        p.insert(u.uid.clone(), next);
+                        !same || expired
+                    }
+                };
+                if changed {
+                    ctx.bump_presence();
+                }
+                Ok(ok(json!({ "ok": true })))
+            }
+            (Method::Get, ["api", "v1", "activity"]) => {
+                auth(conn, req)?;
+                Ok(ok(json!({ "activity": store::activity(conn, 80).map_err(db)? })))
             }
             (Method::Get, ["api", "v1", "members"]) => {
                 auth(conn, req)?;
@@ -384,6 +687,7 @@ fn route(ctx: &Ctx, req: &Request, method: &Method, path: &str, body: &str) -> R
                     return Err(err(400, "A community needs at least one owner"));
                 }
                 conn.execute("UPDATE users SET role = ?1 WHERE uid = ?2", [&r.role, &target.uid]).map_err(db)?;
+                store::log(conn, &u, "changed role", &target.name, &format!("{} → {}", target.role, r.role));
                 Ok(ok(json!({ "member": store::user(conn, uid) })))
             }
             (Method::Delete, ["api", "v1", "members", uid]) => {
@@ -397,6 +701,44 @@ fn route(ctx: &Ctx, req: &Request, method: &Method, path: &str, body: &str) -> R
                     return Err(err(400, "The last owner can't leave. Make someone else an owner first."));
                 }
                 conn.execute("DELETE FROM users WHERE uid = ?1", [&target.uid]).map_err(db)?;
+                conn.execute("DELETE FROM board_members WHERE user_uid = ?1", [&target.uid]).map_err(db)?;
+                if !leaving {
+                    store::log(conn, &u, "removed member", &target.name, "");
+                }
+                Ok(ok(json!({ "ok": true })))
+            }
+            (Method::Post, ["api", "v1", "members", uid, "ban"]) => {
+                let u = auth(conn, req)?;
+                let target = store::user(conn, uid).ok_or_else(|| err(404, "Member not found"))?;
+                if target.uid == u.uid {
+                    return Err(err(400, "You can't ban yourself"));
+                }
+                if store::role_rank(&u.role) < 2 || store::role_rank(&target.role) > store::role_rank(&u.role) {
+                    return Err(err(403, "You can't ban this member"));
+                }
+                if target.role == "owner" && store::owner_count(conn) <= 1 {
+                    return Err(err(400, "The last owner can't be banned"));
+                }
+                store::ban(conn, &target.uid, &u.uid).map_err(db)?;
+                store::log(conn, &u, "banned member", &target.name, "");
+                Ok(ok(json!({ "ok": true })))
+            }
+            (Method::Get, ["api", "v1", "bans"]) => {
+                let u = auth(conn, req)?;
+                if store::role_rank(&u.role) < 2 {
+                    return Err(err(403, "Only admins can view bans"));
+                }
+                Ok(ok(json!({ "bans": store::bans(conn).map_err(db)? })))
+            }
+            (Method::Delete, ["api", "v1", "bans", id]) => {
+                let u = auth(conn, req)?;
+                if store::role_rank(&u.role) < 2 {
+                    return Err(err(403, "Only admins can lift bans"));
+                }
+                let id: i64 = id.parse().map_err(|_| err(400, "Invalid ban id"))?;
+                let name: String = conn.query_row("SELECT name FROM bans WHERE id = ?1", [id], |r| r.get(0)).unwrap_or_default();
+                conn.execute("DELETE FROM bans WHERE id = ?1", [id]).map_err(db)?;
+                store::log(conn, &u, "lifted ban", &name, "");
                 Ok(ok(json!({ "ok": true })))
             }
             (Method::Get, ["api", "v1", "invites"]) => {
@@ -418,6 +760,7 @@ fn route(ctx: &Ctx, req: &Request, method: &Method, path: &str, body: &str) -> R
                 }
                 let uses = r.uses.unwrap_or(1).clamp(1, 1000);
                 let code = store::create_invite(conn, &r.role, uses, r.hours.or(Some(72)), Some(&u.uid)).map_err(db)?;
+                store::log(conn, &u, "created invite", &r.role, &format!("{uses} use{}", if uses == 1 { "" } else { "s" }));
                 Ok(ok(json!({ "code": code, "link": format!("{}/join/{}", base_url(ctx, req), code) })))
             }
             (Method::Delete, ["api", "v1", "invites", id]) => {
@@ -427,11 +770,81 @@ fn route(ctx: &Ctx, req: &Request, method: &Method, path: &str, body: &str) -> R
                 }
                 let id: i64 = id.parse().map_err(|_| err(400, "Invalid invite id"))?;
                 conn.execute("DELETE FROM invites WHERE id = ?1", [id]).map_err(db)?;
+                store::log(conn, &u, "revoked invite", "", "");
                 Ok(ok(json!({ "ok": true })))
             }
             (Method::Get, ["api", "v1", "boards"]) => {
-                auth(conn, req)?;
-                Ok(ok(json!({ "boards": store::boards(conn).map_err(db)? })))
+                let u = auth(conn, req)?;
+                Ok(ok(json!({ "boards": store::boards_for(conn, &u).map_err(db)? })))
+            }
+            (Method::Get, ["api", "v1", "boards", uid, "access"]) => {
+                let u = auth(conn, req)?;
+                if store::board_access(conn, &u, uid).is_none() {
+                    return Err(err(404, "Board not found"));
+                }
+                let (access, members) = store::board_access_list(conn, uid).map_err(|_| err(404, "Board not found"))?;
+                let creator: Option<String> = conn.query_row("SELECT created_by FROM boards WHERE uid = ?1", [uid], |r| r.get(0)).ok().flatten();
+                let can_manage = store::role_rank(&u.role) >= 2 || creator.as_deref() == Some(u.uid.as_str());
+                Ok(ok(json!({ "access": access, "members": members, "createdBy": creator, "canManage": can_manage })))
+            }
+            (Method::Put, ["api", "v1", "boards", uid, "access"]) => {
+                let u = auth(conn, req)?;
+                let r: AccessReq = parse(body)?;
+                let (creator, name): (Option<String>, String) = conn
+                    .query_row("SELECT created_by, name FROM boards WHERE uid = ?1 AND deleted = 0", [uid], |r| Ok((r.get(0)?, r.get(1)?)))
+                    .map_err(|_| err(404, "Board not found"))?;
+                if store::role_rank(&u.role) < 2 && creator.as_deref() != Some(u.uid.as_str()) {
+                    return Err(err(403, "Only admins or the board's owner can change who has access"));
+                }
+                if !["everyone", "restricted"].contains(&r.access.as_str()) {
+                    return Err(err(400, "Access must be everyone or restricted"));
+                }
+                let mut members = Vec::new();
+                for m in r.members {
+                    if !["editor", "viewer"].contains(&m.role.as_str()) || store::user(conn, &m.uid).is_none() {
+                        return Err(err(400, "Each person needs the editor or viewer role"));
+                    }
+                    members.push((m.uid, m.role));
+                }
+                store::set_board_access(conn, uid, &r.access, &members).map_err(db)?;
+                let summary = if r.access == "everyone" { "everyone".to_string() } else { format!("{} people", members.len()) };
+                store::log(conn, &u, "changed board access", &name, &summary);
+                Ok(ok(json!({ "ok": true })))
+            }
+            (Method::Get, ["api", "v1", "modlog"]) => {
+                admin(conn, req)?;
+                Ok(ok(json!({ "log": store::mod_log(conn, 200).map_err(db)? })))
+            }
+            (Method::Get, ["api", "v1", "settings"]) => {
+                admin(conn, req)?;
+                Ok(ok(json!({ "requireApproval": store::meta(conn, "requireApproval").as_deref() == Some("1") })))
+            }
+            (Method::Patch, ["api", "v1", "settings"]) => {
+                let u = admin(conn, req)?;
+                let r: SettingsReq = parse(body)?;
+                if let Some(v) = r.require_approval {
+                    store::set_meta(conn, "requireApproval", if v { "1" } else { "0" }).map_err(db)?;
+                    store::log(conn, &u, if v { "turned on join approval" } else { "turned off join approval" }, "", "");
+                }
+                Ok(ok(json!({ "requireApproval": store::meta(conn, "requireApproval").as_deref() == Some("1") })))
+            }
+            (Method::Get, ["api", "v1", "pending"]) => {
+                admin(conn, req)?;
+                Ok(ok(json!({ "pending": store::pending_users(conn).map_err(db)? })))
+            }
+            (Method::Post, ["api", "v1", "pending", uid, "approve"]) => {
+                let u = admin(conn, req)?;
+                let target = store::user(conn, uid).filter(|t| t.status == "pending").ok_or_else(|| err(404, "No pending request from that person"))?;
+                conn.execute("UPDATE users SET status = 'active' WHERE uid = ?1", [uid]).map_err(db)?;
+                store::log(conn, &u, "approved join", &target.name, &target.role);
+                Ok(ok(json!({ "ok": true })))
+            }
+            (Method::Post, ["api", "v1", "pending", uid, "deny"]) => {
+                let u = admin(conn, req)?;
+                let target = store::user(conn, uid).filter(|t| t.status == "pending").ok_or_else(|| err(404, "No pending request from that person"))?;
+                conn.execute("DELETE FROM users WHERE uid = ?1", [uid]).map_err(db)?;
+                store::log(conn, &u, "denied join", &target.name, "");
+                Ok(ok(json!({ "ok": true })))
             }
             (Method::Post, ["api", "v1", "sync"]) => {
                 let u = auth(conn, req)?;
@@ -479,9 +892,24 @@ fn sync(conn: &Connection, user: &User, r: SyncReq) -> Result<Reply, Reply> {
     let mut boards = serde_json::Map::new();
     let mut changes: Vec<store::Entity> = stale;
     let mut more = false;
+    let mut revoked = Vec::new();
+    let mut access = serde_json::Map::new();
     for (uid, since) in r.boards {
         if !store::valid_uid(&uid) {
             continue;
+        }
+        match store::board_access(conn, user, &uid) {
+            None => {
+                // Tell the app to stop syncing a board it can no longer see (if the board exists).
+                let exists: bool = conn.query_row("SELECT COUNT(*) > 0 FROM boards WHERE uid = ?1 AND deleted = 0", [&uid], |r| r.get(0)).unwrap_or(false);
+                if exists {
+                    revoked.push(uid);
+                }
+                continue;
+            }
+            Some(a) => {
+                access.insert(uid.clone(), json!(a));
+            }
         }
         let items = store::pull(conn, &uid, since).map_err(db)?;
         if items.len() as i64 >= store::PULL_LIMIT {
@@ -496,8 +924,12 @@ fn sync(conn: &Connection, user: &User, r: SyncReq) -> Result<Reply, Reply> {
         "boards": boards,
         "changes": changes,
         "more": more,
+        "revoked": revoked,
+        "access": access,
         "members": store::users(conn).map_err(db)?,
         "me": store::user(conn, &user.uid),
+        // Every shared board, so apps can add new ones automatically.
+        "shared": store::boards_for(conn, user).map_err(db)?.into_iter().map(|b| json!({ "uid": b.uid, "name": b.name })).collect::<Vec<_>>(),
         "community": { "name": store::community_name(conn), "version": VERSION },
     })))
 }

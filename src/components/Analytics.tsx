@@ -3,7 +3,8 @@ import { useEffect, useState } from "react";
 import { api, type Analytics, type Bucket } from "../lib/api";
 import { useStore } from "../lib/store";
 import { cn, formatMinutes, labelColor, parseDate, PRIORITIES, swatch } from "../lib/utils";
-import { Avatar, Tabs } from "./ui";
+import { MemberAvatar, Tabs } from "./ui";
+import { t as tr } from "../lib/i18n";
 
 /** Analytics panel scoped to a board, a workspace, or everything (both null). */
 export function AnalyticsPanel({ workspaceId, boardId }: { workspaceId: number | null; boardId: number | null }) {
@@ -77,8 +78,8 @@ export function AnalyticsPanel({ workspaceId, boardId }: { workspaceId: number |
         <div className="mt-1.5 flex justify-between text-[10.5px] text-subtle">
           <span>{parseDate(data.daily[0]?.date ?? "2000-01-01").toLocaleDateString(undefined, { month: "short", day: "numeric" })}</span>
           <span className="flex gap-3">
-            <Legend className="bg-line-strong" label="Created" />
-            <Legend className="bg-accent" label="Completed" />
+            <Legend className="bg-line-strong" label={tr("Created")} />
+            <Legend className="bg-accent" label={tr("Completed")} />
           </span>
           <span>Today</span>
         </div>
@@ -142,7 +143,7 @@ function Workload({ rows }: { rows: Bucket[] }) {
         {rows.map((r) => (
           <div key={r.id} className="grid grid-cols-[8rem_1fr_6rem] items-center gap-3 text-xs">
             <span className="flex min-w-0 items-center gap-2">
-              {r.id ? <Avatar name={r.name} color={r.color} size={18} /> : <span className="h-[18px] w-[18px] rounded-full border border-dashed border-line-strong" />}
+              {r.id ? <MemberAvatar memberId={r.id} name={r.name} color={r.color} size={18} /> : <span className="h-[18px] w-[18px] rounded-full border border-dashed border-line-strong" />}
               <span className="truncate text-muted">{r.name}</span>
             </span>
             <div className="h-2 overflow-hidden rounded-full bg-hover">

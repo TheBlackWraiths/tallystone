@@ -6,6 +6,7 @@ import { addDays, cn, daysBetween, labelColor, parseDate, swatch, todayStr } fro
 import { EmptyState, Tabs, useContextMenu } from "../../ui";
 import { cardMenuItems } from "../CardItem";
 import { useVisibleCards } from "./shared";
+import { t as tr } from "../../../lib/i18n";
 
 type Drag = { id: number; mode: "move" | "start" | "end"; x0: number; start: string; end: string; dx: number };
 
@@ -97,7 +98,7 @@ export function TimelineView() {
   return (
     <div className="flex min-h-0 flex-1 flex-col">
       <div className="flex items-center gap-3 border-b border-line px-4 py-2">
-        <Tabs value={zoom} onChange={setZoom} items={[{ id: "day", label: "Days" }, { id: "week", label: "Weeks" }]} />
+        <Tabs value={zoom} onChange={setZoom} items={[{ id: "day", label: tr("Days") }, { id: "week", label: tr("Weeks") }]} />
         <span className="text-xs text-muted">Drag bars to reschedule; drag the edges to change start or due dates.</span>
       </div>
       <div className="flex min-h-0 flex-1 overflow-auto" onPointerMove={onMove}>

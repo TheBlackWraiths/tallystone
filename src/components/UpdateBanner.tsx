@@ -2,6 +2,7 @@ import { ArrowDownToLine, RotateCw, Sparkles, X } from "lucide-react";
 import { useUpdater } from "../lib/updater";
 import { openSettingsPage } from "./SettingsView";
 import { Button, IconButton } from "./ui";
+import { t as tr } from "../lib/i18n";
 
 /** Floating card offering a new version; shows progress and a restart button. */
 export function UpdateBanner() {
@@ -26,7 +27,7 @@ export function UpdateBanner() {
                 : `You have ${u.version}. Updates install in place, no reinstall needed.`}
           </div>
         </div>
-        {u.phase === "available" && <IconButton icon={X} label="Later" size={13} className="-mr-1 -mt-1 h-7 w-7" onClick={u.dismiss} />}
+        {u.phase === "available" && <IconButton icon={X} label={tr("Later")} size={13} className="-mr-1 -mt-1 h-7 w-7" onClick={u.dismiss} />}
       </div>
       {u.phase === "downloading" && (
         <div className="mx-4 mb-4 h-1.5 overflow-hidden rounded-full bg-hover">
@@ -40,10 +41,10 @@ export function UpdateBanner() {
               <Button size="sm" variant="ghost" onClick={() => openSettingsPage("updates")}>
                 What's new
               </Button>
-              <Button size="sm" variant="primary" icon={ArrowDownToLine} className="press" onClick={u.install}>Update now</Button>
+              <Button size="sm" variant="primary" icon={ArrowDownToLine} className="press" onClick={u.install}>{tr("Update now")}</Button>
             </>
           )}
-          {u.phase === "ready" && <Button size="sm" variant="primary" icon={RotateCw} className="press" onClick={u.restart}>Restart now</Button>}
+          {u.phase === "ready" && <Button size="sm" variant="primary" icon={RotateCw} className="press" onClick={u.restart}>{tr("Restart now")}</Button>}
         </div>
       )}
     </div>

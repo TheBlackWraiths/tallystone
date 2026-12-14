@@ -5,6 +5,8 @@ import { useEffect, useRef, useState } from "react";
 import { BoardView } from "./components/board/BoardView";
 import { CardModal } from "./components/CardModal";
 import { AnalyticsView, InboxView, MyTasksView, PlannerView, SearchView, WorkspaceView } from "./components/Pages";
+import { GoalsView } from "./components/Goals";
+import { blobsChanged } from "./lib/images";
 import { FocusMode, QuickCapture, usePomodoroTicker } from "./components/Productivity";
 import { SearchPalette } from "./components/SearchPalette";
 import { SettingsView } from "./components/SettingsView";
@@ -14,9 +16,10 @@ import { ContextMenuHost, IconButton } from "./components/ui";
 import { UpdateBanner } from "./components/UpdateBanner";
 import { startUpdateChecks } from "./lib/updater";
 import { ConfirmDialog, HomeView, NewBoardDialog, ShortcutsModal, TemplatesView } from "./components/Views";
-import { api, type BoardViewKind } from "./lib/api";
+import { api, type BoardViewKind, type Presence } from "./lib/api";
 import { bindings, comboFromEvent, SHORTCUT_DEFS } from "./lib/shortcuts";
 import { THEME_TOKENS, useStore } from "./lib/store";
+import { Tour } from "./components/Tour";
 import { ACCENTS, isTyping } from "./lib/utils";
 
 function useSystemDark() {
@@ -110,8 +113,26 @@ export default function App() {
     return () => window.clearInterval(t);
   }, [s.ready, s.currentMemberId]);
 
+  // Presence: tell the community which shared board/card is open (heartbeat keeps it fresh).
+  const boardId = s.board?.board.id ?? null;
+  useEffect(() => {
+    if (!s.community?.connected) return;
+    const send = () => api.communityPresence(boardId, s.openCardId, false).catch(() => {});
+    send();
+    const t = window.setInterval(send, 25_000);
+    return () => window.clearInterval(t);
+  }, [boardId, s.openCardId, s.community?.connected]);
+  useEffect(() => {
+    const bye = () => api.communityPresence(null, null, false, true).catch(() => {});
+    window.addEventListener("beforeunload", bye);
+    return () => window.removeEventListener("beforeunload", bye);
+  }, []);
+
   // Community sync: refresh when other members change shared boards.
   useEffect(() => {
+    const quick = listen("quick-add", () => useStore.setState({ captureOpen: true }));
+    const files = listen("blobs-ready", () => blobsChanged());
+    const presence = listen<Presence[]>("community-presence", (e) => useStore.setState({ presence: e.payload }));
     const changed = listen<{ boardIds: number[]; unlinked: number[] }>("community-changed", async (e) => {
       const st = useStore.getState();
       await st.refreshNav().catch(() => {});
@@ -125,6 +146,9 @@ export default function App() {
     const status = listen("community-status", () => useStore.getState().refreshCommunity());
     return () => {
       changed.then((f) => f());
+      quick.then((f) => f());
+      files.then((f) => f());
+      presence.then((f) => f());
       status.then((f) => f());
     };
   }, []);
@@ -233,6 +257,7 @@ export default function App() {
     s.view === "analytics" ? <AnalyticsView /> :
     s.view === "search" ? <SearchView /> :
     s.view === "workspace" ? <WorkspaceView /> :
+    s.view === "goals" ? <GoalsView /> :
     <HomeView />;
 
   return (
@@ -252,6 +277,7 @@ export default function App() {
       <ConfirmDialog />
       <ContextMenuHost />
       <UpdateBanner />
+      <Tour />
 
       {s.toast && (
         <div key={s.toast} className="anim-rise fixed bottom-5 left-1/2 z-[60] flex -translate-x-1/2 items-center gap-3 rounded-lg border border-line-strong bg-card py-2 pl-4 pr-2 text-[13px] shadow-lg shadow-black/25">

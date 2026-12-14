@@ -5,6 +5,7 @@ import {
   Archive,
   ArrowRight,
   Ban,
+  BellRing,
   CalendarDays,
   CalendarPlus,
   CheckCircle2,
@@ -23,8 +24,21 @@ import {
 import { memo } from "react";
 import { api, type Card, type Label, type List } from "../../lib/api";
 import { useStore } from "../../lib/store";
-import { cn, DUE_STYLES, dueState, formatDue, formatMinutes, labelColor, PRIORITIES, todayStr } from "../../lib/utils";
-import { AvatarStack, useContextMenu, type CtxItem } from "../ui";
+import { cn, DUE_STYLES, dueState, formatDue, formatMinutes, labelColor, PRIORITIES, swatch, todayStr } from "../../lib/utils";
+import { attachmentUrl, useImage } from "../../lib/images";
+import { AvatarStack, MemberAvatar, useContextMenu, type CtxItem } from "../ui";
+
+const NO_VIEWERS: never[] = [];
+
+export function TypingDots() {
+  return (
+    <span className="inline-flex items-center gap-[2px]" aria-label="typing">
+      {[0, 1, 2].map((i) => (
+        <span key={i} className="h-1 w-1 animate-bounce rounded-full bg-current" style={{ animationDelay: `${i * 120}ms` }} />
+      ))}
+    </span>
+  );
+}
 
 export function PriorityBars({ level, className }: { level: number; className?: string }) {
   if (!level) return null;
@@ -124,6 +138,7 @@ export function CardBadges({ card, compact }: { card: Card; compact?: boolean })
         </span>
       )}
       {card.recurrence && <Repeat size={12} aria-label={`Repeats ${card.recurrence}`} />}
+      {card.remindAt && !card.completed && <BellRing size={12} className="text-accent" aria-label="Has a reminder" />}
       {card.description && <AlignLeft size={12} aria-label="Has description" />}
       {card.checklistTotal > 0 && (
         <span className={cn("inline-flex items-center gap-1", card.checklistDone === card.checklistTotal && "text-emerald-300/90 light:text-emerald-700")}>
@@ -155,8 +170,34 @@ export function CardBadges({ card, compact }: { card: Card; compact?: boolean })
   );
 }
 
+/** How faded an untouched card looks when card aging is on (1 = normal). */
+export function agingOpacity(card: Card): number {
+  if (card.completed || card.isTemplate) return 1;
+  const days = (Date.now() - card.updatedAt) / 86_400_000;
+  return days > 28 ? 0.5 : days > 14 ? 0.65 : days > 7 ? 0.82 : 1;
+}
+
+function CardCover({ cover, compact }: { cover: string; compact: boolean }) {
+  const img = cover.startsWith("image:") ? Number(cover.slice(6)) : null;
+  const src = useImage(img ? () => attachmentUrl(img) : null, cover);
+  if (!cover || cover.startsWith("image-uid:")) return null;
+  if (img) {
+    return src ? (
+      <img src={src} alt="" draggable={false} className={cn("anim-fade w-full rounded-t-[7px] object-cover", compact ? "h-20" : "h-32")} />
+    ) : (
+      <div className={cn("shimmer w-full rounded-t-[7px]", compact ? "h-20" : "h-32")} />
+    );
+  }
+  return <div className={cn("w-full rounded-t-[7px]", swatch(cover), compact ? "h-5" : "h-8")} />;
+}
+
 export const CardView = memo(function CardView({ card, labels, overlay }: Omit<Props, "lists" | "disabled">) {
   const settings = useStore((s) => s.settings);
+  const board = useStore((s) => s.board?.board);
+  const solid = board?.labelStyle === "solid";
+  const fade = board?.cardAging ? agingOpacity(card) : 1;
+  const presence = useStore((s) => s.presence);
+  const viewers = presence.length ? presence.filter((p) => p.cardId === card.id) : NO_VIEWERS;
   const members = useStore((s) => s.board?.members);
   const compact = settings.density === "compact";
   const cardLabels = labels.filter((l) => card.labelIds.includes(l.id));
@@ -164,22 +205,42 @@ export const CardView = memo(function CardView({ card, labels, overlay }: Omit<P
   const hasBadges =
     settings.showBadges &&
     (card.dueDate || card.description || card.checklistTotal > 0 || card.attachmentCount > 0 || card.priority > 0 ||
-      card.commentCount > 0 || card.blockedBy > 0 || card.timeSpent > 0 || card.estimate > 0 || card.timerStarted || card.recurrence || card.milestoneId);
+      card.commentCount > 0 || card.blockedBy > 0 || card.remindAt || card.timeSpent > 0 || card.estimate > 0 || card.timerStarted || card.recurrence || card.milestoneId);
 
   return (
     <div
+      style={fade < 1 && !overlay ? { opacity: fade, filter: `saturate(${fade})` } : undefined}
       className={cn(
-        "group rounded-lg border border-line-strong/70 bg-card text-left transition-colors hover:border-line-strong",
-        compact ? "px-2.5 py-1.5" : "px-3 py-2.5",
+        "group relative overflow-hidden rounded-lg border border-line-strong/70 bg-card text-left transition-[colors,opacity] hover:border-line-strong hover:!opacity-100 hover:![filter:none]",
         overlay && "rotate-[1.5deg] border-subtle shadow-xl shadow-black/30",
         card.timerStarted && "border-accent/60",
+        card.isTemplate && "border-dashed",
       )}
+      title={fade < 1 ? "Not updated in a while" : undefined}
     >
+      <CardCover cover={card.cover} compact={compact} />
+      {viewers.length > 0 && !overlay && (
+        <span
+          className="anim-pop absolute right-1.5 top-1.5 z-[1] flex items-center gap-1 rounded-full bg-panel/90 py-0.5 pl-0.5 pr-1.5 text-[10px] text-muted shadow ring-1 ring-line-strong"
+          title={`${viewers.map((v) => v.name).join(", ")} ${viewers.some((v) => v.typing) ? "typing" : "viewing"}`}
+        >
+          <MemberAvatar memberId={viewers[0].memberId} name={viewers[0].name} size={16} />
+          {viewers.some((v) => v.typing) ? <TypingDots /> : viewers.length > 1 ? `+${viewers.length - 1}` : null}
+        </span>
+      )}
+      <div className={compact ? "px-2.5 py-1.5" : "px-3 py-2.5"}>
+      {card.isTemplate && (
+        <span className="mb-1.5 inline-flex items-center gap-1 rounded bg-hover px-1.5 py-px text-[10px] font-semibold uppercase tracking-wide text-muted">Template</span>
+      )}
       {cardLabels.length > 0 && (
         <div className={cn("flex flex-wrap gap-1", compact ? "mb-1" : "mb-1.5")}>
           {cardLabels.map((l) =>
             compact || !l.name ? (
-              <span key={l.id} className={cn("h-1.5 w-7 rounded-full", labelColor(l.color).dot)} title={l.name} />
+              <span key={l.id} className={cn("w-7 rounded-full", solid ? "h-2" : "h-1.5", labelColor(l.color).dot)} title={l.name} />
+            ) : solid ? (
+              <span key={l.id} className={cn("rounded px-1.5 py-px text-[11px] font-semibold text-white [text-shadow:0_1px_1px_rgb(0_0_0/0.25)]", labelColor(l.color).dot)}>
+                {l.name}
+              </span>
             ) : (
               <span key={l.id} className={cn("rounded px-1.5 py-px text-[11px] font-medium", labelColor(l.color).chip)}>
                 {l.name}
@@ -204,6 +265,7 @@ export const CardView = memo(function CardView({ card, labels, overlay }: Omit<P
           )}
         </div>
       )}
+      </div>
     </div>
   );
 });

@@ -5,6 +5,7 @@ import { Markdown } from "../lib/markdown";
 import { useStore } from "../lib/store";
 import { addDays, cn, formatClock, labelColor, PRIORITIES, todayStr } from "../lib/utils";
 import { Button, IconButton, Modal, Select } from "./ui";
+import { t as tr } from "../lib/i18n";
 
 // ---------- Quick capture ----------
 
@@ -135,8 +136,8 @@ export function QuickCapture() {
             <input type="checkbox" checked={keepOpen} onChange={(e) => setKeepOpen(e.target.checked)} /> Keep open to add more
           </label>
           <div className="flex gap-2">
-            <Button variant="ghost" onClick={close}>Cancel</Button>
-            <Button variant="primary" onClick={submit} disabled={!parsed.title || !listId}>Add card</Button>
+            <Button variant="ghost" onClick={close}>{tr("Cancel")}</Button>
+            <Button variant="primary" onClick={submit} disabled={!parsed.title || !listId}>{tr("Add card")}</Button>
           </div>
         </div>
         <p className="text-[11px] text-subtle">Tokens: !low !medium !high !urgent · #label · @today @tomorrow @fri @2026-12-24 · @me</p>

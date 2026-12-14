@@ -4,6 +4,7 @@ import { api, type Activity } from "../lib/api";
 import { useStore } from "../lib/store";
 import { errMsg, timeAgo } from "../lib/utils";
 import { Avatar, EmptyState, IconButton } from "./ui";
+import { t as tr } from "../lib/i18n";
 
 export function ActivityItem({ a, onClick }: { a: Activity; onClick?: () => void }) {
   const member = useStore((s) => (a.memberId ? s.members.find((m) => m.id === a.memberId) : undefined));
@@ -39,7 +40,7 @@ export function ActivityPanel({ boardId }: { boardId: number }) {
     <aside className="flex w-80 shrink-0 flex-col border-l border-line bg-panel">
       <div className="flex h-11 items-center justify-between border-b border-line pl-4 pr-2">
         <h3 className="text-[13px] font-semibold">Activity</h3>
-        <IconButton icon={X} label="Close" className="h-7 w-7" onClick={() => set({ activityOpen: false })} />
+        <IconButton icon={X} label={tr("Close")} className="h-7 w-7" onClick={() => set({ activityOpen: false })} />
       </div>
       <div className="flex-1 overflow-y-auto p-2">
         {items.length === 0 ? (

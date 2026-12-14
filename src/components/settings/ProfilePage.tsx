@@ -5,6 +5,7 @@ import { useStore } from "../../lib/store";
 import { cn, swatch, SWATCH_NAMES } from "../../lib/utils";
 import { Avatar, Button, IconButton, Input, Select, Textarea } from "../ui";
 import { Card, Page } from "./kit";
+import { t as tr } from "../../lib/i18n";
 
 /** Center-crop and shrink an image file to a small square data URL. */
 async function toAvatar(file: File): Promise<string> {
@@ -171,7 +172,7 @@ function CommunityIdentity() {
         {editing ? (
           <form className="flex flex-1 gap-2" onSubmit={(e) => { e.preventDefault(); save(); }}>
             <Input autoFocus value={name} maxLength={40} onChange={(e) => setName(e.target.value)} className="h-8 flex-1" />
-            <Button size="sm" variant="primary" type="submit" disabled={!name.trim()}>Save</Button>
+            <Button size="sm" variant="primary" type="submit" disabled={!name.trim()}>{tr("Save")}</Button>
             <Button size="sm" variant="ghost" onClick={() => { setEditing(false); setName(c.userName ?? ""); }}>Cancel</Button>
           </form>
         ) : (
@@ -231,7 +232,7 @@ function LocalProfiles() {
             </div>
             {m.id !== s.currentMemberId && (
               <>
-                <IconButton icon={Pencil} label="Edit profile" size={13} className="h-7 w-7 opacity-0 group-hover:opacity-100" onClick={() => start(m)} />
+                <IconButton icon={Pencil} label={tr("Edit profile")} size={13} className="h-7 w-7 opacity-0 group-hover:opacity-100" onClick={() => start(m)} />
                 <IconButton
                   icon={Trash2}
                   label="Delete profile"
@@ -265,7 +266,7 @@ function LocalProfiles() {
             <ColorPicker value={color} onChange={setColor} />
             <div className="flex-1" />
             <Button size="sm" variant="ghost" onClick={() => setEdit(null)}>Cancel</Button>
-            <Button size="sm" variant="primary" onClick={save} disabled={!name.trim()}>Save</Button>
+            <Button size="sm" variant="primary" onClick={save} disabled={!name.trim()}>{tr("Save")}</Button>
           </div>
         </div>
       ) : (
@@ -279,7 +280,7 @@ function LocalProfiles() {
 
 export function ProfilePage() {
   return (
-    <Page icon={User} title="Profile" description="How you appear on cards, comments and in communities you join.">
+    <Page icon={User} title={tr("Profile")} description="How you appear on cards, comments and in communities you join.">
       <MyProfile />
       <CommunityIdentity />
       <LocalProfiles />

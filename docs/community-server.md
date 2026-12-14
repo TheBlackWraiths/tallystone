@@ -78,11 +78,13 @@ boards.example.com {
 | Role | Can |
 | --- | --- |
 | Owner | Everything, including renaming the community and making other owners |
-| Admin | Invite people, change roles up to admin, remove members, remove any shared board |
+| Admin | Invite people, change roles up to admin, remove or ban members, remove any shared board |
 | Member | Share boards and edit shared boards |
 | Viewer | See shared boards (read-only) |
 
 The server enforces roles itself; the app just hides actions you can't take.
+
+**Remove vs. ban.** Removing someone takes away their access, but they can come back with a new invite. Banning also blocks their app from joining again, even with a new invite. Each app install has a random device id that it sends when joining; the server stores only a hash of it. Lift a ban under **Settings → Community → Banned**. A ban is tied to the app install, so someone who reinstalls or uses another computer could get back in with a fresh invite. Keep invites limited to the people you trust.
 
 ## What syncs
 
@@ -90,7 +92,21 @@ Synced for shared boards: the board's name and settings, lists, cards (title, de
 
 Kept on each computer: automations, time tracking, attachments, webhooks, notifications, daily plans, the local REST API and app settings.
 
-Sync runs every few seconds. If two people edit the same card at the same time, the most recent edit wins for that card, judged by each computer's clock (keep clocks set automatically).
+Changes are instant. Your app sends an edit the moment you make it. Every app also keeps a request open to the server, which answers as soon as anyone changes something, so others see a moved card within a fraction of a second. If that connection drops, apps fall back to checking every few seconds.
+
+When you join, every shared board is added to a workspace named after the community, and boards shared later appear on their own. They're listed under **Shared** in the sidebar. If you stop syncing a board, it isn't added back unless you add it again under **Settings → Community → Shared boards**. If two people edit the same card at the same time, the most recent edit wins for that card, judged by each computer's clock (keep clocks set automatically).
+
+## Extras (need a public address)
+
+These work when your server can be reached from the internet at a web address. Start it with `--public-url https://your-domain` so the links it hands out are right. Admins set them up in **Settings → Community**; all are off until someone configures them.
+
+- **Calendar feed**: each member can copy a personal `.ics` link that lists due cards from the boards they can see. Making a new link turns off the old one.
+- **Phone page**: `/m` is a small web page for viewing shared boards, ticking cards off and adding cards. The link from the app signs in as you (the token is in the `#` part of the address, which browsers never send to servers).
+- **Incoming webhooks**: `POST` JSON like `{"title": "…", "description": "…"}` (or Slack/Discord-style `{"text": "…"}`) to the hook's URL to add a card.
+- **GitHub pull requests**: add the URL as a repository webhook (content type `application/json`, the secret shown when you create it, *Pull requests* events). Put a card's code (for example `TS-1a2b3c4d`, shown on each shared card) in a pull request's title, description or branch. Opening and merging the pull request comments on the card, and merging moves it to the list you picked.
+- **Discord**: set your Discord application's *Interactions Endpoint URL* to `https://your-domain/discord`, paste its public key in the app, and use **Add /tally command** once (the bot token is sent straight to Discord and not stored). Members get `/tally add` and `/tally list`.
+- **Email digest**: enter your mail provider's SMTP settings and pick an hour (UTC). Members who add an email address get a daily summary of cards assigned to them that are due. Port 465 uses TLS, port 25 plain SMTP (for local relays), anything else STARTTLS. The SMTP password is stored in the server's database and never sent back to apps.
+- **Crash reports**: members can turn on crash reports in the app; crashes are sent to this server and admins can read them in Settings → Community.
 
 ## Security notes
 

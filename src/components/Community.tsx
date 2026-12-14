@@ -1,10 +1,12 @@
-import { Check, Cloud, CloudOff, Copy, Globe, Link2, Loader2, LogOut, Plus, RefreshCw, Server, Trash2, Users } from "lucide-react";
+import { Ban, Check, Cloud, CloudOff, Copy, Globe, Link2, Loader2, LogOut, MoreHorizontal, Plus, RefreshCw, Server, Trash2, UserMinus, Users } from "lucide-react";
 import { useEffect, useState } from "react";
-import { api, type CommunityInvite, type CommunityMember, type CommunityRole, type RemoteBoard } from "../lib/api";
+import { api, type CommunityActivity, type CommunityBan, type CommunityInvite, type CommunityMember, type CommunityRole, type RemoteBoard } from "../lib/api";
 import { useStore } from "../lib/store";
 import { cn, errMsg, timeAgo } from "../lib/utils";
 import { Card, Dot, Page } from "./settings/kit";
-import { Avatar, Button, IconButton, Input, Select } from "./ui";
+import { ServerExtras } from "./ServerExtras";
+import { Avatar, Button, IconButton, Input, MenuItem, MenuSeparator, Popover, Select, Toggle } from "./ui";
+import { t as tr } from "../lib/i18n";
 
 const ROLES: [CommunityRole, string][] = [["owner", "Owner"], ["admin", "Admin"], ["member", "Member"], ["viewer", "Viewer"]];
 const RANK: Record<CommunityRole, number> = { owner: 3, admin: 2, member: 1, viewer: 0 };
@@ -36,7 +38,8 @@ export function CommunitySettings() {
     return () => window.clearInterval(t);
   }, []);
   return (
-    <Page icon={Users} title="Community" description="Share boards with friends or a team anywhere in the world. Other boards stay private on this computer.">
+    <Page icon={Users} title={tr("Community")} description="Share boards with friends or a team anywhere in the world. Other boards stay private on this computer.">
+      {c && <CommunityPicker />}
       {!c ? (
         <div className="shimmer h-40 rounded-2xl" />
       ) : c.connected ? (
@@ -45,6 +48,51 @@ export function CommunitySettings() {
         <NotConnected />
       )}
     </Page>
+  );
+}
+
+/** Switch between the communities you're in, or join another. */
+function CommunityPicker() {
+  const s = useStore();
+  const c = s.community!;
+  const joined = c.communities.filter((x) => x.connected || x.revoked);
+  const adding = !joined.some((x) => x.id === c.active);
+  if (joined.length === 0) return null;
+  const pick = async (id: number) => {
+    const st = await s.run(() => api.communitySelect(id));
+    if (st) useStore.setState({ community: st });
+  };
+  return (
+    <div className="mb-4 flex flex-wrap items-center gap-1.5">
+      {joined.map((x) => (
+        <button
+          key={x.id}
+          onClick={() => pick(x.id)}
+          className={cn(
+            "flex h-8 items-center gap-2 rounded-lg border px-3 text-[13px] transition-colors",
+            x.id === c.active ? "border-accent bg-accent/10 font-medium" : "border-line text-muted hover:bg-hover/40 hover:text-fg",
+          )}
+        >
+          <span className={cn("h-1.5 w-1.5 rounded-full", x.revoked ? "bg-red-500" : x.lastError ? "bg-amber-500" : "bg-emerald-500")} />
+          {x.name}
+        </button>
+      ))}
+      {adding ? (
+        <Button size="sm" variant="ghost" onClick={() => pick(joined[0].id)}>Cancel</Button>
+      ) : (
+        <Button
+          size="sm"
+          variant="ghost"
+          icon={Plus}
+          onClick={async () => {
+            const st = await s.run(() => api.communityAdd());
+            if (st) useStore.setState({ community: st });
+          }}
+        >
+          Join another community
+        </Button>
+      )}
+    </div>
   );
 }
 
@@ -77,7 +125,7 @@ function NotConnected() {
   };
   return (
     <>
-      <Card title="Join a community" description="Paste the invite link someone sent you. It works from anywhere, no setup needed.">
+      <Card title={tr("Join a community")} description="Paste the invite link someone sent you. It works from anywhere, no setup needed.">
         <div className="space-y-2 pb-4 pt-2">
           <Input value={link} placeholder="tallystone://… or https://…/join/…" onChange={(e) => setLink(e.target.value)} />
           <div className="flex gap-2">
@@ -90,7 +138,7 @@ function NotConnected() {
         </div>
       </Card>
       <Card
-        title="Start a community"
+        title={tr("Start a community")}
         description="Host it right here. Friends anywhere can join with your invite link: connections are encrypted and go directly between computers, with no port forwarding or accounts."
       >
         <div className="flex gap-2 pb-4 pt-2">
@@ -116,6 +164,7 @@ function Connected() {
   const isAdmin = RANK[role] >= 2;
   const [members, setMembers] = useState<CommunityMember[]>([]);
   const [renaming, setRenaming] = useState<string | null>(null);
+  const [bansKey, setBansKey] = useState(0);
 
   const loadMembers = () => api.communityMembers().then(setMembers).catch(() => {});
   useEffect(() => {
@@ -154,7 +203,7 @@ function Connected() {
               }}
             >
               <Input autoFocus value={renaming} className="h-7 flex-1" onChange={(e) => setRenaming(e.target.value)} />
-              <Button size="sm" type="submit" disabled={!renaming.trim()}>Save</Button>
+              <Button size="sm" type="submit" disabled={!renaming.trim()}>{tr("Save")}</Button>
             </form>
           ) : (
             <button
@@ -178,9 +227,16 @@ function Connected() {
             <span className="text-muted">{c.lastSync ? `Synced ${timeAgo(c.lastSync)}` : "Connecting…"}</span>
           )}
         </div>
-        <IconButton icon={RefreshCw} label="Sync now" size={14} className="h-8 w-8" onClick={() => api.communitySyncNow().then(() => setTimeout(() => s.refreshCommunity(), 800))} />
+        <IconButton icon={RefreshCw} label={tr("Sync now")} size={14} className="h-8 w-8" onClick={() => api.communitySyncNow().then(() => setTimeout(() => s.refreshCommunity(), 800))} />
       </div>
-      {c.lastError && !c.revoked && <div className="border-b border-line py-2.5 text-xs text-amber-500">{c.lastError}</div>}
+      {c.pending && !c.revoked ? (
+        <div className="anim-drop my-2 flex items-center gap-2 rounded-lg border border-accent/40 bg-accent/10 px-3 py-2.5 text-[13px]">
+          <Loader2 size={14} className="animate-spin text-accent" />
+          Waiting for an admin to approve your request. Shared boards appear as soon as you're let in.
+        </div>
+      ) : (
+        c.lastError && !c.revoked && <div className="border-b border-line py-2.5 text-xs text-amber-500">{c.lastError}</div>
+      )}
       {c.revoked && (
         <div className="border-b border-line py-3 text-xs text-muted">
           The server no longer accepts this computer's access. You may have been removed. Disconnect, then join again with a new invite.
@@ -189,6 +245,7 @@ function Connected() {
 
       {c.host.running && <HostPanel />}
       {!c.revoked && <SharedBoards />}
+      {!c.revoked && isAdmin && <JoinRequests />}
       {!c.revoked && isAdmin && <Invites myRole={role} />}
       {!c.revoked && (
         <Panel title={`Members (${members.length})`} icon={Users}>
@@ -216,23 +273,53 @@ function Connected() {
                       >
                         {ROLES.filter(([r]) => RANK[r] <= RANK[role]).map(([r, l]) => <option key={r} value={r}>{l}</option>)}
                       </Select>
-                      <IconButton
-                        icon={Trash2}
-                        label="Remove member"
-                        size={13}
-                        className="h-7 w-7"
-                        onClick={() =>
-                          s.ask({
-                            title: `Remove ${m.name}?`,
-                            message: "They lose access to every shared board. Their past changes stay.",
-                            action: "Remove",
-                            onConfirm: async () => {
-                              await s.run(() => api.communityRemoveMember(m.uid));
-                              loadMembers();
-                            },
-                          })
-                        }
-                      />
+                      <Popover
+                        align="right"
+                        width="w-52"
+                        trigger={({ toggle }) => <IconButton icon={MoreHorizontal} label="Member options" size={14} className="h-7 w-7" onClick={toggle} />}
+                      >
+                        {(close) => (
+                          <>
+                            <MenuItem
+                              icon={UserMinus}
+                              onClick={() => {
+                                close();
+                                s.ask({
+                                  title: `Remove ${m.name}?`,
+                                  message: "They lose access to every shared board. They can rejoin if someone sends them a new invite. Their past changes stay.",
+                                  action: "Remove",
+                                  onConfirm: async () => {
+                                    await s.run(() => api.communityRemoveMember(m.uid));
+                                    loadMembers();
+                                  },
+                                });
+                              }}
+                            >
+                              Remove
+                            </MenuItem>
+                            <MenuSeparator />
+                            <MenuItem
+                              icon={Ban}
+                              danger
+                              onClick={() => {
+                                close();
+                                s.ask({
+                                  title: `Ban ${m.name}?`,
+                                  message: "They're removed now and can't rejoin from this computer, even with a new invite. You can lift the ban later under Banned. Their past changes stay.",
+                                  action: "Ban",
+                                  onConfirm: async () => {
+                                    await s.run(() => api.communityBanMember(m.uid));
+                                    loadMembers();
+                                    setBansKey((k) => k + 1);
+                                  },
+                                });
+                              }}
+                            >
+                              Ban from community
+                            </MenuItem>
+                          </>
+                        )}
+                      </Popover>
                     </>
                   ) : (
                     <span className="text-xs capitalize text-muted">{m.role}</span>
@@ -243,11 +330,176 @@ function Connected() {
           </div>
         </Panel>
       )}
+      {!c.revoked && <ActivityFeed />}
+      {!c.revoked && <ServerExtras isAdmin={isAdmin} />}
+      {!c.revoked && isAdmin && <Bans key={bansKey} />}
+      {!c.revoked && isAdmin && <ModLog />}
       <div className="flex justify-end gap-2 py-4">
         {!c.revoked && role !== "owner" && <Button size="sm" variant="ghost" icon={LogOut} onClick={() => disconnect(true)}>Leave community</Button>}
         <Button size="sm" icon={CloudOff} onClick={() => disconnect(false)}>{c.host.running ? "Stop hosting and disconnect" : "Disconnect"}</Button>
       </div>
     </>
+  );
+}
+
+const VERB: Record<string, string> = { board: "updated board", list: "updated list", card: "updated", comment: "commented", attachment: "attached" };
+
+function ActivityFeed() {
+  const s = useStore();
+  const [items, setItems] = useState<CommunityActivity[] | null>(null);
+  const [online, setOnline] = useState(true);
+  const load = () => api.communityActivity().then((a) => { setItems(a); setOnline(true); }).catch(() => setOnline(false));
+  useEffect(() => {
+    load();
+    const t = window.setInterval(load, 20_000);
+    return () => window.clearInterval(t);
+  }, []);
+  const here = s.presence;
+  if (!online && items === null) return null;
+  return (
+    <Card title={tr("Activity")} description="What's happening on shared boards, and who's online right now.">
+      {here.length > 0 && (
+        <div className="mb-3 flex flex-wrap gap-2">
+          {here.map((p) => (
+            <span key={p.uid} className="inline-flex items-center gap-1.5 rounded-full border border-line px-2 py-0.5 text-xs">
+              <span className="h-1.5 w-1.5 rounded-full bg-emerald-400" />
+              {p.name}
+              {p.boardId && <span className="text-subtle">· {s.boards.find((b) => b.id === p.boardId)?.name ?? "a board"}</span>}
+            </span>
+          ))}
+        </div>
+      )}
+      <div className="max-h-80 space-y-0.5 overflow-y-auto pb-3">
+        {items === null && <div className="shimmer h-16 rounded-lg" />}
+        {items?.length === 0 && <p className="py-4 text-center text-[13px] text-muted">No shared activity yet.</p>}
+        {items?.map((a, i) => (
+          <div key={i} className="flex items-baseline gap-2 rounded-md px-2 py-1.5 text-[13px] hover:bg-hover/40">
+            <span className="font-medium">{a.by ?? "Someone"}</span>
+            <span className="min-w-0 flex-1 truncate text-muted">
+              {a.deleted ? "removed" : a.kind === "card" && a.completed ? "completed" : VERB[a.kind] ?? "changed"}{" "}
+              {a.title && <span className="text-fg">{a.kind === "comment" ? `“${a.title}”` : a.title}</span>}
+              {a.kind !== "board" && <span className="text-subtle"> · {a.board}</span>}
+            </span>
+            <span className="shrink-0 text-[11px] text-subtle">{timeAgo(a.at)}</span>
+          </div>
+        ))}
+      </div>
+    </Card>
+  );
+}
+
+function JoinRequests() {
+  const s = useStore();
+  const [require, setRequire] = useState<boolean | null>(null);
+  const [pending, setPending] = useState<CommunityMember[]>([]);
+  const load = () => {
+    api.communitySettings().then((r) => setRequire(r.requireApproval)).catch(() => setRequire(null));
+    api.communityPending().then(setPending).catch(() => {});
+  };
+  useEffect(() => {
+    load();
+    const t = window.setInterval(load, 15_000);
+    return () => window.clearInterval(t);
+  }, []);
+  if (require === null) return null;
+  const review = async (m: CommunityMember, approve: boolean) => {
+    const ok = await s.run(() => api.communityReviewJoin(m.uid, approve).then(() => true));
+    if (ok) {
+      s.notify(approve ? `${m.name} can now join` : `Request from ${m.name} declined`);
+      load();
+    }
+  };
+  return (
+    <Card title={tr("Join requests")} description="Ask an admin to approve everyone who uses an invite before they can see shared boards.">
+      <label className="flex items-center gap-3 pb-3">
+        <Toggle checked={require} onChange={async (v) => { const r = await s.run(() => api.communitySetApproval(v)); if (r) setRequire(r.requireApproval); }} />
+        <span className="text-[13px]">Require approval for new members</span>
+      </label>
+      {pending.length > 0 && (
+        <div className="stagger space-y-1.5 pb-3">
+          {pending.map((m) => (
+            <div key={m.uid} className="flex items-center gap-3 rounded-lg border border-accent/40 bg-accent/5 px-3 py-2">
+              <Avatar name={m.name} color={m.color} src={m.avatar || undefined} size={26} />
+              <div className="min-w-0 flex-1">
+                <div className="truncate text-[13px] font-medium">{m.name}</div>
+                <div className="text-xs text-muted">wants to join as {m.role} · {timeAgo(m.createdAt)}</div>
+              </div>
+              <Button size="sm" variant="primary" icon={Check} onClick={() => review(m, true)}>Approve</Button>
+              <Button size="sm" variant="ghost" onClick={() => review(m, false)}>Decline</Button>
+            </div>
+          ))}
+        </div>
+      )}
+    </Card>
+  );
+}
+
+function ModLog() {
+  const [log, setLog] = useState<Awaited<ReturnType<typeof api.communityModlog>> | null>(null);
+  useEffect(() => {
+    api.communityModlog().then(setLog).catch(() => setLog([]));
+  }, []);
+  return (
+    <Card title={tr("Moderation log")} description="Every role change, removal, ban, invite and access change, with who did it.">
+      <div className="max-h-72 space-y-0.5 overflow-y-auto pb-3">
+        {log === null && <div className="shimmer h-12 rounded-lg" />}
+        {log?.length === 0 && <p className="py-3 text-center text-[13px] text-muted">Nothing logged yet.</p>}
+        {log?.map((e) => (
+          <div key={e.id} className="flex items-baseline gap-2 rounded-md px-2 py-1.5 text-[13px] hover:bg-hover/40">
+            <span className="font-medium">{e.actor}</span>
+            <span className="min-w-0 flex-1 truncate text-muted">
+              {e.action} {e.target && <span className="text-fg">{e.target}</span>} {e.details && <span className="text-subtle">({e.details})</span>}
+            </span>
+            <span className="shrink-0 text-[11px] text-subtle">{timeAgo(e.at)}</span>
+          </div>
+        ))}
+      </div>
+    </Card>
+  );
+}
+
+function Bans() {
+  const s = useStore();
+  const [bans, setBans] = useState<CommunityBan[] | null>(null);
+  const load = () => api.communityBans().then(setBans).catch(() => setBans([]));
+  useEffect(() => {
+    load();
+  }, []);
+  if (!bans?.length) return null;
+  return (
+    <Panel title={`Banned (${bans.length})`} icon={Ban} desc="These people can't rejoin, even with a new invite.">
+      <div className="space-y-1">
+        {bans.map((b) => (
+          <div key={b.id} className="anim-rise flex items-center gap-2.5 rounded-md px-1 py-1">
+            <span className="flex h-6 w-6 items-center justify-center rounded-full bg-rose-500/10 text-rose-400"><Ban size={12} /></span>
+            <div className="min-w-0 flex-1">
+              <div className="truncate text-[13px]">{b.name}</div>
+              <div className="text-[11px] text-subtle">
+                Banned {timeAgo(b.createdAt)}{b.bannedBy && ` by ${b.bannedBy}`}
+                {!b.enforced && " · their app was too old to block, so they could rejoin"}
+              </div>
+            </div>
+            <Button
+              size="sm"
+              variant="ghost"
+              onClick={() =>
+                s.ask({
+                  title: `Unban ${b.name}?`,
+                  message: "They'll be able to join again if someone sends them an invite.",
+                  action: "Unban",
+                  onConfirm: async () => {
+                    await s.run(() => api.communityUnban(b.id));
+                    load();
+                  },
+                })
+              }
+            >
+              Unban
+            </Button>
+          </div>
+        ))}
+      </div>
+    </Panel>
   );
 }
 
@@ -407,7 +659,7 @@ function Invites({ myRole }: { myRole: CommunityRole }) {
     load();
   }, []);
   return (
-    <Panel title="Invite people" icon={Link2} desc="Send the link to anyone you want to join. They paste it in Settings → Community.">
+    <Panel title={tr("Invite people")} icon={Link2} desc="Send the link to anyone you want to join. They paste it in Settings → Community.">
       <div className="flex flex-wrap items-center gap-2">
         <Select value={role} onChange={(e) => setRole(e.target.value as CommunityRole)}>
           {ROLES.filter(([r]) => RANK[r] <= RANK[myRole]).map(([r, l]) => <option key={r} value={r}>{l}</option>)}
@@ -435,7 +687,7 @@ function Invites({ myRole }: { myRole: CommunityRole }) {
       {created && (
         <div className="mt-2 flex items-center gap-2">
           <code className="min-w-0 flex-1 truncate rounded bg-app px-2 py-1.5 font-mono text-xs">{created}</code>
-          <IconButton icon={Copy} label="Copy invite link" size={13} className="h-7 w-7" onClick={() => copy(created, s.notify, "Invite link copied")} />
+          <IconButton icon={Copy} label={tr("Copy invite link")} size={13} className="h-7 w-7" onClick={() => copy(created, s.notify, "Invite link copied")} />
         </div>
       )}
       {list.length > 0 && (

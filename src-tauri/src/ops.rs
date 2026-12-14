@@ -265,15 +265,32 @@ pub fn delete_card(conn: &Connection, id: i64) -> AppResult<()> {
 }
 
 pub fn add_comment(conn: &Connection, card_id: i64, body: &str) -> AppResult<i64> {
+    add_reply(conn, card_id, body, None)
+}
+
+/// Add a comment, or a reply when `parent` is set (replies to replies attach to the top comment).
+pub fn add_reply(conn: &Connection, card_id: i64, body: &str, parent: Option<i64>) -> AppResult<i64> {
+    let parent = match parent {
+        Some(p) => Some(conn.query_row("SELECT COALESCE(parent_id, id) FROM comments WHERE id = ?1 AND card_id = ?2", [p, card_id], |r| r.get::<_, i64>(0))?),
+        None => None,
+    };
     let body = clean(body)?;
     let card = db::get_card(conn, card_id)?;
     let me = db::current_member(conn);
     let t = db::now();
     conn.execute(
-        "INSERT INTO comments (card_id, member_id, body, created_at, updated_at) VALUES (?1, ?2, ?3, ?4, ?4)",
-        params![card_id, me, body, t],
+        "INSERT INTO comments (card_id, member_id, body, created_at, updated_at, parent_id) VALUES (?1, ?2, ?3, ?4, ?4, ?5)",
+        params![card_id, me, body, t, parent],
     )?;
     let id = conn.last_insert_rowid();
+    // Tell the person being replied to.
+    if let Some(p) = parent {
+        let author: Option<i64> = conn.query_row("SELECT member_id FROM comments WHERE id = ?1", [p], |r| r.get(0))?;
+        if let Some(a) = author.filter(|a| Some(*a) != me) {
+            let snippet: String = body.chars().take(140).collect();
+            db::notify(conn, "mention", &format!("Reply on \"{}\"", card.title), &snippet, Some(card.board_id), Some(card_id), Some(a), None)?;
+        }
+    }
     db::log(conn, card.board_id, Some(card_id), "commented")?;
     // @mentions: match member names (case-insensitive, spaces allowed when the full name follows @).
     let lower = body.to_lowercase();
