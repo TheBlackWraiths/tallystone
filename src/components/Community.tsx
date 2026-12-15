@@ -7,6 +7,7 @@ import { cn, errMsg, timeAgo } from "../lib/utils";
 import { Card, Dot, Empty, Item, Notice, Page, Row, Tabs } from "./settings/kit";
 import { ServerExtras } from "./ServerExtras";
 import { ServerPanel } from "./ServerPanel";
+import { TeamsPanel } from "./TeamsPanel";
 import { Avatar, Button, IconButton, Input, MenuItem, MenuSeparator, Popover, Select, Toggle } from "./ui";
 import { t as tr } from "../lib/i18n";
 
@@ -154,7 +155,7 @@ function Connected() {
   const role = c.role ?? "member";
   const isAdmin = RANK[role] >= 2;
   const isOwner = role === "owner";
-  const [tab, setTabState] = useState<Tab>(lastTab === "server" && !isOwner ? "boards" : lastTab);
+  const [tab, setTabState] = useState<Tab>(lastTab === "server" && RANK[role] < 2 ? "boards" : lastTab);
   const setTab = (t: Tab) => {
     lastTab = t;
     setTabState(t);
@@ -182,7 +183,7 @@ function Connected() {
               { id: "members", label: "Members", badge: pending.length },
               { id: "activity", label: "Activity" },
               { id: "extras", label: "Extras" },
-              ...(isOwner ? [{ id: "server" as Tab, label: "Server" }] : []),
+              ...(RANK[role] >= 2 ? [{ id: "server" as Tab, label: isOwner ? "Server" : "Teams & boards" }] : []),
             ]}
           />
           <div key={tab} className="stagger space-y-5">
@@ -195,7 +196,12 @@ function Connected() {
               </>
             )}
             {tab === "extras" && <ServerExtras isAdmin={isAdmin} />}
-            {tab === "server" && isOwner && <ServerPanel />}
+            {tab === "server" && RANK[role] >= 2 && (
+              <>
+                <TeamsPanel />
+                {isOwner && <ServerPanel />}
+              </>
+            )}
           </div>
         </>
       )}

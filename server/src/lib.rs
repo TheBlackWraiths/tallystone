@@ -7,6 +7,7 @@
 pub mod store;
 mod extras;
 mod owner;
+mod teams;
 
 pub use owner::{backups_dir, config_for, configure, set_standalone, set_update_status, take_restart, take_update_check, ConfigPatch, ServerConfig};
 
@@ -454,6 +455,9 @@ struct AccessReq {
     access: String,
     #[serde(default)]
     members: Vec<AccessMember>,
+    /// `[{uid, role}]`; left out by older apps, which keeps the board's teams.
+    #[serde(default)]
+    teams: Option<Value>,
 }
 
 #[derive(Deserialize)]
@@ -552,6 +556,9 @@ fn route(ctx: &Ctx, req: &Request, method: &Method, path: &str, body: &str) -> R
         return r.unwrap_or_else(|e| e);
     }
     if let Some(r) = owner::route(ctx, conn, req, method, &seg, body) {
+        return r.unwrap_or_else(|e| e);
+    }
+    if let Some(r) = teams::route(ctx, conn, req, method, &seg, body) {
         return r.unwrap_or_else(|e| e);
     }
     let result: Result<Reply, Reply> = (|| {
@@ -717,6 +724,7 @@ fn route(ctx: &Ctx, req: &Request, method: &Method, path: &str, body: &str) -> R
                 }
                 conn.execute("DELETE FROM users WHERE uid = ?1", [&target.uid]).map_err(db)?;
                 conn.execute("DELETE FROM board_members WHERE user_uid = ?1", [&target.uid]).map_err(db)?;
+                conn.execute("DELETE FROM team_members WHERE user_uid = ?1", [&target.uid]).map_err(db)?;
                 if !leaving {
                     store::log(conn, &u, "removed member", &target.name, "");
                 }
@@ -800,7 +808,8 @@ fn route(ctx: &Ctx, req: &Request, method: &Method, path: &str, body: &str) -> R
                 let (access, members) = store::board_access_list(conn, uid).map_err(|_| err(404, "Board not found"))?;
                 let creator: Option<String> = conn.query_row("SELECT created_by FROM boards WHERE uid = ?1", [uid], |r| r.get(0)).ok().flatten();
                 let can_manage = store::role_rank(&u.role) >= 2 || creator.as_deref() == Some(u.uid.as_str());
-                Ok(ok(json!({ "access": access, "members": members, "createdBy": creator, "canManage": can_manage })))
+                let teams = teams::board_teams(conn, uid).map_err(db)?;
+                Ok(ok(json!({ "access": access, "members": members, "teams": teams, "createdBy": creator, "canManage": can_manage })))
             }
             (Method::Put, ["api", "v1", "boards", uid, "access"]) => {
                 let u = auth(conn, req)?;
@@ -821,8 +830,22 @@ fn route(ctx: &Ctx, req: &Request, method: &Method, path: &str, body: &str) -> R
                     }
                     members.push((m.uid, m.role));
                 }
+                let team_list = match &r.teams {
+                    Some(t) => Some(teams::parse_board_teams(conn, t)?),
+                    None => None,
+                };
                 store::set_board_access(conn, uid, &r.access, &members).map_err(db)?;
-                let summary = if r.access == "everyone" { "everyone".to_string() } else { format!("{} people", members.len()) };
+                if let Some(t) = &team_list {
+                    teams::set_board_teams(conn, uid, t).map_err(db)?;
+                }
+                let n_teams = teams::board_teams(conn, uid).map(|t| t.len()).unwrap_or(0);
+                let summary = if r.access == "everyone" {
+                    "everyone".to_string()
+                } else if n_teams > 0 {
+                    format!("{}, {}", teams::count(n_teams, "team", "teams"), teams::count(members.len(), "person", "people"))
+                } else {
+                    format!("{} people", members.len())
+                };
                 store::log(conn, &u, "changed board access", &name, &summary);
                 Ok(ok(json!({ "ok": true })))
             }

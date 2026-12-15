@@ -2073,9 +2073,16 @@ pub fn community_share_board(db: State<'_, Db>, board_id: i64, community: Option
 
 /// Start syncing a board from this computer: push all of it on the next round.
 fn share_board_impl(conn: &Connection, board_id: i64, cid: i64) -> AppResult<()> {
+    share_board_as(conn, board_id, cid, true)
+}
+
+/// `origin`: shared from one of this computer's workspaces (its workspace is
+/// sent along). Boards created on the server aren't; they live in the
+/// community's workspace for everyone.
+fn share_board_as(conn: &Connection, board_id: i64, cid: i64, origin: bool) -> AppResult<()> {
     conn.execute(
-        "INSERT OR IGNORE INTO sync_boards (board_id, cursor, linked_at, community, origin) VALUES (?1, 0, ?2, ?3, 1)",
-        params![board_id, now(), cid],
+        "INSERT OR IGNORE INTO sync_boards (board_id, cursor, linked_at, community, origin) VALUES (?1, 0, ?2, ?3, ?4)",
+        params![board_id, now(), cid, origin as i64],
     )?;
     let t = now();
     let _g = Applying::new(conn)?;
@@ -2263,11 +2270,52 @@ pub async fn community_board_access(db: State<'_, Db>, board_id: i64) -> AppResu
 }
 
 #[tauri::command]
-pub async fn community_set_board_access(db: State<'_, Db>, board_id: i64, access: String, members: Value) -> AppResult<()> {
+pub async fn community_set_board_access(db: State<'_, Db>, board_id: i64, access: String, members: Value, teams: Option<Value>) -> AppResult<()> {
     let uid: String = db.conn()?.query_row("SELECT uid FROM boards WHERE id = ?1", [board_id], |r| r.get(0))?;
     let cid = board_cid(&*db.conn()?, board_id);
-    api_in(&db, cid, "PUT", format!("/api/v1/boards/{uid}/access"), Some(json!({ "access": access, "members": members }))).await?;
+    let mut body = json!({ "access": access, "members": members });
+    if let Some(t) = teams {
+        body["teams"] = t;
+    }
+    api_in(&db, cid, "PUT", format!("/api/v1/boards/{uid}/access"), Some(body)).await?;
     Ok(())
+}
+
+/// Create a board that belongs to the active community (owners and admins).
+/// The server registers it with its access first, so a team-only board is never
+/// shown to everyone; then it syncs like any other board. Everyone who can see
+/// it finds it in the community's workspace.
+#[tauri::command]
+pub async fn community_create_board(db: State<'_, Db>, name: String, access: String, teams: Value, members: Value) -> AppResult<i64> {
+    let name = name.trim().to_string();
+    if name.is_empty() {
+        return Err(bad("Give the board a name"));
+    }
+    let (cid, uid) = {
+        let conn = db.conn()?;
+        let cid = active_cid(&conn);
+        let _c = InCommunity::new(cid);
+        if session(&conn).is_none() {
+            return Err(bad("Not connected to a community"));
+        }
+        if !matches!(meta(&conn, "role").as_deref(), Some("owner") | Some("admin")) {
+            return Err(bad("Only owners and admins can create boards on the server"));
+        }
+        let uid: String = conn.query_row("SELECT lower(hex(randomblob(16)))", [], |r| r.get(0))?;
+        (cid, uid)
+    };
+    api_in(&db, Some(cid), "POST", "/api/v1/boards".into(), Some(json!({ "uid": uid, "name": name, "access": access, "teams": teams, "members": members }))).await?;
+    let id = {
+        let conn = db.conn()?;
+        let _c = InCommunity::new(cid);
+        let ws = community_workspace(&conn)?;
+        let id = db::create_board_from(&conn, ws, &name, &db::default_board_data())?;
+        conn.execute("UPDATE boards SET uid = ?1 WHERE id = ?2", params![uid, id])?;
+        share_board_as(&conn, id, cid, false)?;
+        id
+    };
+    wake();
+    Ok(id)
 }
 
 #[tauri::command]
@@ -2301,7 +2349,7 @@ pub async fn community_review_join(db: State<'_, Db>, uid: String, approve: bool
 /// are plain API calls; only these paths may be used.
 #[tauri::command]
 pub async fn community_extra(db: State<'_, Db>, method: String, path: String, body: Option<Value>) -> AppResult<Value> {
-    const ALLOWED: &[&str] = &["/api/v1/extras", "/api/v1/hooks", "/api/v1/me/feed", "/api/v1/crashes", "/api/v1/me", "/api/v1/server"];
+    const ALLOWED: &[&str] = &["/api/v1/extras", "/api/v1/hooks", "/api/v1/me/feed", "/api/v1/crashes", "/api/v1/me", "/api/v1/server", "/api/v1/teams"];
     if !ALLOWED.iter().any(|p| path == *p || path.starts_with(&format!("{p}/"))) || path.contains("..") {
         return Err(bad("Not allowed"));
     }

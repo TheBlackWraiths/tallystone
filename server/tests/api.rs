@@ -276,3 +276,83 @@ fn wait_blocks_on_a_new_empty_community() {
     assert!(t.elapsed() >= std::time::Duration::from_millis(400), "returned after {:?}", t.elapsed());
     poke.join().unwrap();
 }
+
+#[test]
+fn teams_and_server_boards() {
+    let (s, code, _dir) = server();
+    let owner = tok(&s.join(&code, "Olive"));
+    let admin_j = s.join(&s.invite(&owner, "admin"), "Ada");
+    let admin = tok(&admin_j);
+    let dev_j = s.join(&s.invite(&owner, "member"), "Dev");
+    let staff_j = s.join(&s.invite(&owner, "member"), "Sam");
+    let other = tok(&s.join(&s.invite(&owner, "member"), "Otto"));
+    let (dev, staff) = (tok(&dev_j), tok(&staff_j));
+    let uid = |j: &Value| j["user"]["uid"].as_str().unwrap().to_string();
+    let sees = |t: &str, b: &str| s.call("GET", "/api/v1/boards", None, Some(t)).1["boards"].as_array().unwrap().iter().any(|x| x["uid"] == b);
+
+    // Only admins manage teams; everyone can list them.
+    assert_eq!(s.call("POST", "/api/v1/teams", Some(json!({ "name": "Dev" })), Some(&dev)).0, 403);
+    let (st, r) = s.call("POST", "/api/v1/teams", Some(json!({ "name": "Dev team", "color": "sky", "members": [uid(&dev_j)] })), Some(&admin));
+    assert_eq!(st, 200, "{r}");
+    let dev_team = r["uid"].as_str().unwrap().to_string();
+    let (_, r) = s.call("POST", "/api/v1/teams", Some(json!({ "name": "Staff", "members": [uid(&staff_j)] })), Some(&owner));
+    let staff_team = r["uid"].as_str().unwrap().to_string();
+    assert_eq!(s.call("POST", "/api/v1/teams", Some(json!({ "name": "staff" })), Some(&owner)).0, 400, "names are unique");
+    let (_, list) = s.call("GET", "/api/v1/teams", None, Some(&other));
+    assert_eq!(list["teams"].as_array().unwrap().len(), 2);
+
+    // Server boards: only admins create them, with access set from the start.
+    assert_eq!(s.call("POST", "/api/v1/boards", Some(json!({ "uid": "devb", "name": "Dev board" })), Some(&dev)).0, 403);
+    let (st, r) = s.call(
+        "POST",
+        "/api/v1/boards",
+        Some(json!({ "uid": "devb", "name": "Dev board", "access": "restricted", "teams": [{ "uid": dev_team, "role": "editor" }] })),
+        Some(&admin),
+    );
+    assert_eq!(st, 200, "{r}");
+    s.call("POST", "/api/v1/boards", Some(json!({ "uid": "staffb", "name": "Staff board", "access": "restricted", "teams": [{ "uid": staff_team, "role": "viewer" }] })), Some(&admin));
+    assert_eq!(s.call("POST", "/api/v1/boards", Some(json!({ "uid": "devb", "name": "Again" })), Some(&admin)).0, 400);
+
+    // The admin's app sends the board's contents afterwards.
+    let r = s.sync(&admin, json!({}), json!([
+        { "kind": "board", "uid": "devb", "boardUid": "devb", "data": { "name": "Dev board" }, "updatedAt": 1 },
+        { "kind": "list", "uid": "devl", "boardUid": "devb", "data": { "name": "To do" }, "updatedAt": 1 }
+    ]));
+    assert!(r["results"].as_array().unwrap().iter().all(|x| x["ok"] != false), "{r}");
+
+    // Team members see their team's board; others don't.
+    assert!(sees(&dev, "devb") && !sees(&dev, "staffb"));
+    assert!(sees(&staff, "staffb") && !sees(&staff, "devb"));
+    assert!(!sees(&other, "devb") && !sees(&other, "staffb"));
+    assert!(sees(&owner, "devb") && sees(&owner, "staffb"), "admins see everything");
+
+    // Team roles: the dev team edits, the staff team only views.
+    let w = s.sync(&dev, json!({ "devb": 0 }), json!([{ "kind": "card", "uid": "c1", "boardUid": "devb", "data": { "title": "Hi", "listUid": "devl" }, "updatedAt": 2 }]));
+    let _ = w;
+    let cards = s.call("GET", "/api/v1/boards", None, Some(&dev)).1["boards"].as_array().unwrap().iter().find(|x| x["uid"] == "devb").unwrap()["cards"].clone();
+    assert_eq!(cards, 1, "the dev team's edit was saved");
+    let w = s.sync(&staff, json!({ "staffb": 0 }), json!([{ "kind": "list", "uid": "sl", "boardUid": "staffb", "data": {}, "updatedAt": 2 }]));
+    assert!(w.to_string().contains("only view"), "{w}");
+
+    // Changing a team's members changes who sees its boards right away.
+    s.call("PATCH", &format!("/api/v1/teams/{dev_team}"), Some(json!({ "members": [uid(&dev_j), uid(&staff_j)] })), Some(&admin));
+    assert!(sees(&staff, "devb"));
+    let (_, acc) = s.call("GET", "/api/v1/boards/devb/access", None, Some(&admin));
+    assert_eq!(acc["teams"][0]["uid"], dev_team.as_str());
+
+    // Board access can swap teams; deleting a team removes its access.
+    s.call("PUT", "/api/v1/boards/staffb/access", Some(json!({ "access": "restricted", "members": [], "teams": [{ "uid": dev_team, "role": "viewer" }] })), Some(&admin));
+    assert!(sees(&dev, "staffb"));
+    s.call("DELETE", &format!("/api/v1/teams/{dev_team}"), None, Some(&admin));
+    assert!(!sees(&dev, "devb") && !sees(&dev, "staffb"));
+
+    // Older apps that don't send teams leave them alone.
+    s.call("PUT", "/api/v1/boards/staffb/access", Some(json!({ "access": "restricted", "members": [], "teams": [{ "uid": staff_team, "role": "viewer" }] })), Some(&admin));
+    s.call("PUT", "/api/v1/boards/staffb/access", Some(json!({ "access": "restricted", "members": [] })), Some(&admin));
+    assert!(sees(&staff, "staffb"));
+
+    let (_, log) = s.call("GET", "/api/v1/modlog", None, Some(&owner));
+    for what in ["created team", "created board", "changed team members", "deleted team"] {
+        assert!(log["log"].to_string().contains(what), "{what}");
+    }
+}

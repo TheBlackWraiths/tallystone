@@ -5,7 +5,8 @@ import {
   Timer, Trash2, Undo2, Users, Workflow, X, Zap,
 } from "lucide-react";
 import { useEffect, useState } from "react";
-import { api, type BoardViewKind, type Card, type CommunityMember, type List } from "../lib/api";
+import { api, type AccessRole, type BoardViewKind, type Card, type CommunityMember, type List } from "../lib/api";
+import { TeamRoleRow, useTeams } from "./TeamsPanel";
 import { EMPTY_FILTERS, filtersActive, useCanEdit, useIsShared, usePresence, useStore, type DueFilter, type StatusFilter } from "../lib/store";
 import { cn, errMsg, formatClock, labelColor, PRIORITIES } from "../lib/utils";
 import { Avatar, Button, EmptyState, IconButton, InlineEdit, Input, Kbd, MenuItem, MenuLabel, MenuSeparator, Modal, Popover } from "./ui";
@@ -477,6 +478,8 @@ function BoardAccessModal({ boardId, onClose }: { boardId: number; onClose: () =
   const [people, setPeople] = useState<CommunityMember[]>([]);
   const [access, setAccess] = useState<"everyone" | "restricted">("everyone");
   const [roles, setRoles] = useState<Record<string, string>>({});
+  const { teams, supported: teamsSupported } = useTeams();
+  const [teamRoles, setTeamRoles] = useState<Record<string, AccessRole | "none">>({});
   useEffect(() => {
     Promise.all([api.communityBoardAccess(boardId), api.communityMembers()])
       .then(([a, m]) => {
@@ -484,14 +487,17 @@ function BoardAccessModal({ boardId, onClose }: { boardId: number; onClose: () =
         setPeople(m);
         setAccess(a.access);
         setRoles(Object.fromEntries(a.members.map((x) => [x.uid, x.role])));
+        setTeamRoles(Object.fromEntries((a.teams ?? []).map((x) => [x.uid, x.role])));
       })
       .catch((e) => s.notify(errMsg(e)));
   }, [boardId]);
   const save = async () => {
     const members = Object.entries(roles).filter(([, r]) => r === "editor" || r === "viewer").map(([uid, role]) => ({ uid, role }));
-    const ok = await s.run(() => api.communitySetBoardAccess(boardId, access, members).then(() => true));
+    const chosenTeams = Object.entries(teamRoles).filter(([, r]) => r !== "none").map(([uid, role]) => ({ uid, role }));
+    const ok = await s.run(() => api.communitySetBoardAccess(boardId, access, members, teamsSupported ? chosenTeams : undefined).then(() => true));
     if (ok) {
-      s.notify(access === "everyone" ? "Everyone in the community can see this board" : `Only ${members.length} chosen ${members.length === 1 ? "person" : "people"} (plus admins) can see this board`);
+      const parts = [chosenTeams.length && `${chosenTeams.length} ${chosenTeams.length === 1 ? "team" : "teams"}`, members.length && `${members.length} ${members.length === 1 ? "person" : "people"}`].filter(Boolean);
+      s.notify(access === "everyone" ? "Everyone in the community can see this board" : `Only ${parts.join(" and ") || "admins"} ${parts.length ? "(plus admins) " : ""}can see this board`);
       onClose();
     }
   };
@@ -518,13 +524,22 @@ function BoardAccessModal({ boardId, onClose }: { boardId: number; onClose: () =
                 onClick={() => setAccess(a)}
                 className={cn("rounded-lg border p-3 text-left transition-colors", access === a ? "border-accent bg-accent/10" : "border-line hover:bg-hover/40")}
               >
-                <div className="text-[13px] font-medium">{a === "everyone" ? "Everyone in the community" : "Only people I choose"}</div>
+                <div className="text-[13px] font-medium">{a === "everyone" ? "Everyone in the community" : teamsSupported && teams?.length ? "Only teams and people I choose" : "Only people I choose"}</div>
                 <div className="mt-0.5 text-xs text-muted">{a === "everyone" ? "Members edit, viewers read." : "Others won't see this board at all."}</div>
               </button>
             ))}
           </div>
+          {access === "restricted" && !!teams?.length && (
+            <div className="anim-drop space-y-1">
+              <div className="px-2 text-[11px] font-semibold uppercase tracking-wide text-subtle">Teams</div>
+              {teams.map((t) => (
+                <TeamRoleRow key={t.uid} team={t} disabled={!manage} value={teamRoles[t.uid] ?? "none"} onChange={(r) => setTeamRoles((x) => ({ ...x, [t.uid]: r }))} />
+              ))}
+            </div>
+          )}
           {access === "restricted" && (
             <div className="anim-drop max-h-72 space-y-1 overflow-y-auto">
+              {!!teams?.length && <div className="px-2 text-[11px] font-semibold uppercase tracking-wide text-subtle">People</div>}
               {people.map((m) => (
                 <div key={m.uid} className="flex items-center gap-3 rounded-md px-2 py-1.5 hover:bg-hover/40">
                   <Avatar name={m.name} color={m.color} src={m.avatar || undefined} size={24} />

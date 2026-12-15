@@ -426,5 +426,5 @@ fn export(conn: &Connection) -> Result<Value, Reply> {
             "data": serde_json::from_str::<Value>(&r.get::<_, String>(3)?).unwrap_or(Value::Null), "updatedAt": r.get::<_, i64>(4)? }))
     })?;
     Ok(json!({ "format": "tallystone-community-export", "version": 1, "exportedAt": store::now(), "name": store::community_name(conn),
-        "members": members, "boards": boards, "items": entities }))
+        "members": members, "boards": boards, "items": entities, "teams": crate::teams::list(conn).map_err(db)? }))
 }

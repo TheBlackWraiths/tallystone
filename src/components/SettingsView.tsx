@@ -109,7 +109,7 @@ export function SettingsView() {
                     page === p.id ? "bg-hover text-fg" : "text-muted hover:bg-hover/60 hover:text-fg",
                   )}
                 >
-                  {page === p.id && <span className="anim-pop absolute -left-3 h-4 w-[3px] rounded-r-full bg-accent" />}
+                  {page === p.id && <span className="anim-pop absolute left-1 top-1/2 h-4 w-[3px] -translate-y-1/2 rounded-full bg-accent" />}
                   <p.icon size={15} strokeWidth={1.8} className="transition-transform group-hover:scale-110" />
                   <span className="flex-1">{p.label}</span>
                   {p.id === "updates" && updateReady && <span className="anim-pulse h-2 w-2 rounded-full bg-accent" />}

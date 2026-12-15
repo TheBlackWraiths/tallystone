@@ -140,6 +140,7 @@ pub fn open(dir: &Path) -> rusqlite::Result<Connection> {
     if !bcols.iter().any(|c| c == "access") {
         conn.execute_batch("ALTER TABLE boards ADD COLUMN access TEXT NOT NULL DEFAULT 'everyone'")?;
     }
+    conn.execute_batch(crate::teams::SCHEMA)?;
     // The workspace a board is shared under (sent by the app that shared it).
     for col in ["workspace_uid", "workspace_name", "workspace_color"] {
         if !bcols.iter().any(|c| c == col) {
@@ -426,7 +427,14 @@ pub fn board_access(conn: &Connection, user: &User, board_uid: &str) -> Option<&
         .optional()
         .ok()
         .flatten();
-    match role.as_deref() {
+    // The better of the person's own role and any of their teams' roles.
+    let team = crate::teams::team_role(conn, board_uid, &user.uid);
+    let best = match (role.as_deref(), team.as_deref()) {
+        (Some("editor"), _) | (_, Some("editor")) => Some("editor"),
+        (Some("viewer"), _) | (_, Some("viewer")) => Some("viewer"),
+        _ => None,
+    };
+    match best {
         // A community viewer stays read-only even if a board lists them as an editor.
         Some("editor") => Some(community),
         Some("viewer") => Some("view"),

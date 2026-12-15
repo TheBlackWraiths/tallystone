@@ -122,6 +122,16 @@ The server enforces roles itself; the app just hides actions you can't take.
 
 **Remove vs. ban.** Removing someone takes away their access, but they can come back with a new invite. Banning also blocks their app from joining again, even with a new invite. Each app install has a random device id that it sends when joining; the server stores only a hash of it. Lift a ban under **Settings → Community → Banned**. A ban is tied to the app install, so someone who reinstalls or uses another computer could get back in with a fresh invite. Keep invites limited to the people you trust.
 
+## Teams and server boards
+
+Owners and admins get a **Server** tab under **Settings → Community** (admins see it as **Teams & boards**).
+
+- **Teams** group people, like "Dev team" or "Staff". Create, rename, recolor or delete them there, and pick who's in each.
+- **New board on the server** creates a board that belongs to the community rather than to someone's workspace. Choose **Everyone in the community** or **Only certain teams**, and whether each team can view or edit. It shows up in the community's workspace for everyone who can see it.
+- Any shared board can be limited to teams and individual people from its board menu → **Who has access…**. People outside them don't see the board at all; owners and admins always can.
+
+Changing a team's members changes who sees its boards right away. A team-only board is set up on the server before anything in it is sent, so it's never visible to everyone, not even for a moment. Team changes are written to the moderation log.
+
 ## What syncs
 
 Synced for shared boards: the board's name and settings, lists, cards (title, description, dates, priority, labels, assignees, estimates, recurrence, custom field values, dependencies, milestones), checklists and nested subtasks, and comments.
@@ -176,3 +186,7 @@ All endpoints are JSON under `/api/v1`. Authenticated endpoints need `Authorizat
 | POST | `/server/backups/{name}/restore` | Restore; the current state is backed up first (owner) |
 | POST | `/server/compact` | Reclaim free space (owner) |
 | GET | `/server/export` | Everything as JSON, without tokens (owner) |
+| GET / POST | `/teams` | List teams (members) / create one `{ name, color, members }` (admin) |
+| PATCH / DELETE | `/teams/{uid}` | Change a team's name, color or members / delete it (admin) |
+| POST | `/boards` | Create a board that belongs to the community `{ uid, name, access, teams, members }` (admin); the app then syncs its contents |
+| GET / PUT | `/boards/{uid}/access` | Who can see a board: `access`, `members` and `teams` (`[{ uid, role }]`, role `editor` or `viewer`) |

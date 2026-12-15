@@ -61,6 +61,11 @@ export const useUpdater = create<UpdaterState>((set, get) => ({
 
   install: async () => {
     if (!pending) return;
+    // A development copy must never install a release over the real installation.
+    if (import.meta.env.DEV) {
+      set({ phase: "error", error: "Development builds don't install updates. Build an installer with npm run installer instead." });
+      return;
+    }
     set({ phase: "downloading", progress: 0, error: null });
     let total = 0;
     let got = 0;

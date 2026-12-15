@@ -1,3 +1,4 @@
+import { createPortal } from "react-dom";
 import { create } from "zustand";
 import { useStore } from "../../lib/store";
 import { X, type LucideIcon } from "lucide-react";
@@ -207,7 +208,9 @@ export function Modal({
   }, [open, onClose]);
   useFocusTrap(box, open);
   if (!open) return null;
-  return (
+  // Drawn at the top of the window: an animated or scrolling container around
+  // the component that opens it would otherwise clip the dialog.
+  return createPortal(
     <div
       className="anim-fade fixed inset-0 z-40 flex items-start justify-center overflow-y-auto bg-overlay px-4 py-[8vh]"
       onMouseDown={(e) => e.target === e.currentTarget && onClose()}
@@ -228,7 +231,8 @@ export function Modal({
         {children}
         {footer && <div className="flex justify-end gap-2 border-t border-line px-5 py-3">{footer}</div>}
       </div>
-    </div>
+    </div>,
+    document.body,
   );
 }
 
@@ -255,37 +259,72 @@ export function Popover({
   const open = controlledOpen ?? innerOpen;
   const setOpen = (o: boolean) => (onOpenChange ? onOpenChange(o) : setInnerOpen(o));
   const ref = useRef<HTMLDivElement>(null);
+  const panel = useRef<HTMLDivElement>(null);
+  // The panel is drawn at the top of the window (a portal), so cards, scroll
+  // areas and animations around the trigger can't clip or cover it.
+  const [pos, setPos] = useState<{ left: number; top: number; up: boolean } | null>(null);
+  useLayoutEffect(() => {
+    if (!open) return setPos(null);
+    const place = () => {
+      const a = ref.current?.getBoundingClientRect();
+      const el = panel.current;
+      if (!a || !el) return;
+      const w = el.offsetWidth;
+      const h = el.offsetHeight;
+      const up = a.bottom + 6 + h > window.innerHeight - 8 && a.top - 6 - h > 8;
+      const left = Math.max(8, Math.min(align === "right" ? a.right - w : a.left, window.innerWidth - w - 8));
+      setPos({ left, top: up ? a.top - 6 - h : a.bottom + 6, up });
+    };
+    place();
+    // Content can change size after opening (search results, async lists).
+    const ro = new ResizeObserver(place);
+    if (panel.current) ro.observe(panel.current);
+    window.addEventListener("resize", place);
+    return () => {
+      ro.disconnect();
+      window.removeEventListener("resize", place);
+    };
+  }, [open, align]);
   useEffect(() => {
     if (!open) return;
-    const down = (e: MouseEvent) => !ref.current?.contains(e.target as Node) && setOpen(false);
+    const inside = (t: EventTarget | null) => !!t && (ref.current?.contains(t as Node) || panel.current?.contains(t as Node));
+    const down = (e: MouseEvent) => !inside(e.target) && setOpen(false);
     const key = (e: KeyboardEvent) => {
       if (e.key === "Escape") {
         e.stopPropagation();
         setOpen(false);
       }
     };
+    // Scrolling the page underneath would leave the panel floating in place.
+    const scroll = (e: Event) => !inside(e.target) && setOpen(false);
     document.addEventListener("mousedown", down);
     window.addEventListener("keydown", key, true);
+    window.addEventListener("scroll", scroll, true);
     return () => {
       document.removeEventListener("mousedown", down);
       window.removeEventListener("keydown", key, true);
+      window.removeEventListener("scroll", scroll, true);
     };
   });
   const close = () => setOpen(false);
   return (
     <div className={cn("relative", className)} ref={ref}>
       {trigger({ open, toggle: () => setOpen(!open) })}
-      {open && (
-        <div
-          className={cn(
-            "anim-drop absolute top-full z-30 mt-1.5 rounded-lg border border-line-strong bg-panel p-1 shadow-lg shadow-black/20",
-            align === "right" ? "right-0" : "left-0",
-            width,
-          )}
-        >
-          {typeof children === "function" ? children(close) : children}
-        </div>
-      )}
+      {open &&
+        createPortal(
+          <div
+            ref={panel}
+            style={{ left: pos?.left ?? -9999, top: pos?.top ?? -9999 }}
+            className={cn(
+              "fixed z-[55] max-h-[calc(100vh-16px)] overflow-y-auto rounded-lg border border-line-strong bg-panel p-1 text-fg shadow-lg shadow-black/20",
+              pos && (pos.up ? "anim-fade" : "anim-drop"),
+              width,
+            )}
+          >
+            {typeof children === "function" ? children(close) : children}
+          </div>,
+          document.body,
+        )}
     </div>
   );
 }

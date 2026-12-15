@@ -174,6 +174,8 @@ export interface CommunityStatus {
 }
 export interface RemoteBoard { uid: string; name: string; cards: number; createdBy: string | null; localBoardId: number | null }
 export interface CommunityMember { uid: string; name: string; color: string; avatar: string; bio: string; role: CommunityRole; createdAt: number; lastSeen: number }
+export interface CommunityTeam { uid: string; name: string; color: string; members: string[]; boards: number }
+export type AccessRole = "editor" | "viewer";
 export interface CommunityBan { id: number; name: string; bannedBy: string | null; createdAt: number; enforced: boolean }
 export interface CommunityInvite { id: number; role: CommunityRole; usesLeft: number; expiresAt: number | null; createdBy: string | null; createdAt: number }
 
@@ -385,9 +387,13 @@ export const api = {
   communitySetName: (name: string) => call<void>("community_set_name", { name }),
   communityBanMember: (uid: string) => call<void>("community_ban_member", { uid }),
   communityBoardAccess: (boardId: number) =>
-    call<{ access: "everyone" | "restricted"; members: { uid: string; role: "editor" | "viewer" }[]; createdBy: string | null; canManage: boolean }>("community_board_access", { boardId }),
-  communitySetBoardAccess: (boardId: number, access: string, members: { uid: string; role: string }[]) =>
-    call<void>("community_set_board_access", { boardId, access, members }),
+    call<{ access: "everyone" | "restricted"; members: { uid: string; role: AccessRole }[]; teams?: { uid: string; role: AccessRole }[]; createdBy: string | null; canManage: boolean }>("community_board_access", { boardId }),
+  /** `teams` undefined leaves the board's teams as they are (older servers have none). */
+  communitySetBoardAccess: (boardId: number, access: string, members: { uid: string; role: string }[], teams?: { uid: string; role: string }[]) =>
+    call<void>("community_set_board_access", { boardId, access, members, teams: teams ?? null }),
+  /** A board that belongs to the community (owners and admins); returns the local board id. */
+  communityCreateBoard: (name: string, access: "everyone" | "restricted", teams: { uid: string; role: string }[], members: { uid: string; role: string }[] = []) =>
+    call<number>("community_create_board", { name, access, teams, members }),
   communityModlog: () => call<{ id: number; actor: string; action: string; target: string; details: string; at: number }[]>("community_modlog"),
   communitySettings: () => call<{ requireApproval: boolean }>("community_settings"),
   communitySetApproval: (require: boolean) => call<{ requireApproval: boolean }>("community_set_approval", { require }),

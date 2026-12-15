@@ -148,7 +148,7 @@ pub fn run() {
             seed_demo_data, clear_demo_data,
             // community sync
             community_status, community_connect, community_disconnect, community_share_board, community_unlink_board,
-            sync::community_share_workspace, sync::community_unshare_workspace, sync::community_server_download,
+            sync::community_share_workspace, sync::community_unshare_workspace, sync::community_server_download, sync::community_create_board,
             community_remote_boards, community_join_board, community_sync_now, community_members, community_set_role,
             community_remove_member, community_ban_member, community_bans, community_unban, community_rename, community_create_invite, community_invites, community_revoke_invite,
             community_host_start, community_host_stop, community_set_public_url, save_profile, community_set_name,
