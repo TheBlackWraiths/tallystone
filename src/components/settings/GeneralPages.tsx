@@ -1,6 +1,6 @@
 import { open as openDialog, save as saveDialog } from "@tauri-apps/plugin-dialog";
 import { isPermissionGranted, requestPermission } from "@tauri-apps/plugin-notification";
-import { Bell, Database, Download, FolderOpen, Keyboard as KeyboardIcon, RotateCcw, Send, SlidersHorizontal, Timer, Upload, X } from "lucide-react";
+import { Bell, Database, Download, FolderOpen, Globe, Keyboard as KeyboardIcon, RotateCcw, Send, SlidersHorizontal, Timer, Upload, X } from "lucide-react";
 import { useEffect, useState } from "react";
 import { api, type BackupInfo, type BoardData } from "../../lib/api";
 import { bindings, comboFromEvent, SHORTCUT_DEFS } from "../../lib/shortcuts";
@@ -8,17 +8,38 @@ import { useStore } from "../../lib/store";
 import { cn, formatSize, timeAgo } from "../../lib/utils";
 import { Button, IconButton, Kbd, Select, Toggle } from "../ui";
 import { BoolSetting, Card, NumberSetting, Page, Row, Segmented } from "./kit";
-import { startTour } from "../Tour";
-import { t as tr } from "../../lib/i18n";
+import { language, LANGUAGES, setLanguage, t as tr } from "../../lib/i18n";
 
 export function BehaviorPage() {
   return (
-    <Page icon={SlidersHorizontal} title={tr("Behavior")} description="How cards are added, confirmations, and calendar defaults." actions={<Button size="sm" onClick={startTour}>{tr("Take the tour")}</Button>}>
+    <Page icon={SlidersHorizontal} title={tr("Boards & cards")} description="How new cards are added and when Tallystone asks before deleting.">
       <Card>
         <Row title="New card position" desc="Where cards are added within a list.">
           <div className="w-40"><Segmented k="newCardPosition" options={[["bottom", "Bottom"], ["top", "Top"]]} /></div>
         </Row>
         <Row title="Confirm before deleting" desc="Ask before anything is permanently deleted."><BoolSetting k="confirmDelete" /></Row>
+      </Card>
+    </Page>
+  );
+}
+
+export function LanguagePage() {
+  return (
+    <Page icon={Globe} title={tr("Language & region")} description="The app's language, and how calendars lay out weeks.">
+      <Card>
+        <Row title={tr("Language")} desc="Menus and common buttons are translated; anything not translated yet stays in English. The app reloads when you switch.">
+          <div className="flex gap-1.5">
+            {LANGUAGES.map((l) => (
+              <button
+                key={l.id}
+                onClick={() => l.id !== language() && setLanguage(l.id)}
+                className={cn("h-8 rounded-lg border px-3 text-[13px] transition-colors", l.id === language() ? "border-accent bg-accent/10 font-medium" : "border-line text-muted hover:bg-hover/40 hover:text-fg")}
+              >
+                {l.name}
+              </button>
+            ))}
+          </div>
+        </Row>
         <Row title="Week starts on" desc="Used by the calendar and planner.">
           <div className="w-44"><Segmented k="weekStart" options={[[1, "Monday"], [0, "Sunday"]]} /></div>
         </Row>
@@ -100,7 +121,7 @@ export function ProductivityPage() {
     setData(id ? await api.getBoardData(id) : null);
   };
   return (
-    <Page icon={Timer} title={tr("Productivity")} description="Focus sessions and where quick capture puts new cards.">
+    <Page icon={Timer} title={tr("Focus & capture")} description="Focus sessions, and where quick capture puts new cards.">
       <Card title={tr("Focus timer")}>
         <Row title="Focus length"><NumberSetting k="pomodoroWork" min={5} max={120} suffix="minutes" /></Row>
         <Row title="Break length"><NumberSetting k="pomodoroBreak" min={1} max={60} suffix="minutes" /></Row>

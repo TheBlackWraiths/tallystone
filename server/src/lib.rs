@@ -6,6 +6,9 @@
 
 pub mod store;
 mod extras;
+mod owner;
+
+pub use owner::{backups_dir, config_for, configure, set_standalone, set_update_status, take_restart, take_update_check, ConfigPatch, ServerConfig};
 
 use rusqlite::Connection;
 use serde::Deserialize;
@@ -150,6 +153,12 @@ fn owner_invite(conn: &Connection) -> Result<Option<String>, String> {
     Ok(Some(code))
 }
 
+/// Community name and member count, for the standalone program's tray menu.
+pub fn summary(cfg: &Config) -> Result<(String, i64), String> {
+    let conn = store::open(&cfg.data_dir).map_err(|e| e.to_string())?;
+    Ok((store::meta(&conn, "name").unwrap_or_default(), store::user_count(&conn)))
+}
+
 /// Create an invite from the command line / host app.
 pub fn create_invite(cfg: &Config, role: &str, uses: i64, hours: Option<i64>) -> Result<String, String> {
     if store::role_rank(role) < 0 {
@@ -181,7 +190,8 @@ pub fn start(cfg: &Config) -> Result<Running, String> {
     let conn = store::open(&cfg.data_dir).map_err(|e| e.to_string())?;
     let server = Arc::new(Server::http(&cfg.bind).map_err(|e| format!("Could not listen on {}: {e}", cfg.bind))?);
     let port = server.server_addr().to_ip().map(|a| a.port()).unwrap_or(0);
-    let version = store::meta(&conn, "rev").and_then(|v| v.parse().ok()).unwrap_or(0);
+    // Never 0: apps treat 0 as "don't know yet" and wouldn't wait.
+    let version = store::meta(&conn, "rev").and_then(|v| v.parse::<u64>().ok()).unwrap_or(0).max(1);
     let ctx = Arc::new(Ctx {
         conn: Mutex::new(conn),
         data_dir: cfg.data_dir.clone(),
@@ -217,6 +227,8 @@ pub fn start(cfg: &Config) -> Result<Running, String> {
         })
         .collect();
     extras::digest_loop(ctx.clone());
+    owner::backup_loop(ctx.clone());
+    owner::mark_started(port);
     Ok(Running { server, ctx, threads, port })
 }
 
@@ -537,6 +549,9 @@ fn route(ctx: &Ctx, req: &Request, method: &Method, path: &str, body: &str) -> R
     let conn = &*conn;
     let seg: Vec<&str> = path.split('/').filter(|s| !s.is_empty()).collect();
     if let Some(r) = extras::route(ctx, conn, req, method, &seg, body) {
+        return r.unwrap_or_else(|e| e);
+    }
+    if let Some(r) = owner::route(ctx, conn, req, method, &seg, body) {
         return r.unwrap_or_else(|e| e);
     }
     let result: Result<Reply, Reply> = (|| {

@@ -81,21 +81,25 @@ textarea,
   background: color-mix(in srgb, var(--c-muted) 35%, transparent);
 }
 
-* {
-  scrollbar-width: thin;
-  scrollbar-color: var(--c-line-strong) transparent;
+/* Scrollbars: slim rounded thumbs, no arrow buttons. (The standard
+   scrollbar-width/scrollbar-color properties would override these.) */
+::-webkit-scrollbar { width: 10px; height: 10px; }
+::-webkit-scrollbar-track, ::-webkit-scrollbar-corner { background: transparent; }
+::-webkit-scrollbar-button { display: none; }
+::-webkit-scrollbar-thumb {
+  background-color: var(--c-line-strong);
+  border: 3px solid transparent;
+  border-radius: 10px;
+  background-clip: content-box;
+  min-height: 32px;
 }
+::-webkit-scrollbar-thumb:hover { background-color: var(--c-subtle); }
+::-webkit-scrollbar-thumb:active { background-color: var(--c-muted); }
 
 button {
   cursor: default;
 }
 
-input[type="date"]::-webkit-calendar-picker-indicator {
-  filter: invert(0.6);
-}
-.light input[type="date"]::-webkit-calendar-picker-indicator {
-  filter: none;
-}
 
 /* ---------- Motion ---------- */
 :root {
@@ -144,8 +148,143 @@ html.theme-fade, html.theme-fade * { transition: background-color 0.25s ease, bo
   animation: none !important;
 }
 
-input[type="checkbox"] {
-  accent-color: var(--c-accent);
+/* ---------- Native controls, restyled to match the app ----------
+   In the base layer so Tailwind utilities on an element still win. */
+@layer base {
+  /* Checkboxes */
+  input[type="checkbox"] {
+    appearance: none;
+    flex-shrink: 0;
+    width: 15px;
+    height: 15px;
+    margin: 0;
+    vertical-align: -3px;
+    display: inline-grid;
+    place-content: center;
+    border: 1.5px solid var(--c-subtle);
+    border-radius: 4.5px;
+    background: transparent;
+    cursor: default;
+    transition: background-color 0.15s, border-color 0.15s, box-shadow 0.15s;
+  }
+  input[type="checkbox"]::before {
+    content: "";
+    width: 9px;
+    height: 9px;
+    background: var(--c-primary-fg);
+    mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 12 12'%3E%3Cpath d='M2 6.5l2.6 2.6L10 3.4' fill='none' stroke='black' stroke-width='2.2' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E") center / contain no-repeat;
+    transform: scale(0);
+    transition: transform 0.2s var(--ease-spring);
+  }
+  input[type="checkbox"]:hover:not(:disabled):not(:checked) { border-color: var(--c-muted); background: var(--c-hover); }
+  input[type="checkbox"]:checked { background: var(--c-primary); border-color: var(--c-primary); }
+  input[type="checkbox"]:checked::before { transform: scale(1); }
+  input[type="checkbox"]:indeterminate { background: var(--c-primary); border-color: var(--c-primary); }
+  input[type="checkbox"]:indeterminate::before { transform: scale(1); height: 2px; mask: none; border-radius: 1px; }
+  input[type="checkbox"]:focus-visible { outline: 2px solid color-mix(in srgb, var(--c-accent) 80%, transparent); outline-offset: 2px; }
+  input[type="checkbox"]:disabled { opacity: 0.45; }
+
+  /* Number fields: no spinner buttons (arrow keys still step). */
+  input[type="number"] { appearance: textfield; }
+  input[type="number"]::-webkit-inner-spin-button,
+  input[type="number"]::-webkit-outer-spin-button { -webkit-appearance: none; margin: 0; }
+
+  /* Dropdowns: Chromium's customizable select styles the open list too. */
+  select,
+  ::picker(select) { appearance: base-select; }
+  select {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    border: 0;
+    padding: 0;
+    background: transparent;
+    color: inherit;
+    font: inherit;
+    cursor: default;
+    min-width: 0;
+    white-space: nowrap;
+  }
+  select:disabled { opacity: 0.5; }
+  select selectedcontent { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  select::picker-icon {
+    content: "";
+    flex-shrink: 0;
+    width: 10px;
+    height: 10px;
+    margin-left: auto;
+    background: var(--c-subtle);
+    mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 10 10'%3E%3Cpath d='M2 3.75l3 3 3-3' fill='none' stroke='black' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E") center / contain no-repeat;
+    transition: rotate 0.2s var(--ease-out);
+  }
+  select:open::picker-icon { rotate: 180deg; }
+  ::picker(select) {
+    margin-block: 6px;
+    padding: 4px;
+    min-width: anchor-size(width);
+    max-height: min(340px, 60vh);
+    overflow-y: auto;
+    border: 1px solid var(--c-line-strong);
+    border-radius: 10px;
+    background: var(--c-panel);
+    color: var(--c-fg);
+    box-shadow: 0 12px 32px rgb(0 0 0 / 0.28);
+    font-size: 13px;
+    opacity: 0;
+    translate: 0 -4px;
+    transition: opacity 0.14s, translate 0.18s var(--ease-out), overlay 0.18s allow-discrete, display 0.18s allow-discrete;
+  }
+  ::picker(select):popover-open { opacity: 1; translate: 0; }
+  @starting-style { ::picker(select):popover-open { opacity: 0; translate: 0 -4px; } }
+  option {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    min-height: 30px;
+    padding: 4px 8px;
+    border-radius: 6px;
+    color: var(--c-fg);
+    background: transparent;
+    white-space: nowrap;
+    cursor: default;
+  }
+  option:hover, option:focus-visible { background: var(--c-hover); outline: none; }
+  option:checked { font-weight: 500; }
+  option::checkmark {
+    order: 1;
+    margin-left: auto;
+    padding-left: 12px;
+    content: "";
+    width: 12px;
+    height: 12px;
+    background: var(--c-muted);
+    mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 12 12'%3E%3Cpath d='M2 6.5l2.6 2.6L10 3.4' fill='none' stroke='black' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E") right center / 12px no-repeat;
+  }
+  option:disabled { opacity: 0.4; }
+  optgroup { font-size: 11px; font-weight: 600; color: var(--c-subtle); }
+  optgroup legend { padding: 6px 8px 2px; }
+
+  /* Text fields */
+  input, textarea { caret-color: var(--c-fg); }
+  input:-webkit-autofill { -webkit-text-fill-color: var(--c-fg); transition: background-color 9999s; }
+}
+
+/* Tooltips (shown for every title="…", see TooltipHost) */
+.app-tooltip {
+  position: fixed;
+  z-index: 100;
+  max-width: 280px;
+  padding: 5px 8px;
+  border: 1px solid var(--c-line-strong);
+  border-radius: 7px;
+  background: var(--c-panel);
+  color: var(--c-fg);
+  font-size: 12px;
+  line-height: 1.35;
+  white-space: pre-line;
+  pointer-events: none;
+  box-shadow: 0 6px 18px rgb(0 0 0 / 0.25);
+  animation: fade-in 0.12s ease-out both;
 }
 
 .markdown-editor {

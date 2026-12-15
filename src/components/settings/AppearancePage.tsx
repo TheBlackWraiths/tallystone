@@ -1,10 +1,11 @@
 import { Check, ClipboardCopy, ClipboardPaste, Monitor, Moon, Palette, RotateCcw, Sun, Wand2 } from "lucide-react";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { THEME_PRESETS, THEME_TOKENS, useStore, type CustomTheme, type Settings, type ThemeToken } from "../../lib/store";
 import { ACCENTS, cn } from "../../lib/utils";
 import { Button } from "../ui";
+import { ColorPicker, Floating } from "../ui/pickers";
 import { BoolSetting, Card, Page, Row, Segmented } from "./kit";
-import { language, LANGUAGES, setLanguage, t as tr } from "../../lib/i18n";
+import { t as tr } from "../../lib/i18n";
 
 const DARK = THEME_PRESETS.Graphite.colors;
 const LIGHT: CustomTheme["colors"] = { app: "#fafafa", panel: "#ffffff", card: "#ffffff", hover: "#f0f0f0", line: "#e5e5e5", "line-strong": "#d4d4d4", fg: "#171717", muted: "#525252", subtle: "#a3a3a3", accent: "#171717" };
@@ -57,6 +58,8 @@ function ColorRow({ token, label, desc }: { token: ThemeToken; label: string; de
   const ct = settings.customTheme;
   const value = ct.colors[token];
   const [text, setText] = useState(value);
+  const [picking, setPicking] = useState(false);
+  const swatchBtn = useRef<HTMLButtonElement>(null);
   useEffect(() => setText(value), [value]);
   const set = (v: string) => {
     setText(v);
@@ -64,9 +67,17 @@ function ColorRow({ token, label, desc }: { token: ThemeToken; label: string; de
   };
   return (
     <div className="flex items-center gap-3 border-b border-line py-2.5 last:border-0">
-      <label className="press relative h-8 w-8 shrink-0 cursor-pointer overflow-hidden rounded-lg border border-line-strong" style={{ background: value }} title={`Pick ${label.toLowerCase()}`}>
-        <input type="color" value={value} onChange={(e) => set(e.target.value)} className="absolute inset-0 h-full w-full cursor-pointer opacity-0" />
-      </label>
+      <button
+        ref={swatchBtn}
+        type="button"
+        onClick={() => setPicking(!picking)}
+        className={cn("press h-8 w-8 shrink-0 rounded-lg border border-line-strong", picking && "ring-2 ring-subtle ring-offset-2 ring-offset-panel")}
+        style={{ background: value }}
+        title={`Pick ${label.toLowerCase()}`}
+      />
+      <Floating anchor={swatchBtn} open={picking} onClose={() => setPicking(false)}>
+        <ColorPicker value={value} onChange={set} />
+      </Floating>
       <div className="min-w-0 flex-1">
         <div className="text-[13px] font-medium">{label}</div>
         <div className="text-xs text-muted">{desc}</div>
@@ -136,7 +147,7 @@ function CustomEditor() {
         <div className="mt-3 flex items-center gap-3">
           <div className="min-w-0 flex-1">
             <div className="text-[13px] font-medium">Base</div>
-            <div className="text-xs text-muted">Decides scrollbars, date pickers and built-in controls.</div>
+            <div className="text-xs text-muted">Whether built-in parts of the window, like text selection handles, use their light or dark look.</div>
           </div>
           <div className="flex rounded-lg border border-line-strong bg-app p-0.5">
             {(["dark", "light"] as const).map((b) => (
@@ -163,19 +174,6 @@ export function AppearancePage() {
   const { settings, setSetting } = useStore();
   return (
     <Page icon={Palette} title={tr("Appearance")} description="Pick a theme or design your own, and tune how dense the app feels.">
-      <Card title={tr("Language")} description="Menus and common buttons are translated; anything not translated yet stays in English.">
-        <div className="flex flex-wrap gap-2 pb-4 pt-1">
-          {LANGUAGES.map((l) => (
-            <button
-              key={l.id}
-              onClick={() => l.id !== language() && setLanguage(l.id)}
-              className={cn("h-8 rounded-lg border px-3 text-[13px] transition-colors", l.id === language() ? "border-accent bg-accent/10 font-medium" : "border-line text-muted hover:bg-hover/40 hover:text-fg")}
-            >
-              {l.name}
-            </button>
-          ))}
-        </div>
-      </Card>
       <Card title={tr("Theme")}>
         <div className="grid grid-cols-4 gap-3 pb-4 pt-2">
           <ThemeTile id="dark" label={tr("Dark")} icon={Moon} colors={DARK} />

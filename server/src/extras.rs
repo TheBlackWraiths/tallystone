@@ -590,7 +590,7 @@ fn digest_for(conn: &Connection, user: &User) -> Option<String> {
 }
 
 /// "YYYY-MM-DD" (UTC) for a millisecond timestamp.
-fn civil(ms: i64) -> String {
+pub(crate) fn civil(ms: i64) -> String {
     let days = ms.div_euclid(86_400_000);
     let z = days + 719_468;
     let era = z.div_euclid(146_097);

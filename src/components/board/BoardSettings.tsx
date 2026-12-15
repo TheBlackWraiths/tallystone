@@ -8,6 +8,7 @@ import {
 import { useStore } from "../../lib/store";
 import { BOARD_BACKGROUNDS, cn, errMsg, PRIORITIES, SWATCH_NAMES, timeAgo } from "../../lib/utils";
 import { Button, EmptyState, Field, IconButton, Input, Modal, Select, Tabs, Textarea, Toggle } from "../ui";
+import { DateInput } from "../ui/pickers";
 import { t as tr } from "../../lib/i18n";
 
 type Tab = "general" | "fields" | "milestones" | "automations" | "history";
@@ -291,7 +292,7 @@ function Milestones({ data }: { data: BoardData }) {
           <div key={m.id} className="flex items-center gap-3 rounded-lg border border-line px-3 py-2">
             <input type="checkbox" checked={m.completed} onChange={(e) => save(m, { completed: e.target.checked })} aria-label="Completed" />
             <Input defaultValue={m.name} className="h-7 flex-1" onBlur={(e) => e.target.value.trim() && e.target.value !== m.name && save(m, { name: e.target.value })} />
-            <Input type="date" value={m.dueDate ?? ""} className="h-7 w-40" onChange={(e) => save(m, { dueDate: e.target.value || null })} />
+            <DateInput value={m.dueDate} className="h-7 w-40" placeholder="No date" onChange={(v) => save(m, { dueDate: v || null })} />
             <span className="w-16 text-right text-xs text-muted">{c.done}/{c.total} cards</span>
             <IconButton icon={Trash2} label="Delete milestone" size={14} className="h-7 w-7" onClick={async () => { await s.run(() => api.deleteMilestone(m.id)); s.reloadBoard(); }} />
           </div>
@@ -299,7 +300,7 @@ function Milestones({ data }: { data: BoardData }) {
       })}
       <div className="flex gap-2">
         <Input value={name} placeholder="Milestone name" onChange={(e) => setName(e.target.value)} />
-        <Input type="date" value={due} className="w-44" onChange={(e) => setDue(e.target.value)} />
+        <DateInput value={due} className="w-44 shrink-0" placeholder="Target date" onChange={setDue} />
         <Button
           icon={Plus}
           disabled={!name.trim()}

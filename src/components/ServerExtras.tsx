@@ -3,8 +3,8 @@ import { useEffect, useState } from "react";
 import { api, type RemoteBoard } from "../lib/api";
 import { useStore } from "../lib/store";
 import { timeAgo } from "../lib/utils";
-import { Card } from "./settings/kit";
-import { Button, IconButton, Input, Select, Toggle } from "./ui";
+import { Card, Empty, Item, Row } from "./settings/kit";
+import { Button, IconButton, Input, Select } from "./ui";
 import { t as tr } from "../lib/i18n";
 
 /** Server features that need the community server reachable at a web address. */
@@ -16,8 +16,17 @@ export function ServerExtras({ isAdmin }: { isAdmin: boolean }) {
     // Older servers don't have these routes.
     api.communityExtra("GET", "/api/v1/me").then((r: { email?: string }) => setSupported(r.email !== undefined)).catch(() => setSupported(false));
   }, [c.active]);
-  if (c.peer || supported === false) return null;
-  if (supported === null) return null;
+  if (supported === null && !c.peer) return <div className="shimmer h-32 rounded-2xl" />;
+  if (c.peer || supported === false)
+    return (
+      <Card title="Extras" description="Calendar feeds, a phone page, daily emails, webhooks, GitHub links and a Discord command.">
+        <Empty>
+          {c.peer
+            ? "These need a community server with a public web address (a domain or a forwarded port). Peer-to-peer communities don't have one."
+            : "This community's server is too old for extras. Ask the owner to update it."}
+        </Empty>
+      </Card>
+    );
   return (
     <>
       <PersonalExtras />
@@ -28,30 +37,15 @@ export function ServerExtras({ isAdmin }: { isAdmin: boolean }) {
   );
 }
 
-function Row({ icon: Icon, title, desc, children }: { icon: typeof Mail; title: string; desc: string; children: React.ReactNode }) {
-  return (
-    <div className="flex flex-wrap items-center gap-3 border-b border-line py-3 last:border-0">
-      <Icon size={16} className="shrink-0 text-muted" />
-      <div className="min-w-[12rem] flex-1">
-        <div className="text-[13px] font-medium">{title}</div>
-        <div className="text-xs text-muted">{desc}</div>
-      </div>
-      <div className="flex items-center gap-2">{children}</div>
-    </div>
-  );
-}
-
 function PersonalExtras() {
   const s = useStore();
   const [email, setEmail] = useState<string | null>(null);
-  const [crash, setCrash] = useState(false);
   useEffect(() => {
     api.communityExtra("GET", "/api/v1/me").then((r: { email: string }) => setEmail(r.email ?? ""));
-    api.getCrashReports().then(setCrash);
   }, []);
   const copy = (text: string, what: string) => navigator.clipboard.writeText(text).then(() => s.notify(what));
   return (
-    <Card title={tr("Your extras")} description="These work when your community server has a public web address.">
+    <Card title={tr("Your extras")} description="Personal links for you. They work because this community's server has a public web address.">
       <Row icon={CalendarDays} title="Calendar feed" desc="Due dates from shared boards in Google Calendar, Outlook or Apple Calendar. Making a new link turns off the old one.">
         <Button
           size="sm"
@@ -76,7 +70,7 @@ function PersonalExtras() {
           Copy phone link
         </Button>
       </Row>
-      <Row icon={Mail} title="Daily email" desc="Cards assigned to you that are due, and what changed. Leave empty to stop.">
+      <Row icon={Mail} title="Daily email" desc="Cards assigned to you that are due, and what changed. Leave empty to stop. An admin has to set up email first.">
         {email !== null && (
           <form
             className="flex items-center gap-2"
@@ -90,9 +84,6 @@ function PersonalExtras() {
             <Button size="sm" type="submit">{tr("Save")}</Button>
           </form>
         )}
-      </Row>
-      <Row icon={MessageSquare} title={tr("Crash reports")} desc="If Tallystone crashes, send the details to this community's admins next time it starts.">
-        <Toggle checked={crash} onChange={async (v) => { await s.run(() => api.setCrashReports(v)); setCrash(v); }} />
       </Row>
     </Card>
   );
@@ -143,8 +134,8 @@ function Integrations() {
   const boardName = (uid: string) => boards.find((b) => b.uid === uid)?.name ?? "a removed board";
   const copy = (text: string) => navigator.clipboard.writeText(text).then(() => s.notify("Copied"));
   return (
-    <Card title={tr("Integrations")} description="Let other tools add cards. Your server must be reachable from the internet for these.">
-      <div className="space-y-2 pb-3">
+    <Card title={tr("Integrations")} description="Let other tools add cards to shared boards. Only admins see this.">
+      <Row icon={Webhook} title="Webhooks and GitHub" desc="Incoming webhooks add a card for every message. GitHub links pull requests to cards by their code and moves them when merged." stack>
         <div className="flex flex-wrap items-center gap-2">
           <Select value={kind} onChange={(e) => setKind(e.target.value as "incoming" | "github")} className="h-8">
             <option value="incoming">Incoming webhook</option>
@@ -184,22 +175,27 @@ function Integrations() {
             )}
           </div>
         )}
-        {hooks.map((h) => (
-          <div key={h.id} className="flex items-center gap-2 rounded-md px-2 py-1.5 text-[13px] hover:bg-hover/40">
-            {h.kind === "github" ? <GitPullRequest size={14} className="text-muted" /> : <Webhook size={14} className="text-muted" />}
-            <span className="min-w-0 flex-1 truncate">
-              {h.name || (h.kind === "github" ? "GitHub" : "Webhook")} <span className="text-muted">→ {boardName(h.boardUid)}{h.by ? ` · by ${h.by}` : ""} · {timeAgo(h.createdAt)}</span>
-            </span>
-            <IconButton icon={Trash2} label={tr("Remove")} onClick={async () => { await s.run(() => api.communityExtra("DELETE", `/api/v1/hooks/${h.id}`)); load(); }} />
+        {hooks.length > 0 && (
+          <div>
+            {hooks.map((h) => (
+              <Item
+                key={h.id}
+                lead={h.kind === "github" ? <GitPullRequest size={15} className="shrink-0 text-muted" /> : <Webhook size={15} className="shrink-0 text-muted" />}
+                title={h.name || (h.kind === "github" ? "GitHub" : "Webhook")}
+                meta={`Adds to ${boardName(h.boardUid)}${h.by ? ` · by ${h.by}` : ""} · ${timeAgo(h.createdAt)}`}
+              >
+                <IconButton icon={Trash2} label={tr("Remove")} onClick={async () => { await s.run(() => api.communityExtra("DELETE", `/api/v1/hooks/${h.id}`)); load(); }} />
+              </Item>
+            ))}
           </div>
-        ))}
-      </div>
-      <div className="space-y-2 border-t border-line py-3">
-        <div className="flex items-center gap-2 text-[13px] font-medium"><MessageSquare size={15} className="text-muted" /> Discord</div>
-        <p className="text-xs text-muted">
-          Create an application at discord.com/developers, set its <b>Interactions Endpoint URL</b> to <code className="select-all">{url}/discord</code>, then paste its public key below.
-          Members can use <b>/tally add</b> and <b>/tally list</b>.
-        </p>
+        )}
+      </Row>
+      <Row
+        icon={MessageSquare}
+        title="Discord /tally command"
+        desc={<>Create an application at discord.com/developers, set its Interactions Endpoint URL to <code className="select-all text-fg">{url}/discord</code>, then paste its public key. Members can use /tally add and /tally list.</>}
+        stack
+      >
         <div className="flex flex-wrap items-center gap-2">
           <Input value={discord.discordPublicKey} onChange={(e) => setDiscord({ ...discord, discordPublicKey: e.target.value })} placeholder="Public key" className="h-8 w-72" />
           <BoardListPicker boards={boards} board={discord.discordBoard} setBoard={(v) => setDiscord((d) => ({ ...d, discordBoard: v }))} list={discord.discordList} setList={(v) => setDiscord((d) => ({ ...d, discordList: v }))} allowFirst="First list" />
@@ -210,7 +206,7 @@ function Integrations() {
           <Input type="password" value={bot} onChange={(e) => setBot(e.target.value)} placeholder="Bot token (used once, not saved)" className="h-8 w-64" />
           <Button size="sm" disabled={!appId || !bot} onClick={async () => { const ok = await s.run(() => api.discordRegister(appId, bot).then(() => true)); if (ok) { setBot(""); s.notify("/tally command added to Discord"); } }}>Add /tally command</Button>
         </div>
-      </div>
+      </Row>
     </Card>
   );
 }
@@ -223,21 +219,32 @@ function EmailSettings() {
     api.communityExtra("GET", "/api/v1/extras").then(setV).catch(() => {});
   }, []);
   if (!v) return null;
-  const field = (k: string, placeholder: string, w = "w-48") => (
-    <Input value={String(v[k] ?? "")} onChange={(e) => setV({ ...v, [k]: e.target.value })} placeholder={placeholder} className={`h-8 ${w}`} />
+  const field = (k: string, label: string, placeholder: string) => (
+    <label className="space-y-1">
+      <span className="text-[11.5px] text-muted">{label}</span>
+      <Input value={String(v[k] ?? "")} onChange={(e) => setV({ ...v, [k]: e.target.value })} placeholder={placeholder} className="h-8 w-full" />
+    </label>
   );
   return (
-    <Card title={tr("Email digest")} description="The server emails each member who added an address once a day. Uses your own mail provider's SMTP settings.">
-      <div className="flex flex-wrap items-center gap-2 pb-3">
-        {field("smtpHost", "smtp.example.com")}
-        {field("smtpPort", "587", "w-20")}
-        {field("smtpUser", "Username")}
-        <Input type="password" value={pass} onChange={(e) => setPass(e.target.value)} placeholder={v.smtpPassSet ? "Password (saved)" : "Password"} className="h-8 w-40" />
-        {field("smtpFrom", "From: Team <bot@example.com>", "w-64")}
-        <Select value={String(v.digestHour ?? "")} onChange={(e) => setV({ ...v, digestHour: e.target.value })} className="h-8">
-          <option value="">Don't send</option>
-          {Array.from({ length: 24 }, (_, h) => <option key={h} value={String(h)}>{String(h).padStart(2, "0")}:00 UTC</option>)}
-        </Select>
+    <Card title={tr("Email digest")} description="The server emails each member who added an address once a day, using your own mail provider's SMTP settings. Only admins see this.">
+      <div className="grid grid-cols-2 gap-3 py-3">
+        {field("smtpHost", "SMTP server", "smtp.example.com")}
+        {field("smtpPort", "Port", "587")}
+        {field("smtpUser", "Username", "you@example.com")}
+        <label className="space-y-1">
+          <span className="text-[11.5px] text-muted">Password</span>
+          <Input type="password" value={pass} onChange={(e) => setPass(e.target.value)} placeholder={v.smtpPassSet ? "Saved (type to change)" : "Password"} className="h-8 w-full" />
+        </label>
+        {field("smtpFrom", "From", "Team <bot@example.com>")}
+        <label className="space-y-1">
+          <span className="text-[11.5px] text-muted">Send every day at</span>
+          <Select value={String(v.digestHour ?? "")} onChange={(e) => setV({ ...v, digestHour: e.target.value })} className="h-8 w-full">
+            <option value="">Don't send</option>
+            {Array.from({ length: 24 }, (_, h) => <option key={h} value={String(h)}>{String(h).padStart(2, "0")}:00 UTC</option>)}
+          </Select>
+        </label>
+      </div>
+      <div className="flex justify-end gap-2 border-t border-line py-3">
         <Button
           size="sm"
           onClick={async () => {
@@ -262,8 +269,8 @@ function CrashReports() {
   }, []);
   if (!list?.length) return null;
   return (
-    <Card title={tr("Crash reports")} description="Sent by members who turned on crash reports.">
-      <div className="max-h-72 space-y-1 overflow-y-auto pb-3">
+    <Card title={tr("Crash reports")} description="Sent by members who turned on crash reports (Settings → Help & about). Only admins see this.">
+      <div className="max-h-72 space-y-1 overflow-y-auto py-2">
         {list.map((r) => (
           <div key={r.id} className="rounded-md px-2 py-1.5 text-[13px] hover:bg-hover/40">
             <button className="flex w-full items-baseline gap-2 text-left" onClick={() => setOpen(open === r.id ? null : r.id)}>

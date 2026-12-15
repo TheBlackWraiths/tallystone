@@ -9,7 +9,7 @@ One server hosts one community. It is a single small program with a built-in SQL
 | Option | Best for | Reachable from |
 | --- | --- | --- |
 | **Host in the app** | Friends and small teams | Anywhere on the internet (peer-to-peer), plus your local network |
-| **Standalone binary** | A spare PC, home server or VPS | Wherever you run it |
+| **Standalone binary** | A spare PC, home server or VPS | Anywhere on the internet (peer-to-peer), plus a web address if you forward the port |
 | **Docker** | Servers that already run containers | Wherever you run it |
 
 ### 1. Host in the app (quickest)
@@ -22,11 +22,27 @@ The server runs while the app is open and starts again with the app. Windows may
 
 **Reaching people anywhere.** Invite links from an app-hosted community look like `tallystone://<id>/join/<code>`. The id is your computer's public key. A friend's app finds you by that key through public discovery, then connects directly to you (it punches through home routers, so there's no port forwarding). When a direct path isn't possible, traffic goes through a public relay. Connections are end-to-end encrypted either way, so relays can't read your boards. This uses [iroh](https://iroh.computer) with its free public discovery and relay servers. **Hosting on this computer** shows whether you're reachable.
 
-If you'd rather use your own domain, put the server behind it and enter the address under **Show advanced addresses → Public address**. Invite links then use that address instead.
+If you'd rather use your own domain, put the server behind it and enter the address under **Addresses → Public address**. Invite links then use that address instead.
 
 ### 2. Standalone binary
 
-Build it (needs [Rust](https://rustup.rs)):
+Download `tallystone-server` for Windows, Linux or macOS from the [latest release](https://github.com/TheBlackWraiths/tallystone/releases/latest).
+
+**On Windows, double-click it.** It offers to install itself as a background program:
+
+- It's copied to `%LOCALAPPDATA%\Programs\Tallystone Server` and starts when you log in. No admin rights are needed.
+- It runs without a window and shows an icon in the system tray. The tray menu has **Copy invite link** (the first time, that's your owner invite), a web-link variant, **Server details**, **Open data folder**, **Start when I log in** and **Quit**.
+- Its database lives in `%LOCALAPPDATA%\Tallystone Server`. If you ran the server before from a folder with a `tallystone-data` folder next to it, that data is brought along.
+- Choose **No** in the first prompt to just run it in a console window instead.
+
+The same works from a terminal: `tallystone-server install [--port N] [--name "My Community"] [--public-url URL]`, and `tallystone-server uninstall` to stop it and remove it from startup (your data stays).
+
+**Links it prints.** On start, the server shows two kinds of invite links:
+
+- `tallystone://<id>/join/<code>` works from anywhere with no port forwarding, the same peer-to-peer connection the app uses when it hosts (see above). The id comes from `peer.key` in the data folder, so links keep working after restarts. Turn this off with `--no-peer`.
+- `http://<public ip>:<port>/join/<code>` works only if you forward the port on your router. The server finds your public IP by asking `api.ipify.org`, which only sees the address the request comes from. Turn the lookup off with `--no-ip-lookup`, or set `--public-url` to use your own domain instead.
+
+Or build it yourself (needs [Rust](https://rustup.rs)):
 
 ```sh
 cd server
@@ -44,7 +60,14 @@ Options (each also has an environment variable):
 | `--port <n>` | `PORT` | `7420` | Port to listen on |
 | `--bind <addr>` | `TALLYSTONE_BIND` | `0.0.0.0:<port>` | Full listen address |
 | `--name <name>` | `TALLYSTONE_NAME` | `Tallystone Community` | Name for a new community |
-| `--public-url <url>` | `TALLYSTONE_PUBLIC_URL` | (from the request) | Address used in invite links |
+| `--public-url <url>` | `TALLYSTONE_PUBLIC_URL` | (detected public IP) | Address used in web invite links |
+| `--no-peer` | | off | Don't offer `tallystone://` links |
+| `--no-ip-lookup` | | off | Don't look up the public IP |
+| `--no-auto-update` | | off | Don't install new versions by itself |
+
+Settings you pass to `install` are saved in the community database, and the background copy uses them every time it starts. The owner can change them later from the app (see [Server owner panel](#server-owner-panel)). A flag given on the command line wins over the saved setting.
+
+**Automatic updates.** The standalone server checks the project's [GitHub releases](https://github.com/TheBlackWraiths/tallystone/releases) a minute and a half after it starts, then every 6 hours. When there's a newer version it downloads the build for your system, installs it only if it's signed with the project's release key (the same key the app's own updates use), and restarts itself. Members reconnect on their own within a few seconds. Turn this off in the owner panel or with `--no-auto-update`; the owner can still check by hand. A server hosted from the app updates together with the app. Docker images don't update themselves: pull the new image instead.
 
 Create an invite from the command line (for example, if you lost the owner link):
 
@@ -62,6 +85,19 @@ docker compose logs tallystone   # copy the owner invite link
 Edit `docker-compose.yml` to set the community name and public URL. Data is kept in the `tallystone-data` volume.
 
 > The Dockerfile and compose file are provided as a starting point and were not tested as part of this release.
+
+## Server owner panel
+
+The person who joins with the first (owner) invite becomes the community's **owner**. In the app, the owner gets an extra **Server** tab under **Settings → Community**. Nobody else sees it, admins included.
+
+- **Server**: rename the community, see the version and update status, **Check now** for updates, turn automatic updates on or off, and **Restart** the server.
+- **Connections** (standalone server only): turn `tallystone://` links on or off, change the port, set a public address, and turn the public-IP lookup on or off. These apply after a restart, and the panel offers one.
+- **Backups**: the server makes a copy of the whole community once a day and keeps the last 7 (change the number, or turn daily backups off). **Back up now** makes one by hand; those are never deleted automatically. Each backup can be downloaded to your computer, restored or deleted. Restoring first saves the current state as a new backup, so you can undo it.
+- **Data**: counts of members, shared boards, cards, comments and invites; how much space the database, attachments and backups take; **Compact** to reclaim free space; the data folder's location; and **Export everything** as one JSON file (members, boards, lists, cards and comments, without access tokens).
+
+Backups are plain SQLite files in the `backups` folder inside the data folder, named `community-<date>-<time>.db`. To move a community to another computer, stop the server and copy its whole data folder.
+
+Changes made from the panel are written to the moderation log.
 
 ## HTTPS
 
@@ -94,7 +130,9 @@ Kept on each computer: automations, time tracking, attachments, webhooks, notifi
 
 Changes are instant. Your app sends an edit the moment you make it. Every app also keeps a request open to the server, which answers as soon as anyone changes something, so others see a moved card within a fraction of a second. If that connection drops, apps fall back to checking every few seconds.
 
-When you join, every shared board is added to a workspace named after the community, and boards shared later appear on their own. They're listed under **Shared** in the sidebar. If you stop syncing a board, it isn't added back unless you add it again under **Settings → Community → Shared boards**. If two people edit the same card at the same time, the most recent edit wins for that card, judged by each computer's clock (keep clocks set automatically).
+**Sharing a workspace or a board.** Share a whole workspace from the workspace menu (top of the sidebar) or **Settings → Community → Boards**. Every board in it syncs, and boards you add to it later are shared automatically. You can also share a single board from its **⋯** menu; the workspace's other boards stay private.
+
+When you join, shared boards are added on their own and grouped by the workspace they came from, under **Shared** in the sidebar. A single shared board appears under its workspace's name too. Renaming or recoloring a shared workspace updates it for everyone; a member renaming their own copy only changes it for them. If you stop syncing a board, it isn't added back unless you add it again under **Settings → Community → Boards**. If two people edit the same card at the same time, the most recent edit wins for that card, judged by each computer's clock (keep clocks set automatically).
 
 ## Extras (need a public address)
 
@@ -112,7 +150,8 @@ These work when your server can be reached from the internet at a web address. S
 
 - Invite links are random, expire (default 3 days), and have a limited number of uses. Revoke unused ones under **Invite people**.
 - Access tokens are random and stored hashed on the server. Removing a member revokes their access immediately.
-- Back up the server's `community.db`. Every member also keeps a full local copy of each shared board.
+- The server keeps its own daily backups (see [Server owner panel](#server-owner-panel)). Copy one somewhere else from time to time, too. Every member also keeps a full local copy of each shared board.
+- Automatic updates are verified with a signature before they're installed; an update that fails the check is ignored.
 
 ## API
 
@@ -130,3 +169,10 @@ All endpoints are JSON under `/api/v1`. Authenticated endpoints need `Authorizat
 | GET | `/boards` | Shared boards |
 | POST | `/sync` | `{ boards: { uid: sinceRev }, changes: [...] }` → results, new changes, cursors |
 | PATCH | `/community` | Rename (owner) |
+| GET / PATCH | `/server` | Owner panel: overview / settings (`name`, `autoUpdate`, `peer`, `ipLookup`, `port`, `publicUrl`, `requireApproval`, `autoBackup`, `keepBackups`) |
+| POST | `/server/restart`, `/server/update-check` | Standalone server only (owner) |
+| POST | `/server/backups` | Make a backup now (owner) |
+| GET / DELETE | `/server/backups/{name}` | Download (base64) / delete a backup (owner) |
+| POST | `/server/backups/{name}/restore` | Restore; the current state is backed up first (owner) |
+| POST | `/server/compact` | Reclaim free space (owner) |
+| GET | `/server/export` | Everything as JSON, without tokens (owner) |

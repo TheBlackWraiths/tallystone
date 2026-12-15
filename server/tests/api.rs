@@ -190,3 +190,89 @@ fn extras_webhooks_feed_and_mobile() {
     let (st, _) = s.raw("POST", "/discord", Some("{}".into()), None, &[]);
     assert_eq!(st, 401, "unsigned Discord requests are refused");
 }
+
+#[test]
+fn owner_panel_settings_backups_and_export() {
+    let (srv, code, dir) = server();
+    let owner = tok(&srv.join(&code, "Olive"));
+    let admin = tok(&srv.join(&srv.invite(&owner, "admin"), "Ari"));
+
+    // Only the owner gets in, not even admins.
+    assert_eq!(srv.call("GET", "/api/v1/server", None, Some(&admin)).0, 403);
+    let (st, info) = srv.call("GET", "/api/v1/server", None, Some(&owner));
+    assert_eq!(st, 200);
+    assert_eq!(info["stats"]["members"], 2);
+    assert_eq!(info["standalone"], false);
+    assert_eq!(info["config"]["autoUpdate"], true);
+
+    // Settings save and show up in the overview; bad values are refused.
+    let (st, info) = srv.call("PATCH", "/api/v1/server", Some(json!({ "name": "Renamed", "autoUpdate": false, "keepBackups": 3, "port": 7999 })), Some(&owner));
+    assert_eq!(st, 200, "{info}");
+    assert_eq!(info["name"], "Renamed");
+    assert_eq!(info["config"]["autoUpdate"], false);
+    assert_eq!(info["config"]["keepBackups"], 3);
+    assert_eq!(info["config"]["port"], 7999);
+    assert_eq!(srv.call("PATCH", "/api/v1/server", Some(json!({ "port": 70000 })), Some(&owner)).0, 400);
+    assert_eq!(srv.call("PATCH", "/api/v1/server", Some(json!({ "publicUrl": "ftp://x" })), Some(&owner)).0, 400);
+    let cfg = tallystone_server::config_for(&dir).unwrap();
+    assert!(!cfg.auto_update);
+    assert_eq!(cfg.port, Some(7999));
+
+    // Restart, updates and restore belong to the standalone program.
+    assert_eq!(srv.call("POST", "/api/v1/server/restart", Some(json!({})), Some(&owner)).0, 400);
+    assert_eq!(srv.call("POST", "/api/v1/server/update-check", Some(json!({})), Some(&owner)).0, 400);
+
+    // Backups: make, list, download, delete.
+    let (st, b) = srv.call("POST", "/api/v1/server/backups", Some(json!({})), Some(&owner));
+    assert_eq!(st, 200, "{b}");
+    let name = b["name"].as_str().unwrap().to_string();
+    assert!(dir.join("backups").join(&name).exists());
+    let (_, info) = srv.call("GET", "/api/v1/server", None, Some(&owner));
+    assert!(info["backups"].as_array().unwrap().iter().any(|x| x["name"] == name.as_str()));
+    let (st, dl) = srv.call("GET", &format!("/api/v1/server/backups/{name}"), None, Some(&owner));
+    assert_eq!(st, 200);
+    assert!(dl["data"].as_str().unwrap().len() > 100);
+    assert_eq!(srv.call("GET", "/api/v1/server/backups/..%2Fcommunity.db", None, Some(&owner)).0, 400);
+    // Restore rolls the data back in place, and keeps the state it replaced.
+    srv.call("PATCH", "/api/v1/server", Some(json!({ "name": "After Backup" })), Some(&owner));
+    let (st, info) = srv.call("POST", &format!("/api/v1/server/backups/{name}/restore"), Some(json!({})), Some(&owner));
+    assert_eq!(st, 200, "{info}");
+    assert_eq!(info["name"], "Renamed");
+    assert_eq!(info["backups"].as_array().unwrap().len(), 2);
+    assert_eq!(srv.call("DELETE", &format!("/api/v1/server/backups/{name}"), None, Some(&owner)).0, 200);
+    assert!(!dir.join("backups").join(&name).exists());
+
+    // Export has the data but never tokens.
+    let (st, ex) = srv.call("GET", "/api/v1/server/export", None, Some(&owner));
+    assert_eq!(st, 200);
+    assert_eq!(ex["members"].as_array().unwrap().len(), 2);
+    assert!(!ex.to_string().contains(&owner));
+
+    // The changes are in the moderation log.
+    let (_, log) = srv.call("GET", "/api/v1/modlog", None, Some(&owner));
+    assert!(log["log"].to_string().contains("changed server settings"));
+    assert!(log["log"].to_string().contains("restored a backup"));
+}
+
+#[test]
+fn wait_blocks_on_a_new_empty_community() {
+    // A fresh community has nothing synced; the long poll must still wait
+    // instead of answering at once (apps would loop as fast as they can).
+    let (srv, code, _dir) = server();
+    let owner = tok(&srv.join(&code, "Olive"));
+    let (st, first) = srv.call("GET", "/api/v1/wait?since=0", None, Some(&owner));
+    assert_eq!(st, 200);
+    let v = first["version"].as_u64().unwrap();
+    assert!(v > 0, "version must never be 0");
+    let t = std::time::Instant::now();
+    let srv2 = Srv { port: srv.port };
+    let tok2 = owner.clone();
+    let poke = std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_millis(600));
+        srv2.call("POST", "/api/v1/invites", Some(json!({ "role": "member", "uses": 1 })), Some(&tok2));
+    });
+    let p = first["presenceVersion"].as_u64().unwrap();
+    srv.call("GET", &format!("/api/v1/wait?since={v}&p={p}"), None, Some(&owner));
+    assert!(t.elapsed() >= std::time::Duration::from_millis(400), "returned after {:?}", t.elapsed());
+    poke.join().unwrap();
+}

@@ -41,16 +41,74 @@ export function Card({ title, description, children, className, actions, padded 
   );
 }
 
-export function Row({ title, desc, children, stack }: { title: string; desc?: ReactNode; children: ReactNode; stack?: boolean }) {
+/** One setting: label and help on the left, the control on the right (or below with `stack`). */
+export function Row({ title, desc, children, stack, icon: Icon }: { title: string; desc?: ReactNode; children?: ReactNode; stack?: boolean; icon?: LucideIcon }) {
   return (
-    <div className={cn("flex gap-6 border-b border-line py-3.5 last:border-0", stack ? "flex-col gap-3" : "items-center")}>
-      <div className="min-w-0 flex-1">
-        <div className="text-[13px] font-medium">{title}</div>
-        {desc && <div className="mt-0.5 text-xs leading-5 text-muted">{desc}</div>}
+    <div className={cn("flex gap-6 border-b border-line py-3.5 last:border-0", stack ? "flex-col gap-2.5" : "items-center")}>
+      <div className="flex min-w-0 flex-1 gap-3">
+        {Icon && <Icon size={16} strokeWidth={1.75} className="mt-0.5 shrink-0 text-muted" />}
+        <div className="min-w-0 flex-1">
+          <div className="text-[13px] font-medium">{title}</div>
+          {desc && <div className="mt-0.5 text-xs leading-5 text-muted">{desc}</div>}
+        </div>
       </div>
-      {children}
+      {children && <div className={cn(stack ? "space-y-2" : "flex shrink-0 items-center gap-2", stack && Icon && "pl-7")}>{children}</div>}
     </div>
   );
+}
+
+/** Underlined tabs for splitting a long page into sections. */
+export function Tabs<T extends string>({ tabs, value, onChange }: { tabs: { id: T; label: string; badge?: number }[]; value: T; onChange: (id: T) => void }) {
+  return (
+    <div role="tablist" className="flex gap-1 border-b border-line">
+      {tabs.map((t) => (
+        <button
+          key={t.id}
+          role="tab"
+          aria-selected={value === t.id}
+          onClick={() => onChange(t.id)}
+          className={cn(
+            "relative -mb-px flex h-9 items-center gap-1.5 border-b-2 px-3 text-[13px] transition-colors",
+            value === t.id ? "border-accent font-medium text-fg" : "border-transparent text-muted hover:text-fg",
+          )}
+        >
+          {t.label}
+          {!!t.badge && <span className="rounded-full bg-accent px-1.5 text-[10.5px] font-semibold leading-4 text-white">{t.badge}</span>}
+        </button>
+      ))}
+    </div>
+  );
+}
+
+/** A row in a list of things (people, boards, invites): leading visual, text, trailing actions. */
+export function Item({ lead, title, meta, children, tone }: { lead?: ReactNode; title: ReactNode; meta?: ReactNode; children?: ReactNode; tone?: "accent" }) {
+  return (
+    <div className={cn("flex min-h-[44px] items-center gap-3 border-b border-line py-2 last:border-0", tone === "accent" && "-mx-2 rounded-lg border-0 bg-accent/5 px-2")}>
+      {lead}
+      <div className="min-w-0 flex-1">
+        <div className="truncate text-[13px]">{title}</div>
+        {meta && <div className="truncate text-[11.5px] text-subtle">{meta}</div>}
+      </div>
+      {children && <div className="flex shrink-0 items-center gap-1.5">{children}</div>}
+    </div>
+  );
+}
+
+/** Highlighted message inside a card or page. */
+export function Notice({ tone = "info", icon: Icon, children, action }: { tone?: "info" | "warn" | "bad"; icon?: LucideIcon; children: ReactNode; action?: ReactNode }) {
+  const c = { info: "border-accent/40 bg-accent/10", warn: "border-amber-500/40 bg-amber-500/10", bad: "border-rose-500/40 bg-rose-500/10" }[tone];
+  return (
+    <div className={cn("anim-drop flex items-center gap-2.5 rounded-xl border px-3.5 py-2.5 text-[12.5px] leading-5", c)}>
+      {Icon && <Icon size={15} className="shrink-0" />}
+      <div className="min-w-0 flex-1">{children}</div>
+      {action}
+    </div>
+  );
+}
+
+/** Placeholder text for an empty list. */
+export function Empty({ children }: { children: ReactNode }) {
+  return <p className="py-5 text-center text-[12.5px] text-subtle">{children}</p>;
 }
 
 /** Pill segmented control bound to a setting. */

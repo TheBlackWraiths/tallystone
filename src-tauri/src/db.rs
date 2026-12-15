@@ -310,6 +310,29 @@ fn upd_trigger(t: &str, cols: &str) -> String {
     )
 }
 
+/// Shared workspaces: which of your workspaces share every board in them, and
+/// triggers that re-send a shared board when its workspace is renamed,
+/// recolored or the board moves to another workspace. Safe to run again.
+fn workspace_sync(conn: &Connection) -> AppResult<()> {
+    let active = "(SELECT applying FROM sync_ctl WHERE id = 1) = 0";
+    conn.execute_batch(&format!(
+        "CREATE TABLE IF NOT EXISTS sync_workspaces (
+           workspace_id INTEGER PRIMARY KEY REFERENCES workspaces(id) ON DELETE CASCADE,
+           community INTEGER NOT NULL DEFAULT 1
+         );
+         CREATE TRIGGER IF NOT EXISTS sync_boards_ws AFTER UPDATE OF workspace_id ON boards WHEN {active} BEGIN
+           UPDATE sync_ctl SET seq = seq + 1 WHERE id = 1;
+           UPDATE boards SET sync_dirty = (SELECT seq FROM sync_ctl WHERE id = 1), sync_at = {NOW_MS} WHERE id = NEW.id;
+         END;
+         CREATE TRIGGER IF NOT EXISTS sync_workspaces_upd AFTER UPDATE OF name, color ON workspaces WHEN {active} BEGIN
+           UPDATE sync_ctl SET seq = seq + 1 WHERE id = 1;
+           UPDATE boards SET sync_dirty = (SELECT seq FROM sync_ctl WHERE id = 1), sync_at = {NOW_MS}
+             WHERE workspace_id = NEW.id AND id IN (SELECT board_id FROM sync_boards);
+         END;"
+    ))?;
+    Ok(())
+}
+
 /// Pre-release builds created schema v5 before every v5 change existed. Add whatever
 /// is missing; everything here is safe to run again.
 fn repair_v5(conn: &Connection) -> AppResult<()> {
@@ -343,6 +366,12 @@ fn repair_v5(conn: &Connection) -> AppResult<()> {
         // and which communities a delete has reached.
         ("sync_boards", "community", "INTEGER NOT NULL DEFAULT 1"),
         ("sync_tombstones", "sent_to", "TEXT NOT NULL DEFAULT ''"),
+        // Workspaces travel with shared boards: a global id, and for workspaces
+        // that came from a community, which one (NULL for your own).
+        ("workspaces", "uid", "TEXT"),
+        ("workspaces", "community", "INTEGER"),
+        // 1 = this computer shared the board (it decides the board's workspace).
+        ("sync_boards", "origin", "INTEGER NOT NULL DEFAULT 0"),
     ];
     let mut changed = false;
     for (t, c, ddl) in columns {
@@ -351,6 +380,7 @@ fn repair_v5(conn: &Connection) -> AppResult<()> {
             changed = true;
         }
     }
+    workspace_sync(conn)?;
     let triggers: i64 = conn.query_row("SELECT COUNT(*) FROM sqlite_master WHERE type = 'trigger' AND name = 'sync_time_entries_upd'", [], |r| r.get(0))?;
     if !changed && has("comment_reactions", "emoji")? && triggers == 1 {
         return Ok(());

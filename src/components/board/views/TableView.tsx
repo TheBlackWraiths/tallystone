@@ -4,6 +4,7 @@ import { api, type Card } from "../../../lib/api";
 import { useCanEdit, useStore } from "../../../lib/store";
 import { cn, DUE_STYLES, dueState, formatMinutes, PRIORITIES } from "../../../lib/utils";
 import { EmptyState, useContextMenu } from "../../ui";
+import { DateInput } from "../../ui/pickers";
 import { cardMenuItems } from "../CardItem";
 import { Assignees, BulkBar, LabelChips, SelectBox, useVisibleCards } from "./shared";
 
@@ -169,12 +170,14 @@ export function TableView() {
 
 function DateCell({ value, onChange, disabled, className }: { value: string | null; onChange: (v: string) => void; disabled?: boolean; className?: string }) {
   return (
-    <input
-      type="date"
+    <DateInput
+      bare
+      icon={false}
       disabled={disabled}
-      value={value ?? ""}
-      onChange={(e) => onChange(e.target.value)}
-      className={cn("w-[8.6rem] rounded bg-transparent px-1 py-0.5 text-[12.5px] text-muted outline-none hover:bg-hover", !value && "opacity-40 hover:opacity-100", className)}
+      value={value}
+      onChange={onChange}
+      placeholder="—"
+      className={cn("w-[8.6rem] py-0.5 text-[12.5px] text-muted", !value && "opacity-40 hover:opacity-100", className)}
     />
   );
 }

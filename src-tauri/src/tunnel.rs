@@ -16,7 +16,10 @@ use tokio::net::{TcpListener, TcpStream};
 const ALPN: &[u8] = b"tallystone/tunnel/1";
 
 static HOST: Mutex<Option<Endpoint>> = Mutex::new(None);
-static CLIENT: Mutex<Option<ClientTunnel>> = Mutex::new(None);
+/// One local tunnel per community you joined by a tallystone:// link.
+static CLIENTS: Mutex<Vec<ClientTunnel>> = Mutex::new(Vec::new());
+/// Shared client endpoint (one is enough for any number of peers).
+static CLIENT_EP: tokio::sync::Mutex<Option<Endpoint>> = tokio::sync::Mutex::const_new(None);
 
 struct ClientTunnel {
     peer: EndpointId,
@@ -113,13 +116,20 @@ async fn dial(ep: &Endpoint, peer: EndpointId) -> Option<Connection> {
 /// goes offline and comes back. Returns the local port.
 pub async fn client_start(peer: &str) -> Result<u16, String> {
     let peer: EndpointId = peer.trim().parse().map_err(|_| "This invite has an invalid community id".to_string())?;
-    if let Some(t) = CLIENT.lock().map_err(|_| "busy")?.as_ref() {
-        if t.peer == peer {
-            return Ok(t.port);
-        }
+    if let Some(t) = CLIENTS.lock().map_err(|_| "busy")?.iter().find(|t| t.peer == peer) {
+        return Ok(t.port);
     }
-    client_stop();
-    let ep = Endpoint::bind(presets::N0).await.map_err(|e| format!("Could not start networking: {e}"))?;
+    let ep = {
+        let mut guard = CLIENT_EP.lock().await;
+        match guard.as_ref() {
+            Some(ep) => ep.clone(),
+            None => {
+                let ep = Endpoint::bind(presets::N0).await.map_err(|e| format!("Could not start networking: {e}"))?;
+                *guard = Some(ep.clone());
+                ep
+            }
+        }
+    };
     let listener = TcpListener::bind("127.0.0.1:0").await.map_err(|e| e.to_string())?;
     let port = listener.local_addr().map_err(|e| e.to_string())?.port();
     let conn: std::sync::Arc<tokio::sync::Mutex<Option<Connection>>> = Default::default();
@@ -145,14 +155,27 @@ pub async fn client_start(peer: &str) -> Result<u16, String> {
             });
         }
     });
-    *CLIENT.lock().map_err(|_| "busy")? = Some(ClientTunnel { peer, port, task });
+    let mut list = CLIENTS.lock().map_err(|_| "busy")?;
+    if let Some(t) = list.iter().find(|t| t.peer == peer) {
+        // Another call won the race; keep its tunnel.
+        task.abort();
+        return Ok(t.port);
+    }
+    list.push(ClientTunnel { peer, port, task });
     Ok(port)
 }
 
-pub fn client_stop() {
-    if let Ok(mut c) = CLIENT.lock() {
-        if let Some(t) = c.take() {
-            t.task.abort();
-        }
+/// Close the tunnel to one community.
+pub fn client_stop(peer: &str) {
+    let Ok(peer) = peer.trim().parse::<EndpointId>() else { return };
+    if let Ok(mut list) = CLIENTS.lock() {
+        list.retain(|t| {
+            if t.peer == peer {
+                t.task.abort();
+                false
+            } else {
+                true
+            }
+        });
     }
 }

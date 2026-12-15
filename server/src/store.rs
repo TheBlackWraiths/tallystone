@@ -140,6 +140,12 @@ pub fn open(dir: &Path) -> rusqlite::Result<Connection> {
     if !bcols.iter().any(|c| c == "access") {
         conn.execute_batch("ALTER TABLE boards ADD COLUMN access TEXT NOT NULL DEFAULT 'everyone'")?;
     }
+    // The workspace a board is shared under (sent by the app that shared it).
+    for col in ["workspace_uid", "workspace_name", "workspace_color"] {
+        if !bcols.iter().any(|c| c == col) {
+            conn.execute_batch(&format!("ALTER TABLE boards ADD COLUMN {col} TEXT NOT NULL DEFAULT ''"))?;
+        }
+    }
     Ok(conn)
 }
 
@@ -395,6 +401,9 @@ pub struct SharedBoard {
     pub created_at: i64,
     pub rev: i64,
     pub cards: i64,
+    pub workspace_uid: String,
+    pub workspace_name: String,
+    pub workspace_color: String,
 }
 
 /// What a member may do on a board: Some("edit"), Some("view") or None (no access).
@@ -476,12 +485,23 @@ pub fn boards(conn: &Connection) -> rusqlite::Result<Vec<SharedBoard>> {
     let mut st = conn.prepare(
         "SELECT b.uid, b.name, b.created_by, b.created_at, \
            COALESCE((SELECT MAX(rev) FROM entities e WHERE e.board_uid = b.uid), 0), \
-           (SELECT COUNT(*) FROM entities e WHERE e.board_uid = b.uid AND e.kind = 'card' AND e.deleted = 0) \
+           (SELECT COUNT(*) FROM entities e WHERE e.board_uid = b.uid AND e.kind = 'card' AND e.deleted = 0), \
+           b.workspace_uid, b.workspace_name, b.workspace_color \
          FROM boards b WHERE b.deleted = 0 ORDER BY b.name COLLATE NOCASE",
     )?;
     let v = st
         .query_map([], |r| {
-            Ok(SharedBoard { uid: r.get(0)?, name: r.get(1)?, created_by: r.get(2)?, created_at: r.get(3)?, rev: r.get(4)?, cards: r.get(5)? })
+            Ok(SharedBoard {
+                uid: r.get(0)?,
+                name: r.get(1)?,
+                created_by: r.get(2)?,
+                created_at: r.get(3)?,
+                rev: r.get(4)?,
+                cards: r.get(5)?,
+                workspace_uid: r.get(6)?,
+                workspace_name: r.get(7)?,
+                workspace_color: r.get(8)?,
+            })
         })?
         .collect();
     v
@@ -648,8 +668,17 @@ pub fn apply(conn: &Connection, user: &User, c: &Change) -> rusqlite::Result<Out
     if c.kind == "board" {
         if c.deleted {
             conn.execute("UPDATE boards SET deleted = 1 WHERE uid = ?1", [&c.board_uid])?;
-        } else if let Some(name) = c.data.get("name").and_then(|v| v.as_str()) {
-            conn.execute("UPDATE boards SET name = ?1 WHERE uid = ?2", params![name, c.board_uid])?;
+        } else {
+            if let Some(name) = c.data.get("name").and_then(|v| v.as_str()) {
+                conn.execute("UPDATE boards SET name = ?1 WHERE uid = ?2", params![name, c.board_uid])?;
+            }
+            if let Some(wuid) = c.data.get("workspaceUid").and_then(|v| v.as_str()) {
+                let text = |k: &str| c.data.get(k).and_then(|v| v.as_str()).unwrap_or("").to_string();
+                conn.execute(
+                    "UPDATE boards SET workspace_uid = ?1, workspace_name = ?2, workspace_color = ?3 WHERE uid = ?4",
+                    params![wuid, text("workspaceName"), text("workspaceColor"), c.board_uid],
+                )?;
+            }
         }
     }
     Ok(Outcome::Accepted(rev))

@@ -10,10 +10,12 @@ pub struct Workspace {
     pub description: String,
     pub color: String,
     pub starred: bool,
+    /// Set when the workspace came from a community (its boards are shared there).
+    pub community: Option<i64>,
 }
 
 impl Workspace {
-    pub const COLS: &'static str = "id, name, position, description, color, starred";
+    pub const COLS: &'static str = "id, name, position, description, color, starred, community";
     pub fn from_row(r: &Row) -> rusqlite::Result<Self> {
         Ok(Workspace {
             id: r.get(0)?,
@@ -22,6 +24,7 @@ impl Workspace {
             description: r.get(3)?,
             color: r.get(4)?,
             starred: r.get(5)?,
+            community: r.get(6)?,
         })
     }
 }

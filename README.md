@@ -17,7 +17,7 @@ Built with Tauri 2, Rust and SQLite on the backend, and React, TypeScript and Ta
 - **Profile**: your name, picture, color and a short bio, synced to the communities you join.
 - **Your data**: automatic daily backups, restore, JSON export and import, Trello JSON import, CSV export.
 - **Integrations**: webhooks that post to Discord, Slack or any URL, with a delivery log and test button, plus a local REST API.
-- **Community sync**: share boards with friends or a team anywhere. Hosting is peer-to-peer and encrypted, or run the standalone server. [Read more](docs/community-server.md).
+- **Community sync**: share workspaces or single boards with friends or a team anywhere. Hosting is peer-to-peer and encrypted, or run the standalone server (on Windows it installs itself to the tray, and it keeps itself up to date). The owner gets a server panel in the app for settings, daily backups, restores and exports. [Read more](docs/community-server.md).
 - **Automatic updates**: the app checks GitHub releases, asks, then updates in place.
 
 ## Community boards in 30 seconds
@@ -25,7 +25,7 @@ Built with Tauri 2, Rust and SQLite on the backend, and React, TypeScript and Ta
 1. One person opens **Settings → Community → Start a community** (or runs the [standalone server](docs/community-server.md#2-standalone-binary)).
 2. They click **Create link** and send the invite link. It works over the internet straight away.
 3. Everyone else pastes the link in **Settings → Community → Join a community**.
-4. Share any board from its **⋯** menu, or add shared boards from **Settings → Community**.
+4. Share a whole workspace from the workspace menu, or one board from its **⋯** menu.
 
 Only boards you share leave your computer. If two people use the same name in a community, the newcomer gets a random name they can change in **Settings → Profile**. See [docs/community-server.md](docs/community-server.md) for hosting options, HTTPS, roles and what syncs.
 
@@ -59,7 +59,7 @@ cargo build --release  # target/release/tallystone-server
 
 - App database: `%APPDATA%\com.tallystone.app\data.db` (attachments in `attachments\`, backups in `backups\` next to it).
 - Server hosted from the app: `%APPDATA%\com.tallystone.app\community-server\community.db`.
-- Standalone server: `./tallystone-data/community.db` unless you pass `--data`.
+- Standalone server: `./tallystone-data/community.db` unless you pass `--data` (installed on Windows: `%LOCALAPPDATA%\Tallystone Server`). Its own backups are in the `backups` folder next to it.
 
 ## Local REST API
 
@@ -87,7 +87,7 @@ docs/                Documentation
 
 1. Bump `version` in `src-tauri/tauri.conf.json` (and `package.json`).
 2. Commit and push, then open **Actions → Release → Run workflow** on GitHub. No tags needed: the workflow labels the release itself.
-3. The release workflow builds the setup wizard, the NSIS and MSI installers and the server binaries, and publishes them as a GitHub release with `latest.json`. Installed apps see it within a few hours.
+3. The release workflow builds the setup wizard, the NSIS and MSI installers and the server binaries, and publishes them as a GitHub release with `latest.json`. Installed apps see it within a few hours. The server binaries are signed with the same key, and running standalone servers install them by themselves.
 
 For in-app updates the workflow needs repository secrets `TAURI_SIGNING_PRIVATE_KEY` (the contents of the private key file) and `TAURI_SIGNING_PRIVATE_KEY_PASSWORD` (empty if the key has no password). Without them it still publishes the installers, just without update files.
 

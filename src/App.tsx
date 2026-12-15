@@ -13,6 +13,7 @@ import { SettingsView } from "./components/SettingsView";
 import { Sidebar } from "./components/Sidebar";
 import { TopBar } from "./components/TopBar";
 import { ContextMenuHost, IconButton } from "./components/ui";
+import { TooltipHost, useNativeMenuReplacement } from "./components/ui/pickers";
 import { UpdateBanner } from "./components/UpdateBanner";
 import { startUpdateChecks } from "./lib/updater";
 import { ConfirmDialog, HomeView, NewBoardDialog, ShortcutsModal, TemplatesView } from "./components/Views";
@@ -47,6 +48,7 @@ const KIND_SETTING: Record<string, "notifyDue" | "notifyMentions" | "notifyAssig
 
 export default function App() {
   const s = useStore();
+  useNativeMenuReplacement();
   const systemDark = useSystemDark();
 
   useEffect(() => {
@@ -261,7 +263,7 @@ export default function App() {
     <HomeView />;
 
   return (
-    <div className="flex h-full" onContextMenu={(e) => e.preventDefault()}>
+    <div className="flex h-full">
       <Sidebar />
       <main className="flex min-w-0 flex-1 flex-col">
         <TopBar />
@@ -276,6 +278,7 @@ export default function App() {
       {s.focusOpen && <FocusMode />}
       <ConfirmDialog />
       <ContextMenuHost />
+      <TooltipHost />
       <UpdateBanner />
       <Tour />
 

@@ -1,13 +1,37 @@
 import { openUrl } from "@tauri-apps/plugin-opener";
-import { ArrowDownToLine, Check, ExternalLink, Loader2, RefreshCw, RotateCw, Sparkles } from "lucide-react";
-import { useEffect } from "react";
+import { ArrowDownToLine, Bug, Check, Compass, ExternalLink, Loader2, MessageCircleQuestion, RefreshCw, RotateCw, Sparkles } from "lucide-react";
+import { useEffect, useState } from "react";
+import { api } from "../../lib/api";
+import { useStore } from "../../lib/store";
+import { startTour } from "../Tour";
 import { useUpdater } from "../../lib/updater";
 import { timeAgo } from "../../lib/utils";
-import { Button } from "../ui";
+import { Button, Toggle } from "../ui";
 import { BoolSetting, Card, Dot, Page, Row } from "./kit";
 import { t as tr } from "../../lib/i18n";
 
 const REPO = "https://github.com/TheBlackWraiths/tallystone";
+
+function HelpCard() {
+  const s = useStore();
+  const [crash, setCrash] = useState<boolean | null>(null);
+  useEffect(() => {
+    api.getCrashReports().then(setCrash).catch(() => setCrash(false));
+  }, []);
+  return (
+    <Card title="Help">
+      <Row icon={Compass} title="Take the tour" desc="A one-minute walk through the sidebar, boards, views and search.">
+        <Button size="sm" onClick={startTour}>{tr("Take the tour")}</Button>
+      </Row>
+      <Row icon={MessageCircleQuestion} title="Questions and bug reports" desc="Ask, report a bug or suggest an idea on the project's issue tracker.">
+        <Button size="sm" variant="ghost" icon={ExternalLink} onClick={() => openUrl(`${REPO}/issues`)}>Open issues</Button>
+      </Row>
+      <Row icon={Bug} title={tr("Crash reports")} desc="If Tallystone crashes, send the details to your first community's admins the next time it starts. Nothing is sent anywhere else.">
+        {crash !== null && <Toggle checked={crash} onChange={async (v) => { await s.run(() => api.setCrashReports(v)); setCrash(v); }} />}
+      </Row>
+    </Card>
+  );
+}
 
 export function UpdatesPage() {
   const u = useUpdater();
@@ -15,7 +39,7 @@ export function UpdatesPage() {
     if (u.phase === "idle") u.check(true);
   }, []);
   return (
-    <Page icon={Sparkles} title={tr("About & updates")} description="Tallystone updates itself from its public releases. No reinstalling.">
+    <Page icon={Sparkles} title={tr("Help & about")} description="Updates, a quick tour of the app, and ways to report problems.">
       <Card padded>
         <div className="flex items-center gap-4">
           <img src="/icon.png" alt="" className="anim-pop h-14 w-14 rounded-2xl" onError={(e) => (e.currentTarget.style.display = "none")} />
@@ -71,10 +95,11 @@ export function UpdatesPage() {
         {u.lastChecked && <div className="mt-2 text-right text-[11px] text-subtle">Last checked {timeAgo(u.lastChecked)}</div>}
       </Card>
       <Card>
-        <Row title="Check automatically" desc="Look for new versions at startup and every few hours. You're always asked before anything installs.">
+        <Row title="Check for updates automatically" desc="Look for new versions at startup and every few hours. You're always asked before anything installs.">
           <BoolSetting k="autoUpdate" />
         </Row>
       </Card>
+      <HelpCard />
       <p className="px-1 text-[11px] leading-5 text-subtle">
         Updates are signed. Tallystone only installs files signed by the project's release key, so a tampered download is rejected.
       </p>

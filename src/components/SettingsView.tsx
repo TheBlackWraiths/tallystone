@@ -1,5 +1,5 @@
 import type { LucideIcon } from "lucide-react";
-import { Bell, Database, FlaskConical, Keyboard, Palette, Plug, Search, SlidersHorizontal, Sparkles, Timer, User, Users } from "lucide-react";
+import { Bell, Database, FlaskConical, Globe, Keyboard, Palette, Plug, Search, SlidersHorizontal, Sparkles, Timer, User, Users } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
 import { api } from "../lib/api";
 import { useStore } from "../lib/store";
@@ -7,7 +7,7 @@ import { useUpdater } from "../lib/updater";
 import { cn } from "../lib/utils";
 import { CommunitySettings } from "./Community";
 import { AppearancePage } from "./settings/AppearancePage";
-import { BehaviorPage, DataPage, KeyboardPage, NotificationsPage, ProductivityPage } from "./settings/GeneralPages";
+import { BehaviorPage, DataPage, KeyboardPage, LanguagePage, NotificationsPage, ProductivityPage } from "./settings/GeneralPages";
 import { Card, Page, Row } from "./settings/kit";
 import { ProfilePage } from "./settings/ProfilePage";
 import { UpdatesPage } from "./settings/UpdatesPage";
@@ -15,7 +15,7 @@ import { WebhooksPage } from "./settings/WebhooksPage";
 import { Avatar, Button } from "./ui";
 import { t as tr } from "../lib/i18n";
 
-type PageId = "profile" | "appearance" | "behavior" | "notifications" | "productivity" | "keyboard" | "community" | "integrations" | "data" | "updates" | "dev";
+type PageId = "profile" | "appearance" | "language" | "behavior" | "notifications" | "productivity" | "keyboard" | "community" | "integrations" | "data" | "updates" | "dev";
 
 interface PageDef {
   id: PageId;
@@ -28,16 +28,17 @@ interface PageDef {
 }
 
 const PAGES: PageDef[] = [
-  { id: "profile", label: tr("Profile"), icon: User, group: tr("You"), keywords: "name picture photo avatar pfp bio color people profiles person", render: () => <ProfilePage /> },
-  { id: "appearance", label: tr("Appearance"), icon: Palette, group: tr("You"), keywords: "theme dark light custom colors accent density badges motion animation", render: () => <AppearancePage /> },
-  { id: "notifications", label: tr("Notifications"), icon: Bell, group: tr("You"), keywords: "desktop reminders due mentions assigned alerts", render: () => <NotificationsPage /> },
-  { id: "behavior", label: tr("Behavior"), icon: SlidersHorizontal, group: tr("Workflow"), keywords: "new card position confirm delete week start monday sunday", render: () => <BehaviorPage /> },
-  { id: "productivity", label: tr("Productivity"), icon: Timer, group: tr("Workflow"), keywords: "pomodoro focus timer break quick capture", render: () => <ProductivityPage /> },
-  { id: "keyboard", label: tr("Keyboard"), icon: Keyboard, group: tr("Workflow"), keywords: "shortcuts hotkeys keys bindings", render: () => <KeyboardPage /> },
-  { id: "community", label: tr("Community"), icon: Users, group: tr("Connect"), keywords: "share sync team friends invite host server join members roles", render: () => <CommunitySettings /> },
-  { id: "integrations", label: tr("Integrations"), icon: Plug, group: tr("Connect"), keywords: "webhooks discord slack zapier api rest token automation", render: () => <WebhooksPage /> },
+  { id: "profile", label: tr("Profile"), icon: User, group: tr("You"), keywords: "name picture photo avatar pfp bio color people profiles person local community identity", render: () => <ProfilePage /> },
+  { id: "appearance", label: tr("Appearance"), icon: Palette, group: tr("You"), keywords: "theme dark light custom colors accent density badges motion animation layout", render: () => <AppearancePage /> },
+  { id: "language", label: tr("Language & region"), icon: Globe, group: tr("You"), keywords: "language spanish german english translate week monday sunday calendar region", render: () => <LanguagePage /> },
+  { id: "notifications", label: tr("Notifications"), icon: Bell, group: tr("You"), keywords: "desktop reminders due mentions assigned alerts automation", render: () => <NotificationsPage /> },
+  { id: "behavior", label: tr("Boards & cards"), icon: SlidersHorizontal, group: tr("Work"), keywords: "new card position top bottom confirm delete behavior", render: () => <BehaviorPage /> },
+  { id: "productivity", label: tr("Focus & capture"), icon: Timer, group: tr("Work"), keywords: "pomodoro focus timer break quick capture add global shortcut tray productivity", render: () => <ProductivityPage /> },
+  { id: "keyboard", label: tr("Keyboard"), icon: Keyboard, group: tr("Work"), keywords: "shortcuts hotkeys keys bindings", render: () => <KeyboardPage /> },
+  { id: "community", label: tr("Community"), icon: Users, group: tr("Connect"), keywords: "share sync team friends invite host server join members roles workspace boards activity moderation ban approval calendar feed phone email webhook github discord", render: () => <CommunitySettings /> },
+  { id: "integrations", label: tr("Integrations"), icon: Plug, group: tr("Connect"), keywords: "webhooks discord slack zapier api rest token automation digest", render: () => <WebhooksPage /> },
   { id: "data", label: tr("Data & backups"), icon: Database, group: tr("System"), keywords: "backup restore export import json folder", render: () => <DataPage /> },
-  { id: "updates", label: tr("About & updates"), icon: Sparkles, group: tr("System"), keywords: "version update upgrade release about license", render: () => <UpdatesPage /> },
+  { id: "updates", label: tr("Help & about"), icon: Sparkles, group: tr("System"), keywords: "version update upgrade release about license tour help crash reports bug issues", render: () => <UpdatesPage /> },
 ];
 if (import.meta.env.DEV) PAGES.push({ id: "dev", label: tr("Developer"), icon: FlaskConical, group: tr("System"), keywords: "demo mock data seed", render: () => <DevPage /> });
 
@@ -120,7 +121,7 @@ export function SettingsView() {
           {!shown.length && <div className="px-2.5 py-6 text-center text-xs text-subtle">No settings match "{q}"</div>}
         </div>
       </nav>
-      <div className="min-h-0 flex-1 overflow-y-auto">
+      <div className="min-h-0 flex-1 overflow-y-auto [scrollbar-gutter:stable]">
         <div key={current.id}>{current.render()}</div>
       </div>
     </div>

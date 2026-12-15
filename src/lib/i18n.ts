@@ -6,6 +6,11 @@
 
 const es: Record<string, string> = {
   "About & updates": "Acerca de y actualizaciones",
+  "Help & about": "Ayuda e información",
+  "Boards & cards": "Tableros y tarjetas",
+  "Focus & capture": "Enfoque y captura",
+  "Language & region": "Idioma y región",
+  "Work": "Trabajo",
   "Activity": "Actividad",
   "Add card": "Añadir tarjeta",
   "Add subtask": "Añadir subtarea",
@@ -181,6 +186,11 @@ const es: Record<string, string> = {
 
 const de: Record<string, string> = {
   "About & updates": "Info & Updates",
+  "Help & about": "Hilfe & Info",
+  "Boards & cards": "Boards & Karten",
+  "Focus & capture": "Fokus & Erfassen",
+  "Language & region": "Sprache & Region",
+  "Work": "Arbeit",
   "Activity": "Aktivität",
   "Add card": "Karte hinzufügen",
   "Add subtask": "Unteraufgabe hinzufügen",

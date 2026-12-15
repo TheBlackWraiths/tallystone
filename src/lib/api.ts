@@ -1,6 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
 
-export interface Workspace { id: number; name: string; position: number; description: string; color: string; starred: boolean }
+export interface Workspace { id: number; name: string; position: number; description: string; color: string; starred: boolean; /** Set when it came from a community. */ community: number | null }
 export type BoardViewKind = "kanban" | "table" | "calendar" | "timeline" | "list" | "dashboard" | "workload";
 export interface Board {
   id: number; workspaceId: number; name: string; description: string; position: number; starred: boolean;
@@ -150,7 +150,7 @@ export interface ApiStatus { running: boolean; port: number; token: string }
 const call = <T>(cmd: string, args?: Record<string, unknown>) => invoke<T>(cmd, args);
 
 export type CommunityRole = "owner" | "admin" | "member" | "viewer";
-export interface CommunitySummary { id: number; name: string; connected: boolean; revoked: boolean; role: CommunityRole | null; lastError: string | null; boardIds: number[] }
+export interface CommunitySummary { id: number; name: string; connected: boolean; revoked: boolean; role: CommunityRole | null; lastError: string | null; boardIds: number[]; sharedWorkspaceIds: number[] }
 
 export interface CommunityStatus {
   communities: CommunitySummary[];
@@ -355,6 +355,9 @@ export const api = {
   communityConnect: (link: string, name: string) => call<CommunityStatus>("community_connect", { link, name }),
   communityDisconnect: (leave: boolean) => call<void>("community_disconnect", { leave }),
   communityShareBoard: (boardId: number, community?: number) => call<void>("community_share_board", { boardId, community: community ?? null }),
+  communityShareWorkspace: (workspaceId: number, community?: number) => call<void>("community_share_workspace", { workspaceId, community: community ?? null }),
+  communityUnshareWorkspace: (workspaceId: number, unlink: boolean) => call<void>("community_unshare_workspace", { workspaceId, unlink }),
+  communityServerDownload: (what: "backup" | "export", path: string, name?: string) => call<void>("community_server_download", { what, name: name ?? null, path }),
   communityExtra: <T = any>(method: "GET" | "POST" | "PATCH" | "DELETE", path: string, body?: unknown) =>
     call<T>("community_extra", { method, path, body: body ?? null }),
   communityMobileLink: () => call<string>("community_mobile_link"),

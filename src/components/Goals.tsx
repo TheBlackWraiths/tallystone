@@ -4,6 +4,7 @@ import { api, type Goal, type KeyResult, type TaskRow } from "../lib/api";
 import { useStore } from "../lib/store";
 import { cn, formatDue, swatch, SWATCH_NAMES } from "../lib/utils";
 import { Button, EmptyState, Field, IconButton, Input, MenuItem, Modal, Popover, Select, Textarea } from "./ui";
+import { DateInput } from "./ui/pickers";
 import { t as tr } from "../lib/i18n";
 
 const RING: Record<string, string> = {
@@ -204,7 +205,7 @@ function GoalDialog({ workspaceId, goal, onClose, onSaved }: { workspaceId: numb
         <Field label="Objective"><Input value={title} onChange={(e) => setTitle(e.target.value)} placeholder="Launch the mobile beta" autoFocus /></Field>
         <Field label="Why it matters"><Textarea rows={2} value={desc} onChange={(e) => setDesc(e.target.value)} /></Field>
         <div className="grid grid-cols-2 gap-4">
-          <Field label="Target date"><Input type="date" value={due} onChange={(e) => setDue(e.target.value)} /></Field>
+          <Field label="Target date"><DateInput value={due} onChange={setDue} placeholder="No target date" className="w-full" /></Field>
           <Field label={tr("Color")}>
             <div className="flex flex-wrap gap-1.5 pt-1">
               {SWATCH_NAMES.map((c) => (

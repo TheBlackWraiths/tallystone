@@ -17,6 +17,7 @@ import { attachmentUrl, useImage } from "../lib/images";
 import { ActivityItem } from "./ActivityPanel";
 import { PriorityBars, TypingDots } from "./board/CardItem";
 import { Avatar, Button, MemberAvatar, IconButton, Input, MenuItem, MenuSeparator, Popover, Select, Tabs, Textarea } from "./ui";
+import { DateInput } from "./ui/pickers";
 import { t as tr } from "../lib/i18n";
 
 export function CardModal() {
@@ -910,7 +911,7 @@ function FieldInput({ field, value, onSave }: { field: CustomField; value: strin
       ) : field.kind === "checkbox" ? (
         <input type="checkbox" checked={value === "true"} onChange={(e) => onSave(e.target.checked ? "true" : "")} />
       ) : field.kind === "date" ? (
-        <Input type="date" value={value} onChange={(e) => onSave(e.target.value)} />
+        <DateInput value={value} onChange={onSave} placeholder="No date" className="w-full" />
       ) : (
         <Input
           value={v}
@@ -933,7 +934,7 @@ function DateField({ label, icon: Icon, value, onChange }: { label: string; icon
       <label className="flex h-8 items-center gap-2 rounded-md border border-line-strong bg-card px-2 text-[13px] focus-within:border-subtle" title={label}>
         <Icon size={15} className="shrink-0 text-muted" />
         <span className="w-8 shrink-0 text-[11px] text-subtle">{label}</span>
-        <input type="date" value={value ?? ""} onChange={(e) => onChange(e.target.value)} className="min-w-0 flex-1 bg-transparent text-[13px] text-fg outline-none" />
+        <DateInput bare icon={false} clearable={false} value={value} onChange={onChange} placeholder="None" className="min-w-0 flex-1 !px-0 text-fg hover:!bg-transparent" aria-label={`${label} date`} />
       </label>
       {value && (
         <button title={`Clear ${label.toLowerCase()} date`} onClick={() => onChange("")} className="absolute -right-1.5 -top-1.5 hidden h-4 w-4 items-center justify-center rounded-full border border-line-strong bg-panel text-subtle hover:text-fg group-hover/date:flex">
@@ -1003,12 +1004,7 @@ function ReminderField({ card, onChange }: { card: { remindAt: number | null; re
             <MenuItem key={label} onClick={() => { close(); onChange(t, card.remindRepeat); }} hint={<span className="text-[11px]">{formatWhen(t)}</span>}>{label}</MenuItem>
           ))}
           <MenuSeparator />
-          <input
-            type="datetime-local"
-            value={custom}
-            onChange={(e) => setCustom(e.target.value)}
-            className="h-8 w-full rounded-md border border-line-strong bg-card px-2 text-[13px] outline-none focus:border-subtle"
-          />
+          <DateInput time value={custom} onChange={setCustom} placeholder="Pick a date and time" className="w-full bg-card" />
           <Select value={card.remindRepeat} onChange={(e) => card.remindAt && onChange(card.remindAt, e.target.value)} className="w-full" disabled={!card.remindAt}>
             {REMIND_REPEATS.map(([v, l]) => <option key={v} value={v}>{l}</option>)}
           </Select>

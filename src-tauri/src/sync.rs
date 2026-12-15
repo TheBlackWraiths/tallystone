@@ -479,6 +479,11 @@ fn watch_changes(app: AppHandle, cid: i64) {
                 }
                 live(true);
                 last = Some((sess.url, ver));
+                // Older servers report version 0 for a community with nothing
+                // shared yet and answer at once; don't spin on them.
+                if ver == 0 {
+                    std::thread::sleep(Duration::from_secs(5));
+                }
             }
             Err(e) => {
                 live(false);
@@ -533,11 +538,11 @@ fn parse_invite(link: &str) -> AppResult<Invite> {
 }
 
 /// Open the peer tunnel and point the sync client at it.
-async fn open_peer(db: &Db, id: &str) -> AppResult<String> {
+async fn open_peer(db: &Db, cid: i64, id: &str) -> AppResult<String> {
     let port = crate::tunnel::client_start(id).await.map_err(bad)?;
     let url = format!("http://127.0.0.1:{port}");
     let conn = db.conn()?;
-    let _c = InCommunity::new(1);
+    let _c = InCommunity::new(cid);
     if meta(&conn, "token").is_some() {
         set_meta(&conn, "url", &url)?;
     }
@@ -596,7 +601,15 @@ fn payload(conn: &Connection, kind: &str, id: i64) -> AppResult<Value> {
                     "archived": r.get::<_, bool>(3)?, "defaultView": r.get::<_, String>(4)?, "listWidth": r.get::<_, i64>(5)?,
                     "wallpaper": r.get::<_, String>(6)?, "labelStyle": r.get::<_, String>(7)?, "cardAging": r.get::<_, bool>(8)? }))
             },
-        )?,
+        )
+        .and_then(|mut v| {
+            if let Some((wuid, wname, wcolor)) = board_workspace_out(conn, id)? {
+                v["workspaceUid"] = json!(wuid);
+                v["workspaceName"] = json!(wname);
+                v["workspaceColor"] = json!(wcolor);
+            }
+            Ok(v)
+        })?,
         "list" => conn.query_row(
             "SELECT name, position, wip_limit, archived, color, is_done FROM lists WHERE id = ?1",
             [id],
@@ -841,6 +854,7 @@ fn apply_one(conn: &Connection, e: &Value, unlinked: &mut Vec<i64>) -> AppResult
             if let Some(v) = d["cardAging"].as_bool() {
                 conn.execute("UPDATE boards SET card_aging = ?1 WHERE id = ?2", params![v, board_id])?;
             }
+            place_board(conn, board_id, d)?;
             board_id
         }
         "list" => match existing {
@@ -1191,6 +1205,127 @@ fn community_workspace(conn: &Connection) -> AppResult<i64> {
     Ok(id)
 }
 
+/// The workspace a board is shared under, if this computer shared it (members
+/// don't re-send it, so moving a board into one of your own workspaces stays local).
+fn board_workspace_out(conn: &Connection, board_id: i64) -> rusqlite::Result<Option<(String, String, String)>> {
+    let row: Option<(i64, Option<String>, String, String)> = conn
+        .query_row(
+            "SELECT w.id, w.uid, w.name, w.color FROM boards b JOIN workspaces w ON w.id = b.workspace_id
+             WHERE b.id = ?1 AND w.community IS NULL
+               AND EXISTS (SELECT 1 FROM sync_boards sb WHERE sb.board_id = b.id AND sb.origin = 1)",
+            [board_id],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+        )
+        .optional()?;
+    let Some((wid, wuid, name, color)) = row else { return Ok(None) };
+    let wuid = match wuid {
+        Some(u) => u,
+        None => {
+            conn.execute("UPDATE workspaces SET uid = lower(hex(randomblob(16))) WHERE id = ?1", [wid])?;
+            conn.query_row("SELECT uid FROM workspaces WHERE id = ?1", [wid], |r| r.get(0))?
+        }
+    };
+    Ok(Some((wuid, name, color)))
+}
+
+/// Local copy of a workspace someone shared boards from (created on first use).
+/// `info` has workspaceUid / workspaceName / workspaceColor. None if it has none.
+fn remote_workspace(conn: &Connection, info: &Value) -> AppResult<Option<i64>> {
+    let uid = s(info, "workspaceUid");
+    if uid.is_empty() {
+        return Ok(None);
+    }
+    let name = os(info, "workspaceName").filter(|n| !n.trim().is_empty()).unwrap_or_else(|| "Shared workspace".into());
+    let color = os(info, "workspaceColor").filter(|c| !c.is_empty()).unwrap_or_else(|| "slate".into());
+    let found: Option<(i64, Option<i64>, String, String)> = conn
+        .query_row("SELECT id, community, name, color FROM workspaces WHERE uid = ?1", [&uid], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))
+        .optional()?;
+    if let Some((id, community, old_name, old_color)) = found {
+        // Follow renames, but never touch a workspace of your own.
+        if community.is_some() && (old_name != name || old_color != color) {
+            conn.execute("UPDATE workspaces SET name = ?1, color = ?2 WHERE id = ?3", params![name, color, id])?;
+        }
+        return Ok(Some(id));
+    }
+    let pos: i64 = conn.query_row("SELECT COALESCE(MAX(position), -1) + 1 FROM workspaces", [], |r| r.get(0))?;
+    conn.execute(
+        "INSERT INTO workspaces (name, position, created_at, color, uid, community) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+        params![name, pos, now(), color, uid, cur_cid(conn)],
+    )?;
+    let id = conn.last_insert_rowid();
+    if let Some(me) = db::current_member(conn) {
+        conn.execute("INSERT OR IGNORE INTO workspace_members (workspace_id, member_id, role) VALUES (?1, ?2, 'owner')", params![id, me])?;
+    }
+    Ok(Some(id))
+}
+
+/// Move a board someone else shared into the workspace they keep it in.
+/// Only boards sitting in a community workspace move, so your own
+/// organizing stays put.
+fn place_board(conn: &Connection, board_id: i64, d: &Value) -> AppResult<()> {
+    if d["workspaceUid"].as_str().unwrap_or("").is_empty() {
+        return Ok(());
+    }
+    let (origin, current, current_remote): (bool, i64, bool) = conn.query_row(
+        "SELECT COALESCE((SELECT origin FROM sync_boards WHERE board_id = b.id), 0), b.workspace_id,
+                (w.community IS NOT NULL OR w.id = ?2)
+         FROM boards b JOIN workspaces w ON w.id = b.workspace_id WHERE b.id = ?1",
+        params![board_id, meta(conn, "communityWorkspace").and_then(|v| v.parse::<i64>().ok()).unwrap_or(-1)],
+        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+    )?;
+    if origin || !current_remote {
+        return Ok(());
+    }
+    if let Some(ws) = remote_workspace(conn, d)? {
+        if ws != current {
+            let pos: i64 = conn.query_row("SELECT COALESCE(MAX(position), -1) + 1 FROM boards WHERE workspace_id = ?1", [ws], |r| r.get(0))?;
+            conn.execute("UPDATE boards SET workspace_id = ?1, position = ?2 WHERE id = ?3", params![ws, pos, board_id])?;
+            // Drop community workspaces left empty by the move.
+            conn.execute(
+                "DELETE FROM workspaces WHERE id = ?1 AND community IS NOT NULL AND NOT EXISTS (SELECT 1 FROM boards WHERE workspace_id = ?1)",
+                [current],
+            )?;
+        }
+    }
+    Ok(())
+}
+
+/// Upgrade from 0.2.0: boards shared from this computer weren't marked as
+/// such. Anything outside the community's own workspace was shared from here.
+fn mark_shared_origins(conn: &Connection) -> AppResult<()> {
+    if raw_meta(conn, "originsMarked").is_some() {
+        return Ok(());
+    }
+    for cid in communities(conn) {
+        let _c = InCommunity::new(cid);
+        let ws = meta(conn, "communityWorkspace").and_then(|v| v.parse::<i64>().ok()).unwrap_or(-1);
+        conn.execute(
+            "UPDATE sync_boards SET origin = 1 WHERE community = ?1 AND board_id IN (SELECT id FROM boards WHERE workspace_id != ?2)",
+            params![cid, ws],
+        )?;
+    }
+    set_raw_meta(conn, "originsMarked", "1")
+}
+
+/// Share boards that are in a shared workspace but not synced yet
+/// (new boards, or ones moved in). Runs at the start of every round.
+fn share_workspace_boards(conn: &Connection) -> AppResult<()> {
+    let cid = cur_cid(conn);
+    let ids = db::ids(
+        conn,
+        "SELECT b.id FROM boards b JOIN sync_workspaces sw ON sw.workspace_id = b.workspace_id
+         WHERE sw.community = ?1 AND b.archived = 0 AND NOT EXISTS (SELECT 1 FROM sync_boards sb WHERE sb.board_id = b.id)",
+        [cid],
+    )?;
+    if ids.is_empty() || require_editor(conn).is_err() {
+        return Ok(());
+    }
+    for id in ids {
+        share_board_impl(conn, id, cid)?;
+    }
+    Ok(())
+}
+
 fn ignored_boards(conn: &Connection) -> Vec<String> {
     meta(conn, "ignoredBoards").and_then(|v| serde_json::from_str(&v).ok()).unwrap_or_default()
 }
@@ -1239,7 +1374,10 @@ fn auto_add_boards(conn: &Connection, shared: &Value) -> AppResult<Vec<i64>> {
             |r| r.get(0),
         )?;
         if !linked {
-            let ws = community_workspace(conn)?;
+            let ws = match remote_workspace(conn, b)? {
+                Some(ws) => ws,
+                None => community_workspace(conn)?,
+            };
             added.push(link_shared_board(conn, &uid, if name.is_empty() { "Shared board" } else { &name }, ws)?);
         }
     }
@@ -1310,6 +1448,7 @@ fn sync_once(app: &AppHandle) -> AppResult<bool> {
         }
         let out = {
             let conn = db.conn()?;
+            let _ = share_workspace_boards(&conn);
             let _ = backfill_blobs(&conn);
             collect(&conn)?
         };
@@ -1421,18 +1560,24 @@ pub fn start_loop(app: AppHandle) {
         let db = app.state::<Db>();
         if let Ok(conn) = db.conn() {
             let _ = conn.execute("UPDATE sync_ctl SET applying = 0 WHERE id = 1", []);
-            // Peer-to-peer communities are only supported in the first slot (one tunnel).
-            let _c = InCommunity::new(1);
-            if let Some(peer) = meta(&conn, "peer") {
+            let _ = mark_shared_origins(&conn);
+            // Reopen the tunnel of every community joined by a tallystone:// link.
+            for cid in communities(&conn) {
+                let peer = {
+                    let _c = InCommunity::new(cid);
+                    meta(&conn, "peer")
+                };
+                let Some(peer) = peer else { continue };
                 let handle = app.clone();
                 tauri::async_runtime::spawn(async move {
                     let db = handle.state::<Db>();
-                    if let Err(e) = open_peer(&db, &peer).await {
-                        set_status(1, |st| st.last_error = Some(e.to_string()));
+                    if let Err(e) = open_peer(&db, cid, &peer).await {
+                        set_status(cid, |st| st.last_error = Some(e.to_string()));
                     }
                     wake();
                 });
             }
+            let _c = InCommunity::new(1);
             if meta(&conn, "hostEnabled").is_some() {
                 let port = meta(&conn, "hostPort").and_then(|p| p.parse().ok()).unwrap_or(7420);
                 if let Err(e) = host_start_impl(&app, &conn, port, None) {
@@ -1582,6 +1727,8 @@ pub struct CommunitySummary {
     role: Option<String>,
     last_error: Option<String>,
     board_ids: Vec<i64>,
+    /// Your workspaces that share every board in them with this community.
+    shared_workspace_ids: Vec<i64>,
 }
 
 fn community_list(conn: &Connection) -> AppResult<Vec<CommunitySummary>> {
@@ -1596,6 +1743,7 @@ fn community_list(conn: &Connection) -> AppResult<Vec<CommunitySummary>> {
             role: meta(conn, "role"),
             last_error: get_status(id).1,
             board_ids: db::ids(conn, "SELECT board_id FROM sync_boards WHERE community = ?1", [id])?,
+            shared_workspace_ids: db::ids(conn, "SELECT workspace_id FROM sync_workspaces WHERE community = ?1", [id])?,
         });
     }
     Ok(out)
@@ -1796,34 +1944,39 @@ fn save_connection(conn: &Connection, url: &str, res: &Value) -> AppResult<()> {
 #[tauri::command]
 pub async fn community_connect(db: State<'_, Db>, link: String, name: String) -> AppResult<CommunityStatus> {
     let invite = parse_invite(&link)?;
-    let (profile, cid, was_peer, others) = {
+    let (profile, cid, was_peer, others, other_peers) = {
         let conn = db.conn()?;
         let cid = active_cid(&conn);
         let _c = InCommunity::new(cid);
-        let others: Vec<String> = communities(&conn)
-            .into_iter()
-            .filter(|c| *c != cid)
-            .filter_map(|c| {
-                let _c = InCommunity::new(c);
-                meta(&conn, "url")
-            })
-            .collect();
-        (my_profile(&conn), cid, meta(&conn, "peer").is_some(), others)
+        let (mut others, mut other_peers) = (Vec::new(), Vec::new());
+        for c in communities(&conn).into_iter().filter(|c| *c != cid) {
+            let _c = InCommunity::new(c);
+            match meta(&conn, "peer") {
+                Some(p) => other_peers.push(p),
+                None => others.extend(meta(&conn, "url")),
+            }
+        }
+        (my_profile(&conn), cid, meta(&conn, "peer"), others, other_peers)
     };
     let (url, code, peer) = match invite {
         Invite::Http { url, code } => {
             if others.iter().any(|u| u.trim_end_matches('/') == url.trim_end_matches('/')) {
                 return Err(bad("You're already in this community"));
             }
-            if was_peer {
-                crate::tunnel::client_stop();
+            if let Some(old) = &was_peer {
+                crate::tunnel::client_stop(old);
             }
             (url, code, None)
         }
-        Invite::Peer { .. } if cid != 1 => {
-            return Err(bad("Public (peer-to-peer) communities can only be your first community. Leave your first community, or ask for a server invite link."))
+        Invite::Peer { id, .. } if other_peers.iter().any(|p| p.eq_ignore_ascii_case(&id)) => {
+            return Err(bad("You're already in this community"))
         }
-        Invite::Peer { id, code } => (open_peer(&db, &id).await?, code, Some(id)),
+        Invite::Peer { id, code } => {
+            if let Some(old) = was_peer.as_ref().filter(|o| !o.eq_ignore_ascii_case(&id)) {
+                crate::tunnel::client_stop(old);
+            }
+            (open_peer(&db, cid, &id).await?, code, Some(id))
+        }
     };
     let res = {
         let (url, name) = (url.clone(), name.clone());
@@ -1874,8 +2027,8 @@ pub async fn community_disconnect(db: State<'_, Db>, leave: bool) -> AppResult<(
         conn.execute("DELETE FROM sync_tombstones", [])?;
         conn.execute("DELETE FROM sync_pending", [])?;
     }
-    if meta(&conn, "peer").is_some() {
-        crate::tunnel::client_stop();
+    if let Some(peer) = meta(&conn, "peer") {
+        crate::tunnel::client_stop(&peer);
     }
     if cid == 1 {
         for k in ["url", "token", "communityName", "userUid", "userName", "role", "revoked", "peer", "boardAccess"] {
@@ -1912,20 +2065,88 @@ pub fn community_share_board(db: State<'_, Db>, board_id: i64, community: Option
     }
     let _c = InCommunity::new(cid);
     require_editor(&conn)?;
-    conn.execute("INSERT OR IGNORE INTO sync_boards (board_id, cursor, linked_at, community) VALUES (?1, 0, ?2, ?3)", params![board_id, now(), cur_cid(&conn)])?;
-    // Push the whole board on the next round.
+    share_board_impl(&conn, board_id, cid)?;
+    drop(conn);
+    wake();
+    Ok(())
+}
+
+/// Start syncing a board from this computer: push all of it on the next round.
+fn share_board_impl(conn: &Connection, board_id: i64, cid: i64) -> AppResult<()> {
+    conn.execute(
+        "INSERT OR IGNORE INTO sync_boards (board_id, cursor, linked_at, community, origin) VALUES (?1, 0, ?2, ?3, 1)",
+        params![board_id, now(), cid],
+    )?;
     let t = now();
-    let _g = Applying::new(&conn)?;
+    let _g = Applying::new(conn)?;
     for kind in KIND_ORDER {
         let tbl = table(kind).unwrap();
-        for id in board_row_ids(&conn, kind, board_id)? {
+        for id in board_row_ids(conn, kind, board_id)? {
             conn.execute(
                 &format!("UPDATE {tbl} SET uid = COALESCE(uid, lower(hex(randomblob(16)))), sync_dirty = 1, sync_at = ?2 WHERE id = ?1"),
                 params![id, t],
             )?;
         }
     }
-    drop(_g);
+    Ok(())
+}
+
+/// Share every board in a workspace, and keep sharing boards added to it later.
+#[tauri::command]
+pub fn community_share_workspace(db: State<'_, Db>, workspace_id: i64, community: Option<i64>) -> AppResult<()> {
+    let conn = db.conn()?;
+    let cid = community.unwrap_or_else(|| active_cid(&conn));
+    let remote: bool = conn.query_row("SELECT community IS NOT NULL FROM workspaces WHERE id = ?1", [workspace_id], |r| r.get(0))?;
+    if remote {
+        return Err(bad("This workspace came from a community; its boards are already shared."));
+    }
+    if let Some(other) = conn.query_row("SELECT community FROM sync_workspaces WHERE workspace_id = ?1", [workspace_id], |r| r.get::<_, i64>(0)).optional()? {
+        if other != cid {
+            return Err(bad("This workspace is already shared with another community. Stop sharing it there first."));
+        }
+    }
+    let elsewhere: i64 = conn.query_row(
+        "SELECT COUNT(*) FROM boards b JOIN sync_boards sb ON sb.board_id = b.id WHERE b.workspace_id = ?1 AND sb.community != ?2",
+        params![workspace_id, cid],
+        |r| r.get(0),
+    )?;
+    if elsewhere > 0 {
+        return Err(bad("Some boards in this workspace are shared with another community. Stop syncing them there first."));
+    }
+    let _c = InCommunity::new(cid);
+    require_editor(&conn)?;
+    conn.execute("INSERT OR REPLACE INTO sync_workspaces (workspace_id, community) VALUES (?1, ?2)", params![workspace_id, cid])?;
+    // Boards already shared one by one now carry the workspace too.
+    conn.execute(
+        "UPDATE sync_boards SET origin = 1 WHERE board_id IN (SELECT id FROM boards WHERE workspace_id = ?1)",
+        [workspace_id],
+    )?;
+    conn.execute(
+        "UPDATE boards SET sync_dirty = (SELECT seq FROM sync_ctl WHERE id = 1) + 1, sync_at = ?2 WHERE workspace_id = ?1 AND id IN (SELECT board_id FROM sync_boards)",
+        params![workspace_id, now()],
+    )?;
+    share_workspace_boards(&conn)?;
+    drop(conn);
+    wake();
+    Ok(())
+}
+
+/// Stop sharing new boards from a workspace. With `unlink`, also stop syncing
+/// the boards already shared (everyone keeps their copy).
+#[tauri::command]
+pub fn community_unshare_workspace(db: State<'_, Db>, workspace_id: i64, unlink: bool) -> AppResult<()> {
+    let conn = db.conn()?;
+    conn.execute("DELETE FROM sync_workspaces WHERE workspace_id = ?1", [workspace_id])?;
+    if unlink {
+        for b in db::ids(&conn, "SELECT b.id FROM boards b JOIN sync_boards sb ON sb.board_id = b.id WHERE b.workspace_id = ?1", [workspace_id])? {
+            let cid = board_cid(&conn, b).unwrap_or(1);
+            let _c = InCommunity::new(cid);
+            if let Some(uid) = conn.query_row("SELECT uid FROM boards WHERE id = ?1", [b], |r| r.get::<_, Option<String>>(0)).optional()?.flatten() {
+                set_ignored(&conn, &uid, true)?;
+            }
+            forget_board(&conn, b)?;
+        }
+    }
     drop(conn);
     wake();
     Ok(())
@@ -2080,7 +2301,7 @@ pub async fn community_review_join(db: State<'_, Db>, uid: String, approve: bool
 /// are plain API calls; only these paths may be used.
 #[tauri::command]
 pub async fn community_extra(db: State<'_, Db>, method: String, path: String, body: Option<Value>) -> AppResult<Value> {
-    const ALLOWED: &[&str] = &["/api/v1/extras", "/api/v1/hooks", "/api/v1/me/feed", "/api/v1/crashes", "/api/v1/me"];
+    const ALLOWED: &[&str] = &["/api/v1/extras", "/api/v1/hooks", "/api/v1/me/feed", "/api/v1/crashes", "/api/v1/me", "/api/v1/server"];
     if !ALLOWED.iter().any(|p| path == *p || path.starts_with(&format!("{p}/"))) || path.contains("..") {
         return Err(bad("Not allowed"));
     }
@@ -2092,6 +2313,27 @@ pub async fn community_extra(db: State<'_, Db>, method: String, path: String, bo
         _ => return Err(bad("Not allowed")),
     };
     api(&db, m, path, body).await
+}
+
+/// Save a server backup (`what` = "backup", with its file name) or a full JSON
+/// export (`what` = "export") of the active community to `path`. Owner only.
+#[tauri::command]
+pub async fn community_server_download(db: State<'_, Db>, what: String, name: Option<String>, path: String) -> AppResult<()> {
+    use base64::Engine;
+    let bytes = match what.as_str() {
+        "backup" => {
+            let name = name.filter(|n| n.starts_with("community-") && n.ends_with(".db") && !n.contains(['/', '\\']) && !n.contains("..")).ok_or_else(|| bad("Unknown backup"))?;
+            let r = api(&db, "GET", format!("/api/v1/server/backups/{name}"), None).await?;
+            base64::engine::general_purpose::STANDARD.decode(r["data"].as_str().unwrap_or("")).map_err(|_| bad("The backup download was damaged"))?
+        }
+        "export" => {
+            let r = api(&db, "GET", "/api/v1/server/export".into(), None).await?;
+            serde_json::to_vec_pretty(&r).map_err(|e| bad(e.to_string()))?
+        }
+        _ => return Err(bad("Not allowed")),
+    };
+    std::fs::write(&path, bytes).map_err(|e| bad(format!("Couldn't save the file: {e}")))?;
+    Ok(())
 }
 
 /// Link that opens the phone-friendly page signed in as you.

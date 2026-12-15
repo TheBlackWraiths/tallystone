@@ -4,7 +4,7 @@ import { api, type ApiStatus, type DeliveryResult, type DigestConfig, type Webho
 import { useStore } from "../../lib/store";
 import { cn, timeAgo } from "../../lib/utils";
 import { Button, IconButton, Input, Modal, Toggle } from "../ui";
-import { Card, Dot, Page } from "./kit";
+import { Card, Dot, Page, Row } from "./kit";
 import { t as tr } from "../../lib/i18n";
 
 const EVENTS: [string, string, string][] = [
@@ -340,18 +340,16 @@ function LocalApi() {
       description="Let scripts and tools on this computer read boards and add cards. Only reachable from this computer."
       actions={<Toggle checked={st.running} onChange={async (v) => { const x = await s.run(() => api.setApiEnabled(v, Number(port) || undefined)); if (x) setSt(x); }} />}
     >
-      <div className="space-y-2 py-3 text-xs">
-        <div className="flex items-center gap-2">
-          <span className="w-12 text-muted">Port</span>
-          <Input value={port} className="h-7 w-24" onChange={(e) => setPort(e.target.value.replace(/\D/g, ""))} disabled={st.running} />
-          <span className="flex items-center gap-1.5 text-subtle"><Dot tone={st.running ? "ok" : "idle"} />{st.running ? `Listening on http://127.0.0.1:${st.port}` : "Off"}</span>
-        </div>
-        <div className="flex items-center gap-2">
-          <span className="w-12 text-muted">Token</span>
-          <code className="min-w-0 flex-1 truncate rounded bg-app px-2 py-1 font-mono">{st.token}</code>
-          <IconButton icon={Copy} label="Copy token" size={13} className="h-7 w-7" onClick={() => navigator.clipboard.writeText(st.token).then(() => s.notify("Token copied"))} />
-          <IconButton icon={RefreshCw} label="Regenerate token" size={13} className="h-7 w-7" onClick={async () => { const x = await s.run(() => api.regenerateApiToken()); if (x) setSt(x); }} />
-        </div>
+      <Row title="Port" desc={st.running ? `Listening on http://127.0.0.1:${st.port}` : "Turn the API on to start listening. Change the port while it's off."}>
+        <Dot tone={st.running ? "ok" : "idle"} />
+        <Input value={port} className="h-8 w-24" onChange={(e) => setPort(e.target.value.replace(/\D/g, ""))} disabled={st.running} />
+      </Row>
+      <Row title="Token" desc="Send it as a Bearer token with every request.">
+        <code className="max-w-[240px] truncate rounded bg-app px-2 py-1 font-mono text-xs">{st.token}</code>
+        <IconButton icon={Copy} label="Copy token" size={13} className="h-7 w-7" onClick={() => navigator.clipboard.writeText(st.token).then(() => s.notify("Token copied"))} />
+        <IconButton icon={RefreshCw} label="Regenerate token" size={13} className="h-7 w-7" onClick={async () => { const x = await s.run(() => api.regenerateApiToken()); if (x) setSt(x); }} />
+      </Row>
+      <div className="py-3">
         <pre className="overflow-x-auto rounded-lg border border-line bg-app p-2.5 font-mono text-[11px] leading-5 text-muted">
 {`GET  /api/workspaces
 GET  /api/boards
@@ -391,34 +389,36 @@ function DigestCard() {
       setBusy(false);
     }
   };
+  const sel = "h-8 rounded-md border border-line-strong bg-card px-2 text-[13px]";
   return (
-    <Card title="Digest" description="A summary of what's overdue, due soon and recently finished, posted to a Discord or Slack channel on a schedule. Sent from this computer while Tallystone is running.">
-      <div className="space-y-3 pb-4">
-        <label className="flex items-center gap-3">
-          <Toggle checked={cfg.enabled} onChange={(v) => save({ ...cfg, enabled: v })} />
-          <span className="text-[13px]">Send a digest</span>
-        </label>
+    <Card
+      title="Scheduled digest"
+      description="A summary of what's overdue, due soon and recently finished, posted to a Discord or Slack channel. Sent from this computer while Tallystone is running."
+      actions={<Toggle checked={cfg.enabled} onChange={(v) => save({ ...cfg, enabled: v })} />}
+    >
+      <Row title="Channel webhook" desc="Paste the channel's webhook address from Discord or Slack." stack>
         <Input value={cfg.url} onChange={(e) => setCfg({ ...cfg, url: e.target.value })} onBlur={() => save(cfg)} placeholder="https://discord.com/api/webhooks/… or https://hooks.slack.com/…" />
-        <div className="flex flex-wrap items-center gap-2 text-[13px]">
-          <select value={cfg.frequency} onChange={(e) => save({ ...cfg, frequency: e.target.value as "daily" | "weekly" })} className="h-8 rounded-md border border-line-strong bg-card px-2">
-            <option value="daily">Every day</option>
-            <option value="weekly">Every Monday</option>
-          </select>
-          <span className="text-muted">at</span>
-          <select value={cfg.hour} onChange={(e) => save({ ...cfg, hour: Number(e.target.value) })} className="h-8 rounded-md border border-line-strong bg-card px-2">
-            {Array.from({ length: 24 }, (_, h) => <option key={h} value={h}>{new Date(2000, 0, 1, h).toLocaleTimeString([], { hour: "numeric" })}</option>)}
-          </select>
-          <span className="text-muted">for</span>
-          <select value={cfg.workspaceId} onChange={(e) => save({ ...cfg, workspaceId: Number(e.target.value) })} className="h-8 rounded-md border border-line-strong bg-card px-2">
-            <option value={0}>All workspaces</option>
-            {s.workspaces.map((w) => <option key={w.id} value={w.id}>{w.name}</option>)}
-          </select>
-          <span className="flex-1" />
-          <Button size="sm" variant="ghost" onClick={async () => setPreview(await api.previewDigest(cfg.frequency, cfg.workspaceId))}>Preview</Button>
-          <Button size="sm" icon={busy ? Loader2 : Send} disabled={busy || !/^https?:\/\//.test(cfg.url)} onClick={test}>{tr("Send now")}</Button>
-        </div>
-        {preview && <pre className="anim-drop max-h-64 overflow-auto whitespace-pre-wrap rounded-lg border border-line bg-card p-3 text-xs text-muted">{preview}</pre>}
+      </Row>
+      <Row title="Schedule">
+        <select value={cfg.frequency} onChange={(e) => save({ ...cfg, frequency: e.target.value as "daily" | "weekly" })} className={sel}>
+          <option value="daily">Every day</option>
+          <option value="weekly">Every Monday</option>
+        </select>
+        <select value={cfg.hour} onChange={(e) => save({ ...cfg, hour: Number(e.target.value) })} className={sel}>
+          {Array.from({ length: 24 }, (_, h) => <option key={h} value={h}>{new Date(2000, 0, 1, h).toLocaleTimeString([], { hour: "numeric" })}</option>)}
+        </select>
+      </Row>
+      <Row title="Include">
+        <select value={cfg.workspaceId} onChange={(e) => save({ ...cfg, workspaceId: Number(e.target.value) })} className={sel}>
+          <option value={0}>All workspaces</option>
+          {s.workspaces.map((w) => <option key={w.id} value={w.id}>{w.name}</option>)}
+        </select>
+      </Row>
+      <div className="flex justify-end gap-2 py-3">
+        <Button size="sm" variant="ghost" onClick={async () => setPreview(await api.previewDigest(cfg.frequency, cfg.workspaceId))}>Preview</Button>
+        <Button size="sm" icon={busy ? Loader2 : Send} disabled={busy || !/^https?:\/\//.test(cfg.url)} onClick={test}>{tr("Send now")}</Button>
       </div>
+      {preview && <pre className="anim-drop mb-4 max-h-64 overflow-auto whitespace-pre-wrap rounded-lg border border-line bg-card p-3 text-xs text-muted">{preview}</pre>}
     </Card>
   );
 }
@@ -437,7 +437,6 @@ export function WebhooksPage() {
       description="Send board updates to Discord, Slack or your own tools, and script Tallystone locally."
       actions={<Button variant="primary" icon={Plus} className="press" onClick={() => setEditing("new")}>Add webhook</Button>}
     >
-      <DigestCard />
       <Card title={tr("Webhooks")} description="A webhook is a web address another app gives you. Tallystone posts a message to it whenever something you choose happens.">
         <HowItWorks />
         <div className="space-y-2 pb-4">
@@ -454,6 +453,7 @@ export function WebhooksPage() {
           </div>
         </div>
       </Card>
+      <DigestCard />
       <LocalApi />
       {editing && <Editor hook={editing === "new" ? null : editing} onClose={() => setEditing(null)} onSaved={load} />}
     </Page>

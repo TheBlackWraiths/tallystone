@@ -1,0 +1,227 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<title>Uninstall Tallystone</title>
+<style>
+  :root {
+    --app: #0d0d0d; --panel: #141414; --card: #1a1a1a; --hover: #222; --line: #262626; --line-strong: #333;
+    --fg: #f5f5f5; --muted: #a3a3a3; --subtle: #6b6b6b; --danger: #ef4444; --ok: #10b981;
+    --ease: cubic-bezier(0.22, 1, 0.36, 1); --spring: cubic-bezier(0.34, 1.56, 0.64, 1);
+  }
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  html, body { height: 100%; background: var(--app); color: var(--fg); font: 13px/1.5 "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif; overflow: hidden; user-select: none; }
+  button { font: inherit; color: inherit; cursor: pointer; border: 0; background: none; }
+  button:focus-visible, .opt:focus-visible { outline: 2px solid var(--fg); outline-offset: 2px; }
+
+  .titlebar { height: 40px; display: flex; align-items: center; padding: 0 6px 0 14px; gap: 8px; border-bottom: 1px solid var(--line); background: var(--panel); }
+  .titlebar img { width: 16px; height: 16px; border-radius: 4px; }
+  .titlebar .t { flex: 1; font-size: 12px; color: var(--muted); }
+  .tb { width: 34px; height: 28px; border-radius: 6px; display: grid; place-items: center; color: var(--muted); transition: background .15s, color .15s; }
+  .tb:hover { background: var(--hover); color: var(--fg); }
+  .tb.close:hover { background: #c42b1c; color: #fff; }
+  .tb:disabled { opacity: .3; pointer-events: none; }
+
+  .main { position: relative; height: calc(100% - 40px); overflow: hidden; }
+  .page { position: absolute; inset: 0; padding: 28px 30px 22px; display: flex; flex-direction: column; opacity: 0; transform: translateX(24px); pointer-events: none; transition: opacity .35s var(--ease), transform .45s var(--ease); }
+  .page.on { opacity: 1; transform: none; pointer-events: auto; }
+  .page.left { transform: translateX(-24px); }
+  .page.on .stag > * { animation: rise .5s var(--ease) both; }
+  .page.on .stag > *:nth-child(2) { animation-delay: 60ms } .page.on .stag > *:nth-child(3) { animation-delay: 120ms } .page.on .stag > *:nth-child(4) { animation-delay: 180ms }
+  @keyframes rise { from { opacity: 0; transform: translateY(10px) } to { opacity: 1; transform: none } }
+  @keyframes pop { 0% { transform: scale(.5); opacity: 0 } 70% { transform: scale(1.1) } 100% { transform: scale(1); opacity: 1 } }
+  @keyframes draw { to { stroke-dashoffset: 0 } }
+  @keyframes shimmer { from { background-position: -200% 0 } to { background-position: 200% 0 } }
+  @keyframes shake { 20% { transform: translateX(-5px) } 40% { transform: translateX(5px) } 60% { transform: translateX(-3px) } 80% { transform: translateX(2px) } }
+
+  .head { display: flex; align-items: center; gap: 14px; }
+  .head img { width: 44px; height: 44px; border-radius: 11px; }
+  h1 { font-size: 20px; font-weight: 600; letter-spacing: -.02em; }
+  .lead { color: var(--muted); font-size: 12px; }
+  .path { margin-top: 16px; padding: 9px 12px; border: 1px solid var(--line); border-radius: 10px; background: var(--panel); font: 11.5px/1.4 "Cascadia Mono", Consolas, monospace; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; user-select: text; }
+
+  .opt { margin-top: 10px; display: flex; align-items: center; gap: 14px; padding: 12px 14px; border: 1px solid var(--line); border-radius: 12px; background: var(--panel); cursor: pointer; transition: border-color .2s, background .2s; }
+  .opt:hover { border-color: var(--line-strong); }
+  .opt div { flex: 1; }
+  .opt b { display: block; font-size: 13px; font-weight: 600; }
+  .opt span { color: var(--muted); font-size: 12px; }
+  .toggle { width: 36px; height: 20px; border-radius: 10px; background: var(--line-strong); position: relative; transition: background .2s; flex-shrink: 0; }
+  .toggle::after { content: ""; position: absolute; top: 2px; left: 2px; width: 16px; height: 16px; border-radius: 50%; background: #fff; transition: transform .25s var(--spring); }
+  .opt.checked { border-color: rgba(239,68,68,.45); background: rgba(239,68,68,.06); }
+  .opt.checked .toggle { background: var(--danger); }
+  .opt.checked .toggle::after { transform: translateX(16px); }
+
+  .note { margin-top: 10px; display: flex; gap: 8px; align-items: flex-start; font-size: 12px; color: var(--muted); padding: 9px 12px; border-radius: 10px; background: var(--card); border: 1px solid var(--line); }
+  .note svg { flex-shrink: 0; margin-top: 2px; }
+  .note.warn { color: #fca5a5; border-color: rgba(239,68,68,.3); background: rgba(239,68,68,.07); }
+  .hidden { display: none !important; }
+
+  .actions { margin-top: auto; display: flex; justify-content: flex-end; gap: 8px; padding-top: 16px; }
+  .btn { height: 34px; padding: 0 16px; border-radius: 8px; border: 1px solid var(--line-strong); background: var(--card); font-weight: 500; transition: background .15s, transform .12s var(--ease), opacity .2s; display: inline-flex; align-items: center; gap: 6px; }
+  .btn:hover { background: var(--hover); }
+  .btn:active { transform: scale(.97); }
+  .btn.ghost { border-color: transparent; background: none; color: var(--muted); }
+  .btn.ghost:hover { color: var(--fg); background: var(--hover); }
+  .btn.danger { background: var(--danger); border-color: var(--danger); color: #fff; }
+  .btn.danger:hover { background: #f05252; }
+  .btn.primary { background: var(--fg); color: var(--app); border-color: var(--fg); }
+  .btn.primary:hover { background: #fff; }
+
+  .center { flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: center; text-align: center; }
+  .center .lead { margin-top: 4px; max-width: 360px; }
+  .bar { width: 300px; height: 6px; border-radius: 3px; background: var(--hover); margin-top: 22px; overflow: hidden; position: relative; }
+  .bar i { position: absolute; inset: 0 auto 0 0; width: 0; border-radius: 3px; background: var(--fg); transition: width .3s var(--ease); }
+  .bar i::after { content: ""; position: absolute; inset: 0; background: linear-gradient(90deg, transparent, rgba(255,255,255,.5), transparent); background-size: 200% 100%; animation: shimmer 1.3s linear infinite; }
+  .pct { margin-top: 8px; font-size: 11px; color: var(--subtle); font-variant-numeric: tabular-nums; }
+  .badge { width: 68px; height: 68px; border-radius: 50%; display: grid; place-items: center; animation: pop .55s var(--spring) both; margin-bottom: 16px; }
+  .badge.ok { background: rgba(16,185,129,.12); }
+  .badge.err { background: rgba(239,68,68,.12); animation: pop .55s var(--spring) both, shake .5s .5s; }
+  .badge path { stroke-dasharray: 40; stroke-dashoffset: 40; animation: draw .5s .25s var(--ease) forwards; }
+  .spin { width: 40px; height: 40px; border-radius: 50%; border: 3px solid var(--hover); border-top-color: var(--fg); animation: sp 0.9s linear infinite; margin-bottom: 18px; }
+  @keyframes sp { to { transform: rotate(360deg) } }
+</style>
+</head>
+<body>
+  <div class="titlebar" data-tauri-drag-region>
+    <img src="/icon.png" alt="" data-tauri-drag-region />
+    <span class="t" data-tauri-drag-region>Uninstall Tallystone</span>
+    <button class="tb" id="min" title="Minimize"><svg width="10" height="10"><path d="M0 5h10" stroke="currentColor" stroke-width="1.2"/></svg></button>
+    <button class="tb close" id="x" title="Close"><svg width="10" height="10"><path d="M0 0l10 10M10 0L0 10" stroke="currentColor" stroke-width="1.2"/></svg></button>
+  </div>
+  <div class="main">
+    <section class="page on" id="p0">
+      <div class="stag">
+        <div class="head">
+          <img src="/icon.png" alt="" />
+          <div><h1>Uninstall Tallystone?</h1><div class="lead" id="ver">Removes the app from this computer.</div></div>
+        </div>
+        <div class="path" id="dir" title=""></div>
+        <div class="opt" id="o-data" tabindex="0" role="switch" aria-checked="false">
+          <div><b>Also delete my boards and settings</b><span id="data-size">Workspaces, boards, cards, attachments and backups.</span></div>
+          <span class="toggle"></span>
+        </div>
+        <div>
+          <div class="note" id="n-keep"><svg width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.6"><circle cx="7" cy="7" r="6"/><path d="M7 6.5v3.5M7 4.2v.1"/></svg><span>Your boards stay on this computer, so they'll be there if you install Tallystone again.</span></div>
+          <div class="note warn hidden" id="n-del"><svg width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M7 1.5l6 11H1z"/><path d="M7 5.5v3M7 10.4v.1"/></svg><span>This can't be undone. To keep a copy, cancel and use Settings → Data &amp; backups → Export first.</span></div>
+          <div class="note hidden" id="n-run"><svg width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.6"><circle cx="7" cy="7" r="6"/><path d="M7 6.5v3.5M7 4.2v.1"/></svg><span>Tallystone is open. It will be closed first.</span></div>
+        </div>
+      </div>
+      <div class="actions">
+        <button class="btn ghost" id="cancel">Cancel</button>
+        <button class="btn danger" id="go">Uninstall</button>
+      </div>
+    </section>
+
+    <section class="page" id="p1">
+      <div class="center">
+        <div class="spin"></div>
+        <h1>Uninstalling…</h1>
+        <div class="lead" id="step">Starting</div>
+        <div class="bar"><i id="bar"></i></div>
+        <div class="pct" id="pct">0%</div>
+      </div>
+    </section>
+
+    <section class="page" id="p2">
+      <div class="center stag">
+        <div class="badge ok"><svg width="30" height="30" fill="none" stroke="#10b981" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><path d="M7 15.5l5.5 5.5L23 10"/></svg></div>
+        <h1>Tallystone was removed</h1>
+        <div class="lead" id="done-lead">Thanks for trying it.</div>
+      </div>
+      <div class="actions"><button class="btn primary" id="close">Close</button></div>
+    </section>
+
+    <section class="page" id="p3">
+      <div class="center stag">
+        <div class="badge err"><svg width="30" height="30" fill="none" stroke="#ef4444" stroke-width="3" stroke-linecap="round"><path d="M10 10l10 10M20 10L10 20"/></svg></div>
+        <h1>Couldn't uninstall</h1>
+        <div class="lead" id="err"></div>
+      </div>
+      <div class="actions">
+        <button class="btn ghost" id="quit2">Close</button>
+        <button class="btn primary" id="retry">Try again</button>
+      </div>
+    </section>
+  </div>
+<script>
+  const T = window.__TAURI_INTERNALS__;
+  const invoke = (cmd, args) => T.invoke(cmd, args || {});
+  const $ = (id) => document.getElementById(id);
+  let page = 0, delData = false, busy = false, info = null;
+
+  function show(n) {
+    document.querySelectorAll(".page").forEach((p, i) => {
+      p.classList.toggle("on", i === n);
+      p.classList.toggle("left", i < n);
+    });
+    page = n;
+    $("x").disabled = n === 1;
+  }
+  const fmt = (b) => b < 1024 * 1024 ? `${Math.max(1, Math.round(b / 1024))} KB` : b < 1024 ** 3 ? `${(b / 1024 / 1024).toFixed(1)} MB` : `${(b / 1024 ** 3).toFixed(2)} GB`;
+  const quit = () => invoke("uninstall_quit");
+
+  function setData(v) {
+    delData = v;
+    $("o-data").classList.toggle("checked", v);
+    $("o-data").setAttribute("aria-checked", String(v));
+    $("n-keep").classList.toggle("hidden", v || !info?.dataBytes);
+    $("n-del").classList.toggle("hidden", !v);
+  }
+
+  async function load() {
+    info = await invoke("uninstall_info");
+    $("ver").textContent = `Version ${info.version} · removes the app, its shortcuts and its Start menu entry.`;
+    $("dir").textContent = info.dir;
+    $("dir").title = info.dir;
+    if (info.dataBytes) $("data-size").textContent = `Workspaces, boards, cards, attachments and backups (${fmt(info.dataBytes)}).`;
+    else $("o-data").classList.add("hidden");
+    $("n-run").classList.toggle("hidden", !info.running);
+    setData(false);
+  }
+
+  async function go() {
+    if (busy) return;
+    busy = true;
+    show(1);
+    try {
+      await invoke("uninstall_run", { deleteData: delData });
+      $("done-lead").textContent = delData || !info?.dataBytes
+        ? "The app and its data are gone. Thanks for trying it."
+        : `Your boards are still in ${info.dataDir}. Install Tallystone again any time to pick up where you left off.`;
+      show(2);
+    } catch (e) {
+      $("err").textContent = String(e);
+      show(3);
+    }
+    busy = false;
+  }
+
+  // Progress from the uninstaller.
+  T.invoke("plugin:event|listen", {
+    event: "progress",
+    target: { kind: "Any" },
+    handler: T.transformCallback((e) => {
+      const p = e.payload;
+      $("bar").style.width = `${Math.round(p.pct * 100)}%`;
+      $("pct").textContent = `${Math.round(p.pct * 100)}%`;
+      $("step").textContent = p.step;
+    }),
+  });
+
+  $("o-data").onclick = () => setData(!delData);
+  $("o-data").onkeydown = (e) => { if (e.key === " " || e.key === "Enter") { e.preventDefault(); setData(!delData); } };
+  $("go").onclick = go;
+  $("retry").onclick = go;
+  $("cancel").onclick = quit;
+  $("close").onclick = quit;
+  $("quit2").onclick = quit;
+  $("x").onclick = () => { if (page !== 1) quit(); };
+  $("min").onclick = () => T.invoke("plugin:window|minimize", { label: "uninstall" });
+  document.addEventListener("keydown", (e) => {
+    if (e.key === "Escape" && page === 0) quit();
+  });
+  document.addEventListener("contextmenu", (e) => e.preventDefault());
+  load().catch((e) => { $("err").textContent = String(e); show(3); });
+</script>
+</body>
+</html>

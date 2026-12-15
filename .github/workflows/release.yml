@@ -123,10 +123,25 @@ jobs:
         run: |
           mkdir -p out
           cp server/target/release/${{ matrix.bin }} out/${{ matrix.asset }}
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+      # Servers only install updates signed with the release key (same key as the app's updates).
+      - name: Sign for automatic server updates
+        shell: bash
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        run: |
+          if [ -z "$TAURI_SIGNING_PRIVATE_KEY" ]; then
+            echo "::warning::No TAURI_SIGNING_PRIVATE_KEY secret: servers won't update themselves to this release."
+            exit 0
+          fi
+          npx --yes @tauri-apps/cli@2 signer sign "out/${{ matrix.asset }}"
       - uses: actions/upload-artifact@v4
         with:
           name: server-${{ matrix.os }}
-          path: out/${{ matrix.asset }}
+          path: out/*
           if-no-files-found: error
 
   publish:
@@ -151,5 +166,5 @@ jobs:
             **Install:** download `Tallystone_${{ needs.app.outputs.version }}_Setup.exe` below and run it. It installs for your account, no admin needed.
             Already have Tallystone? It offers this update automatically.
 
-            Also attached: the plain NSIS installer, the MSI and the standalone community server.
+            Also attached: the plain NSIS installer, the MSI and the standalone community server (servers already running update themselves).
           files: dist/*

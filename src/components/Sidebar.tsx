@@ -20,6 +20,8 @@ import {
   BarChart3,
   Archive,
   Users,
+  Share2,
+  CloudOff,
 } from "lucide-react";
 import { useState } from "react";
 import { openSettingsPage } from "./SettingsView";
@@ -157,6 +159,51 @@ export function Sidebar() {
     localStorage.setItem(openKey(id), closed ? "1" : "0");
     setClosedShared(closed ? closedShared.filter((x) => x !== id) : [...closedShared, id]);
   };
+  const [closedWs, setClosedWs] = useState<number[]>(() => {
+    try {
+      return JSON.parse(localStorage.getItem("sharedWsClosed") ?? "[]");
+    } catch {
+      return [];
+    }
+  });
+  const toggleWs = (id: number) => {
+    const next = closedWs.includes(id) ? closedWs.filter((x) => x !== id) : [...closedWs, id];
+    localStorage.setItem("sharedWsClosed", JSON.stringify(next));
+    setClosedWs(next);
+  };
+  const connected = (s.community?.communities ?? []).filter((c) => c.connected && c.role !== "viewer");
+  const sharedIn = (wsId: number) => (s.community?.communities ?? []).find((c) => c.sharedWorkspaceIds.includes(wsId));
+  const shareWorkspace = async (wsId: number, community: number) => {
+    const ok = await s.run(async () => (await api.communityShareWorkspace(wsId, community), true));
+    if (ok) {
+      await s.refreshCommunity();
+      s.notify("Workspace shared. Its boards, and any you add later, sync with the community.");
+    }
+  };
+  const unshareWorkspace = (wsId: number) => {
+    const c = sharedIn(wsId);
+    s.ask({
+      title: "Stop sharing workspace",
+      message: `This computer stops syncing the workspace's boards with ${c?.name ?? "the community"}, and boards you add later stay private. Members keep the copies they already have.`,
+      action: "Stop sharing",
+      onConfirm: async () => {
+        await s.run(() => api.communityUnshareWorkspace(wsId, true));
+        await s.refreshCommunity();
+      },
+    });
+  };
+  const sharedWsMenu = (e: React.MouseEvent, wsId: number, community: number) => {
+    const w = s.workspaces.find((x) => x.id === wsId);
+    if (!w) return;
+    ctx(e, [
+      { label: "Open workspace", icon: Columns3, onClick: () => s.selectWorkspace(wsId) },
+      ...(w.community == null && sharedIn(wsId)
+        ? [{ label: "Stop sharing workspace", icon: CloudOff, danger: true, onClick: () => unshareWorkspace(wsId) }]
+        : w.community == null
+          ? [{ label: "Share whole workspace", icon: Share2, onClick: () => shareWorkspace(wsId, community) }]
+          : []),
+    ]);
+  };
   return (
     <aside
       data-tour="sidebar"
@@ -240,6 +287,31 @@ export function Sidebar() {
                     >
                       {ws.starred ? "Remove from favorites" : "Add to favorites"}
                     </MenuItem>
+                    {ws.community == null && sharedIn(ws.id) && (
+                      <MenuItem
+                        icon={CloudOff}
+                        onClick={() => {
+                          close();
+                          unshareWorkspace(ws.id);
+                        }}
+                      >
+                        Stop sharing with {sharedIn(ws.id)!.name}
+                      </MenuItem>
+                    )}
+                    {ws.community == null &&
+                      !sharedIn(ws.id) &&
+                      connected.map((c) => (
+                        <MenuItem
+                          key={c.id}
+                          icon={Share2}
+                          onClick={() => {
+                            close();
+                            shareWorkspace(ws.id, c.id);
+                          }}
+                        >
+                          {connected.length > 1 ? `Share workspace with ${c.name}` : "Share workspace with community"}
+                        </MenuItem>
+                      ))}
                     <MenuItem
                       icon={Pencil}
                       onClick={() => {
@@ -327,7 +399,13 @@ export function Sidebar() {
         )}
 
         {groups.map((g) => {
-          const sharedBoards = s.boards.filter((b) => g.boardIds.includes(b.id) && !b.archived).sort((a, b) => a.name.localeCompare(b.name));
+          const shared = s.boards.filter((b) => g.boardIds.includes(b.id) && !b.archived);
+          // Group the community's boards by workspace; whole shared workspaces show even when empty.
+          const wsIds = [...new Set([...g.sharedWorkspaceIds, ...shared.map((b) => b.workspaceId)])];
+          const wsGroups = wsIds
+            .map((id) => ({ ws: s.workspaces.find((w) => w.id === id), boards: shared.filter((b) => b.workspaceId === id).sort((a, b) => a.name.localeCompare(b.name)) }))
+            .filter((x) => x.ws)
+            .sort((a, b) => a.ws!.name.localeCompare(b.ws!.name));
           return (
           <Section
             key={g.id}
@@ -349,18 +427,46 @@ export function Sidebar() {
               />
             }
           >
-            {sharedBoards.map((b) => (
-              <NavItem
-                key={b.id}
-                icon={Cloud}
-                label={b.name}
-                collapsed={collapsed}
-                active={s.view === "board" && s.boardId === b.id}
-                onClick={() => s.openBoard(b.id)}
-                onContextMenu={(e) => boardMenu(e, b.id, b.starred)}
-              />
-            ))}
-            {sharedBoards.length === 0 && !collapsed && <p className="px-2.5 py-1.5 text-xs text-subtle">No shared boards yet. Share one from its ⋯ menu.</p>}
+            {wsGroups.map(({ ws: w, boards }) => {
+              const open = !closedWs.includes(w!.id);
+              const whole = g.sharedWorkspaceIds.includes(w!.id) || w!.community != null;
+              return (
+                <div key={w!.id}>
+                  {!collapsed && (
+                    <button
+                      onClick={() => toggleWs(w!.id)}
+                      onContextMenu={(e) => sharedWsMenu(e, w!.id, g.id)}
+                      title={whole ? "Whole workspace shared" : "Some boards shared"}
+                      className="group flex h-7 w-full items-center gap-2 rounded-md px-2 text-[12.5px] text-muted hover:bg-hover/60 hover:text-fg"
+                    >
+                      <ChevronRight size={12} className={cn("shrink-0 transition-transform duration-200", open && "rotate-90")} />
+                      <span className={cn("flex h-4 w-4 shrink-0 items-center justify-center rounded text-[9px] font-semibold", w!.color !== "slate" ? `${swatch(w!.color)} text-white` : "bg-primary text-primary-fg")}>
+                        {w!.name.slice(0, 1).toUpperCase()}
+                      </span>
+                      <span className="flex-1 truncate text-left font-medium">{w!.name}</span>
+                      <span className="text-[11px] tabular-nums text-subtle">{boards.length}</span>
+                    </button>
+                  )}
+                  {(open || collapsed) && (
+                    <div className={cn("space-y-0.5", !collapsed && "ml-3 border-l border-line pl-1.5")}>
+                      {boards.map((b) => (
+                        <NavItem
+                          key={b.id}
+                          icon={Cloud}
+                          label={b.name}
+                          collapsed={collapsed}
+                          active={s.view === "board" && s.boardId === b.id}
+                          onClick={() => s.openBoard(b.id)}
+                          onContextMenu={(e) => boardMenu(e, b.id, b.starred)}
+                        />
+                      ))}
+                      {boards.length === 0 && !collapsed && <p className="px-2.5 py-1 text-xs text-subtle">No boards yet</p>}
+                    </div>
+                  )}
+                </div>
+              );
+            })}
+            {wsGroups.length === 0 && !collapsed && <p className="px-2.5 py-1.5 text-xs text-subtle">Nothing shared yet. Share a workspace from the workspace menu, or one board from its ⋯ menu.</p>}
           </Section>
           );
         })}
