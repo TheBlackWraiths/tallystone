@@ -83,6 +83,9 @@ export default function App() {
       const acc = ACCENTS[s.settings.accent] ?? ACCENTS.neutral;
       el.style.setProperty("--c-accent", light ? acc.light : acc.dark);
     }
+    // Text on accent-colored badges: dark on light accents, white on dark ones.
+    const accent = getComputedStyle(el).getPropertyValue("--c-accent").trim();
+    el.style.setProperty("--c-accent-fg", isLightColor(accent) ? "#111111" : "#ffffff");
     return () => window.clearTimeout(t);
   }, [light, theme, customKey, s.settings.accent, s.settings.reduceMotion]);
 
@@ -112,7 +115,12 @@ export default function App() {
     };
     poll();
     const t = window.setInterval(poll, 30_000);
-    return () => window.clearInterval(t);
+    // Synced changes (an assignment, a join request) can add notifications: show them right away.
+    window.addEventListener("tally:check-notifications", poll);
+    return () => {
+      window.clearInterval(t);
+      window.removeEventListener("tally:check-notifications", poll);
+    };
   }, [s.ready, s.currentMemberId]);
 
   // Presence: tell the community which shared board/card is open (heartbeat keeps it fresh).
@@ -137,6 +145,7 @@ export default function App() {
     const presence = listen<Presence[]>("community-presence", (e) => useStore.setState({ presence: e.payload }));
     const changed = listen<{ boardIds: number[]; unlinked: number[] }>("community-changed", async (e) => {
       const st = useStore.getState();
+      window.dispatchEvent(new Event("tally:check-notifications"));
       await st.refreshNav().catch(() => {});
       st.refreshMembers();
       if (st.board && e.payload.boardIds.includes(st.board.board.id)) await st.reloadBoard();
@@ -145,7 +154,10 @@ export default function App() {
         st.notify("A shared board was removed from the community. Your local copy was kept.");
       }
     });
-    const status = listen("community-status", () => useStore.getState().refreshCommunity());
+    const status = listen("community-status", () => {
+      useStore.getState().refreshCommunity();
+      window.dispatchEvent(new Event("tally:check-notifications"));
+    });
     return () => {
       changed.then((f) => f());
       quick.then((f) => f());
@@ -290,4 +302,19 @@ export default function App() {
       )}
     </div>
   );
+}
+
+/** True for light colors (#rgb / #rrggbb / rgb()), so text on them should be dark. */
+function isLightColor(c: string): boolean {
+  let r = 0, g = 0, b = 0;
+  const hex = c.match(/^#([0-9a-f]{3}|[0-9a-f]{6})$/i);
+  if (hex) {
+    const h = hex[1].length === 3 ? hex[1].split("").map((x) => x + x).join("") : hex[1];
+    [r, g, b] = [0, 2, 4].map((i) => parseInt(h.slice(i, i + 2), 16));
+  } else {
+    const m = c.match(/(\d+(?:\.\d+)?)/g);
+    if (!m || m.length < 3) return true;
+    [r, g, b] = m.slice(0, 3).map(Number);
+  }
+  return 0.299 * r + 0.587 * g + 0.114 * b > 160;
 }

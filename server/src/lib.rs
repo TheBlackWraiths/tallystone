@@ -370,8 +370,9 @@ fn wait(ctx: &Ctx, req: Request) {
     let since: u64 = param("since").unwrap_or(0);
     // Apps that know about presence pass p=; older apps only wake on data changes.
     let psince: Option<u64> = param("p");
+    // Members waiting for approval wait too, so they hear the moment they're let in.
     let authed = match ctx.conn.lock() {
-        Ok(c) => auth(&c, &req).map(|_| ()),
+        Ok(c) => auth_any(&c, &req).map(|_| ()),
         Err(_) => Err(err(500, "Server is busy")),
     };
     let reply = match authed {
@@ -969,5 +970,7 @@ fn sync(conn: &Connection, user: &User, r: SyncReq) -> Result<Reply, Reply> {
         // Every shared board, so apps can add new ones automatically.
         "shared": store::boards_for(conn, user).map_err(db)?.into_iter().map(|b| json!({ "uid": b.uid, "name": b.name })).collect::<Vec<_>>(),
         "community": { "name": store::community_name(conn), "version": VERSION },
+        // Join requests waiting for approval, for the people who can approve them.
+        "pending": if store::role_rank(&user.role) >= 2 { json!(store::pending_users(conn).map_err(db)?) } else { Value::Null },
     })))
 }

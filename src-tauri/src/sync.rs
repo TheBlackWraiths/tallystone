@@ -59,7 +59,7 @@ thread_local! {
 /// original unprefixed keys, so existing connections carry on unchanged.
 const PER_COMMUNITY: &[&str] = &[
     "token", "url", "userUid", "userName", "role", "communityName", "communityWorkspace", "revoked", "renamed",
-    "nameTaken", "profileDirty", "ignoredBoards", "boardAccess", "peer",
+    "nameTaken", "profileDirty", "ignoredBoards", "boardAccess", "peer", "pendingJoins",
 ];
 
 /// While alive, community-scoped settings and queries on this thread use `cid`.
@@ -558,6 +558,42 @@ struct Dirty {
     seq: i64,
 }
 
+/// Remember who is waiting for approval (admins only) and put a notification in
+/// the inbox for each new request. Returns true when the list changed.
+fn note_pending(conn: &Connection, cid: i64, list: &Value) -> AppResult<bool> {
+    let now: Vec<(String, String)> = list
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|u| Some((u["uid"].as_str()?.to_string(), u["name"].as_str().unwrap_or("Someone").to_string())))
+        .collect();
+    let old: Vec<String> = meta(conn, "pendingJoins").and_then(|v| serde_json::from_str(&v).ok()).unwrap_or_default();
+    let uids: Vec<String> = now.iter().map(|(u, _)| u.clone()).collect();
+    if uids == old {
+        return Ok(false);
+    }
+    let community = meta(conn, "communityName").unwrap_or_else(|| "the community".into());
+    for (uid, name) in now.iter().filter(|(u, _)| !old.contains(u)) {
+        db::notify(
+            conn,
+            "join_request",
+            &format!("{name} wants to join {community}"),
+            "Approve or decline in Settings → Community → Members.",
+            None,
+            None,
+            db::current_member(conn),
+            Some(format!("join:{cid}:{uid}")),
+        )?;
+    }
+    set_meta(conn, "pendingJoins", &json!(uids).to_string())?;
+    Ok(true)
+}
+
+/// How many join requests are waiting in the current community.
+fn pending_count(conn: &Connection) -> i64 {
+    meta(conn, "pendingJoins").and_then(|v| serde_json::from_str::<Vec<String>>(&v).ok()).map_or(0, |v| v.len() as i64)
+}
+
 fn uid_of(conn: &Connection, table: &str, id: Option<i64>) -> AppResult<Value> {
     let Some(id) = id else { return Ok(Value::Null) };
     Ok(conn
@@ -950,11 +986,39 @@ fn apply_one(conn: &Connection, e: &Value, unlinked: &mut Vec<i64>) -> AppResult
                     conn.execute("INSERT OR IGNORE INTO card_labels (card_id, label_id) VALUES (?1, ?2)", [id, lid])?;
                 }
             }
+            let me = db::current_member(conn);
+            let was_mine = match me {
+                Some(m) => conn.query_row("SELECT COUNT(*) > 0 FROM card_members WHERE card_id = ?1 AND member_id = ?2", [id, m], |r| r.get::<_, bool>(0))?,
+                None => false,
+            };
             // Keep local-only assignees (profiles without a community account).
             conn.execute("DELETE FROM card_members WHERE card_id = ?1 AND member_id IN (SELECT id FROM members WHERE uid IS NOT NULL)", [id])?;
             for m in d["memberUids"].as_array().into_iter().flatten() {
                 if let Some(mid) = member_id(conn, m)? {
                     conn.execute("INSERT OR IGNORE INTO card_members (card_id, member_id) VALUES (?1, ?2)", [id, mid])?;
+                }
+            }
+            // Someone else assigned you: tell you, even if it happened while the app was closed.
+            let by_me = e["updatedBy"].as_str().is_some_and(|u| Some(u) == meta(conn, "userUid").as_deref());
+            if let Some(m) = me.filter(|_| !was_mine && !by_me && !b(d, "archived") && !b(d, "completed")) {
+                let now_mine: bool = conn.query_row("SELECT COUNT(*) > 0 FROM card_members WHERE card_id = ?1 AND member_id = ?2", [id, m], |r| r.get(0))?;
+                let board_id: i64 = conn.query_row("SELECT board_id FROM lists WHERE id = ?1", [list_id], |r| r.get(0))?;
+                // Only assignments made after this computer started syncing the board, so a
+                // board's first download (even a long one) doesn't flood the inbox.
+                let seen_before: bool = conn
+                    .query_row(
+                        "SELECT cursor > 0 AND ?3 > linked_at FROM sync_boards WHERE board_id = ?1 AND community = ?2",
+                        params![board_id, cur_cid(conn), at],
+                        |r| r.get(0),
+                    )
+                    .optional()?
+                    .unwrap_or(false);
+                if now_mine && seen_before {
+                    let by = id_by_uid(conn, "members", &e["updatedBy"])?
+                        .and_then(|mid| conn.query_row("SELECT name FROM members WHERE id = ?1", [mid], |r| r.get::<_, String>(0)).ok())
+                        .map(|n| format!("By {n}"))
+                        .unwrap_or_default();
+                    db::notify(conn, "assigned", &format!("Assigned to \"{}\"", s(d, "title")), &by, Some(board_id), Some(id), Some(m), None)?;
                 }
             }
             conn.execute("DELETE FROM card_dependencies WHERE card_id = ?1", [id])?;
@@ -1465,6 +1529,7 @@ fn sync_once(app: &AppHandle) -> AppResult<bool> {
         let mut touched = HashSet::new();
         let mut unlinked = Vec::new();
         let mut rejected = None;
+        let mut pending_changed = false;
         let added: Vec<i64>;
         {
             let conn = db.conn()?;
@@ -1498,6 +1563,9 @@ fn sync_once(app: &AppHandle) -> AppResult<bool> {
                 }
                 tx.execute(&format!("DELETE FROM sync_tombstones WHERE {cond}"), [])?;
                 apply_members(&tx, &res["members"], &res["me"])?;
+                if note_pending(&tx, cid, &res["pending"])? {
+                    pending_changed = true;
+                }
                 let incoming: Vec<Value> = res["changes"].as_array().cloned().unwrap_or_default();
                 apply_all(&tx, incoming, &mut touched, &mut unlinked)?;
                 if let Some(cur) = res["boards"].as_object() {
@@ -1532,6 +1600,9 @@ fn sync_once(app: &AppHandle) -> AppResult<bool> {
             tx.commit()?;
         }
         let _ = fetch_avatars(&db, &sess, &res["members"]);
+        if pending_changed {
+            let _ = app.emit("community-status", ());
+        }
         if let Ok(b) = download_blobs(app, &db, &sess) {
             if !b.is_empty() {
                 let _ = app.emit("blobs-ready", ());
@@ -1662,6 +1733,8 @@ pub struct CommunityStatus {
     read_only_board_ids: Vec<i64>,
     /// Joined, but an admin hasn't approved the request yet.
     pending: bool,
+    /// Join requests waiting for you to approve (admins), in this community.
+    pending_requests: i64,
 }
 
 #[derive(Serialize)]
@@ -1714,6 +1787,7 @@ fn status_impl(conn: &Connection) -> AppResult<CommunityStatus> {
         host: host_status(conn),
         read_only_board_ids: read_only_boards(conn)?,
         pending: st.1.as_deref().is_some_and(|e| e.contains("approve your request")),
+        pending_requests: pending_count(conn),
     })
 }
 
@@ -1729,6 +1803,10 @@ pub struct CommunitySummary {
     board_ids: Vec<i64>,
     /// Your workspaces that share every board in them with this community.
     shared_workspace_ids: Vec<i64>,
+    /// Join requests waiting for approval (admins only).
+    pending_requests: i64,
+    /// Joined, but waiting for an admin to approve.
+    pending: bool,
 }
 
 fn community_list(conn: &Connection) -> AppResult<Vec<CommunitySummary>> {
@@ -1744,6 +1822,8 @@ fn community_list(conn: &Connection) -> AppResult<Vec<CommunitySummary>> {
             last_error: get_status(id).1,
             board_ids: db::ids(conn, "SELECT board_id FROM sync_boards WHERE community = ?1", [id])?,
             shared_workspace_ids: db::ids(conn, "SELECT workspace_id FROM sync_workspaces WHERE community = ?1", [id])?,
+            pending_requests: pending_count(conn),
+            pending: get_status(id).1.as_deref().is_some_and(|e| e.contains("approve your request")),
         });
     }
     Ok(out)

@@ -25,6 +25,7 @@ import {
 } from "lucide-react";
 import { useState } from "react";
 import { openSettingsPage } from "./SettingsView";
+import { communityTabRequest } from "./Community";
 import { api } from "../lib/api";
 import { useStore } from "../lib/store";
 import { cn, swatch } from "../lib/utils";
@@ -414,17 +415,25 @@ export function Sidebar() {
             open={!closedShared.includes(g.id)}
             onToggle={() => toggleShared(g.id)}
             action={
-              <IconButton
-                icon={Users}
-                label={tr("Community settings")}
-                className="h-6 w-6"
-                size={13}
-                onClick={async () => {
-                  const st = await api.communitySelect(g.id).catch(() => null);
-                  if (st) useStore.setState({ community: st });
-                  openSettingsPage("community");
-                }}
-              />
+              <span className="relative inline-flex">
+                <IconButton
+                  icon={Users}
+                  label={g.pendingRequests ? `${g.pendingRequests} join ${g.pendingRequests === 1 ? "request" : "requests"} waiting` : tr("Community settings")}
+                  className="h-6 w-6"
+                  size={13}
+                  onClick={async () => {
+                    const st = await api.communitySelect(g.id).catch(() => null);
+                    if (st) useStore.setState({ community: st });
+                    if (g.pendingRequests) communityTabRequest("members");
+                    openSettingsPage("community");
+                  }}
+                />
+                {!!g.pendingRequests && (
+                  <span key={g.pendingRequests} className="anim-pop pointer-events-none absolute -right-1 -top-1 flex h-3.5 min-w-3.5 items-center justify-center rounded-full bg-accent px-[3px] text-[9px] font-bold leading-none text-accent-fg ring-2 ring-app">
+                    {g.pendingRequests}
+                  </span>
+                )}
+              </span>
             }
           >
             {wsGroups.map(({ ws: w, boards }) => {

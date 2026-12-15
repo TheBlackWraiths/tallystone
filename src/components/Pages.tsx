@@ -7,6 +7,8 @@ import {
   api, type Notification, type Role, type SavedSearch, type SearchQuery, type TaskRow, type WorkspaceMember,
 } from "../lib/api";
 import { useStore } from "../lib/store";
+import { communityTabRequest } from "./Community";
+import { openSettingsPage } from "./SettingsView";
 import {
   addDays, cn, DUE_STYLES, dueState, formatDue, formatMinutes, formatWhen, parseDate, snoozeTimes, PRIORITIES, swatch, SWATCH_NAMES, timeAgo, todayStr,
 } from "../lib/utils";
@@ -277,7 +279,7 @@ export function PlannerView() {
 
 // ---------- Inbox (notifications) ----------
 
-const KIND_LABEL: Record<string, string> = { reminder: "Reminder", due: "Due", overdue: "Overdue", mention: "Mention", assigned: "Assigned", automation: "Automation", unblocked: "Unblocked" };
+const KIND_LABEL: Record<string, string> = { reminder: "Reminder", due: "Due", overdue: "Overdue", mention: "Mention", assigned: "Assigned", automation: "Automation", unblocked: "Unblocked", join_request: "Join request" };
 
 function SnoozeMenu({ n, onDone }: { n: Notification; onDone: () => void }) {
   const s = useStore();
@@ -329,6 +331,10 @@ export function InboxView() {
     load();
     if (n.cardId && n.boardId) s.openCard(n.cardId, n.boardId);
     else if (n.boardId) s.openBoard(n.boardId);
+    else if (n.kind === "join_request") {
+      communityTabRequest("members");
+      openSettingsPage("community");
+    }
   };
   return (
     <Page>

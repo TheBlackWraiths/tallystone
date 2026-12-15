@@ -16,8 +16,12 @@ const RANK: Record<CommunityRole, number> = { owner: 3, admin: 2, member: 1, vie
 const EXPIRY: [number, string][] = [[24, "1 day"], [72, "3 days"], [168, "7 days"], [0, "Never"]];
 const RELEASES = "https://github.com/TheBlackWraiths/tallystone/releases/latest";
 
-type Tab = "boards" | "members" | "activity" | "extras" | "server";
+export type Tab = "boards" | "members" | "activity" | "extras" | "server";
 let lastTab: Tab = "boards";
+/** Open the Community page on a given tab next time (e.g. Members for join requests). */
+export function communityTabRequest(t: Tab) {
+  lastTab = t;
+}
 
 function copy(text: string, notify: (m: string) => void, what = "Copied") {
   navigator.clipboard.writeText(text).then(() => notify(what));
@@ -62,8 +66,9 @@ function CommunityPicker() {
             x.id === c.active ? "border-accent bg-accent/10 font-medium" : "border-line text-muted hover:bg-hover/40 hover:text-fg",
           )}
         >
-          <Dot tone={x.revoked ? "bad" : x.lastError ? "warn" : "ok"} />
+          {x.pending ? <Loader2 size={11} className="animate-spin text-sky-400" /> : <Dot tone={x.revoked ? "bad" : x.lastError ? "warn" : "ok"} />}
           {x.name}
+          {!!x.pendingRequests && <span className="anim-pop rounded-full bg-accent px-1.5 text-[10px] font-semibold text-accent-fg">{x.pendingRequests}</span>}
         </button>
       ))}
       {adding ? (
@@ -165,9 +170,10 @@ function Connected() {
     if (!isAdmin || c.revoked) return;
     const load = () => api.communityPending().then(setPending).catch(() => {});
     load();
+    // Newer servers send join requests with every sync (instant); this catches older ones.
     const t = window.setInterval(load, 15_000);
     return () => window.clearInterval(t);
-  }, [isAdmin, c.revoked, c.active]);
+  }, [isAdmin, c.revoked, c.active, c.pendingRequests]);
 
   return (
     <>
@@ -215,6 +221,7 @@ function StatusCard() {
   const c = s.community!;
   const role = c.role ?? "member";
   const [renaming, setRenaming] = useState<string | null>(null);
+  const [syncing, setSyncing] = useState(false);
   const disconnect = (leave: boolean) =>
     s.ask({
       title: leave ? "Leave community?" : "Disconnect?",
@@ -259,13 +266,26 @@ function StatusCard() {
         <div className="flex items-center gap-1.5 text-xs">
           {c.revoked ? (
             <span className="text-rose-400">Access revoked</span>
+          ) : c.pending ? (
+            <span className="flex items-center gap-1.5 text-sky-400"><Loader2 size={12} className="animate-spin" /> Waiting for approval</span>
           ) : c.lastError ? (
             <span className="flex items-center gap-1.5 text-amber-500" title={c.lastError}><Dot tone="warn" /> Sync issue</span>
           ) : (
             <span className="flex items-center gap-1.5 text-muted"><Dot tone={c.lastSync ? "ok" : "idle"} pulse={!c.lastSync} /> {c.lastSync ? `Synced ${timeAgo(c.lastSync)}` : "Connecting…"}</span>
           )}
         </div>
-        <IconButton icon={RefreshCw} label={tr("Sync now")} size={14} className="h-8 w-8" onClick={() => api.communitySyncNow().then(() => setTimeout(() => s.refreshCommunity(), 800))} />
+        <IconButton
+          icon={RefreshCw}
+          label={tr("Sync now")}
+          size={14}
+          className="h-8 w-8"
+          spinning={syncing}
+          disabled={syncing}
+          onClick={() => {
+            setSyncing(true);
+            api.communitySyncNow().then(() => setTimeout(() => (s.refreshCommunity(), setSyncing(false)), 800), () => setSyncing(false));
+          }}
+        />
         <Popover align="right" width="w-56" trigger={({ toggle }) => <IconButton icon={MoreHorizontal} label="Community options" size={15} className="h-8 w-8" onClick={toggle} />}>
           {(close) => (
             <>
@@ -493,10 +513,12 @@ function MembersTab({ pending, reloadPending }: { pending: CommunityMember[]; re
   const isAdmin = RANK[role] >= 2;
   const [members, setMembers] = useState<CommunityMember[] | null>(null);
   const [bansKey, setBansKey] = useState(0);
-  const loadMembers = () => api.communityMembers().then(setMembers).catch(() => setMembers([]));
+  const [saving, setSaving] = useState<string | null>(null);
+  const loadMembers = () => api.communityMembers().then(setMembers).catch(() => setMembers((m) => m ?? []));
+  // Reload when someone is let in or the community syncs (joins, role changes elsewhere).
   useEffect(() => {
     loadMembers();
-  }, [c.active]);
+  }, [c.active, pending.length, c.lastSync]);
   return (
     <>
       {isAdmin && <JoinRequests pending={pending} reload={reloadPending} />}
@@ -514,12 +536,20 @@ function MembersTab({ pending, reloadPending }: { pending: CommunityMember[]; re
             >
               {canManage ? (
                 <>
+                  {saving === m.uid && <Loader2 size={13} className="animate-spin text-muted" />}
                   <Select
                     value={m.role}
                     className="h-7 text-xs"
+                    disabled={saving === m.uid}
                     onChange={async (e) => {
-                      await s.run(() => api.communitySetRole(m.uid, e.target.value as CommunityRole));
-                      loadMembers();
+                      const role = e.target.value as CommunityRole;
+                      setSaving(m.uid);
+                      // Show the new role right away; the reload confirms it.
+                      setMembers((list) => list?.map((x) => (x.uid === m.uid ? { ...x, role } : x)) ?? list);
+                      const ok = await s.run(() => api.communitySetRole(m.uid, role).then(() => true));
+                      if (ok) s.notify(`${m.name} is now ${ROLES.find(([r]) => r === role)?.[1].toLowerCase() ?? role}`);
+                      await loadMembers();
+                      setSaving(null);
                     }}
                   >
                     {ROLES.filter(([r]) => RANK[r] <= RANK[role]).map(([r, l]) => <option key={r} value={r}>{l}</option>)}
@@ -582,13 +612,19 @@ function MembersTab({ pending, reloadPending }: { pending: CommunityMember[]; re
 
 function JoinRequests({ pending, reload }: { pending: CommunityMember[]; reload: () => void }) {
   const s = useStore();
-  const [require, setRequire] = useState<boolean | null>(null);
+  // undefined while loading; null when the server doesn't support approvals.
+  const [require, setRequire] = useState<boolean | null | undefined>(undefined);
+  const [busy, setBusy] = useState<string | null>(null);
+  const [toggling, setToggling] = useState(false);
   useEffect(() => {
     api.communitySettings().then((r) => setRequire(r.requireApproval)).catch(() => setRequire(null));
   }, []);
+  if (require === undefined) return <div className="shimmer h-20 rounded-2xl" />;
   if (require === null) return null;
   const review = async (m: CommunityMember, approve: boolean) => {
+    setBusy(`${m.uid}:${approve}`);
     const ok = await s.run(() => api.communityReviewJoin(m.uid, approve).then(() => true));
+    setBusy(null);
     if (ok) {
       s.notify(approve ? `${m.name} can now join` : `Request from ${m.name} declined`);
       reload();
@@ -597,10 +633,14 @@ function JoinRequests({ pending, reload }: { pending: CommunityMember[]; reload:
   return (
     <Card title={tr("Join requests")}>
       <Row title="Require approval for new members" desc="Everyone who uses an invite waits until an admin lets them in.">
+        {toggling && <Loader2 size={14} className="animate-spin text-muted" />}
         <Toggle
           checked={require}
+          disabled={toggling}
           onChange={async (v) => {
+            setToggling(true);
             const r = await s.run(() => api.communitySetApproval(v));
+            setToggling(false);
             if (r) setRequire(r.requireApproval);
           }}
         />
@@ -613,8 +653,8 @@ function JoinRequests({ pending, reload }: { pending: CommunityMember[]; reload:
           title={<span className="font-medium">{m.name}</span>}
           meta={`Wants to join as ${m.role} · ${timeAgo(m.createdAt)}`}
         >
-          <Button size="sm" variant="primary" icon={Check} onClick={() => review(m, true)}>Approve</Button>
-          <Button size="sm" variant="ghost" onClick={() => review(m, false)}>Decline</Button>
+          <Button size="sm" variant="primary" icon={Check} loading={busy === `${m.uid}:true`} disabled={!!busy} onClick={() => review(m, true)}>Approve</Button>
+          <Button size="sm" variant="ghost" loading={busy === `${m.uid}:false`} disabled={!!busy} onClick={() => review(m, false)}>Decline</Button>
         </Item>
       ))}
     </Card>
@@ -627,8 +667,10 @@ function Invites({ myRole }: { myRole: CommunityRole }) {
   const [uses, setUses] = useState("5");
   const [hours, setHours] = useState(72);
   const [created, setCreated] = useState<string | null>(null);
-  const [list, setList] = useState<CommunityInvite[]>([]);
-  const load = () => api.communityInvites().then(setList).catch(() => {});
+  const [list, setList] = useState<CommunityInvite[] | null>(null);
+  const [creating, setCreating] = useState(false);
+  const [revoking, setRevoking] = useState<number | null>(null);
+  const load = () => api.communityInvites().then(setList).catch(() => setList((l) => l ?? []));
   useEffect(() => {
     load();
   }, []);
@@ -648,8 +690,11 @@ function Invites({ myRole }: { myRole: CommunityRole }) {
             size="sm"
             variant="primary"
             icon={Link2}
+            loading={creating}
             onClick={async () => {
+              setCreating(true);
               const r = await s.run(() => api.communityCreateInvite(role, Math.max(1, Number(uses) || 1), hours));
+              setCreating(false);
               if (r) {
                 setCreated(r.link);
                 copy(r.link, s.notify, "Invite link copied");
@@ -667,14 +712,28 @@ function Invites({ myRole }: { myRole: CommunityRole }) {
           </div>
         )}
       </Row>
-      {list.map((i) => (
+      {list === null && <div className="shimmer my-2 h-11 rounded-lg" />}
+      {list?.map((i) => (
         <Item
           key={i.id}
           lead={<Link2 size={15} className="shrink-0 text-muted" />}
           title={<span className="capitalize">{i.role} invite</span>}
           meta={`${i.usesLeft} use${i.usesLeft === 1 ? "" : "s"} left · ${i.expiresAt ? `expires ${new Date(i.expiresAt).toLocaleString()}` : "never expires"}`}
         >
-          <IconButton icon={Trash2} label="Revoke invite" size={13} className="h-7 w-7" onClick={async () => { await s.run(() => api.communityRevokeInvite(i.id)); load(); }} />
+          <IconButton
+            icon={revoking === i.id ? Loader2 : Trash2}
+            spinning={revoking === i.id}
+            disabled={revoking === i.id}
+            label="Revoke invite"
+            size={13}
+            className="h-7 w-7"
+            onClick={async () => {
+              setRevoking(i.id);
+              await s.run(() => api.communityRevokeInvite(i.id));
+              await load();
+              setRevoking(null);
+            }}
+          />
         </Item>
       ))}
     </Card>

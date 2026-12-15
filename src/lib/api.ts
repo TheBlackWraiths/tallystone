@@ -150,13 +150,15 @@ export interface ApiStatus { running: boolean; port: number; token: string }
 const call = <T>(cmd: string, args?: Record<string, unknown>) => invoke<T>(cmd, args);
 
 export type CommunityRole = "owner" | "admin" | "member" | "viewer";
-export interface CommunitySummary { id: number; name: string; connected: boolean; revoked: boolean; role: CommunityRole | null; lastError: string | null; boardIds: number[]; sharedWorkspaceIds: number[] }
+export interface CommunitySummary { id: number; name: string; connected: boolean; revoked: boolean; role: CommunityRole | null; lastError: string | null; boardIds: number[]; sharedWorkspaceIds: number[]; pendingRequests?: number; pending?: boolean }
 
 export interface CommunityStatus {
   communities: CommunitySummary[];
   active: number;
   readOnlyBoardIds: number[];
   pending: boolean;
+  /** Join requests waiting for your approval (admins). */
+  pendingRequests?: number;
   connected: boolean;
   revoked: boolean;
   url: string | null;

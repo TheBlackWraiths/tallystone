@@ -4,6 +4,8 @@ import {
   Circle, Clock, Code, Copy, CornerDownRight, Diamond, File, Italic, Link2, List as ListIcon, ListChecks, MessageSquare,
   Paperclip, Pencil, Play, Plus, Repeat, Square, SquareStack, Tag, Timer, Trash2, Users, X, Heading, ListTodo, SlidersHorizontal,
   PanelTop, LayoutTemplate, BellRing, SmilePlus,
+  ImageIcon,
+  ExternalLink,
 } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { api, type CardDetail, type CardPatch, type CardRef, type ChecklistItem, type CustomField, type Label } from "../lib/api";
@@ -17,6 +19,7 @@ import { attachmentUrl, useImage } from "../lib/images";
 import { ActivityItem } from "./ActivityPanel";
 import { PriorityBars, TypingDots } from "./board/CardItem";
 import { Avatar, Button, MemberAvatar, IconButton, Input, MenuItem, MenuSeparator, Popover, Select, Tabs, Textarea } from "./ui";
+import { AttachmentThumb, ImageViewer } from "./ui/ImageViewer";
 import { DateInput } from "./ui/pickers";
 import { t as tr } from "../lib/i18n";
 
@@ -25,6 +28,8 @@ export function CardModal() {
   const id = s.openCardId;
   const canEdit = useCanEdit();
   const [d, setD] = useState<CardDetail | null>(null);
+  /** Index into the card's pictures shown in the full-window viewer. */
+  const [viewing, setViewing] = useState<number | null>(null);
 
   const load = useCallback(async () => {
     if (id === null) return;
@@ -91,7 +96,23 @@ export function CardModal() {
           <div className="h-64" />
         ) : (
           <>
-            <CoverBanner cover={card.cover} />
+            <CoverBanner
+              cover={card.cover}
+              onClick={() => {
+                const i = d.attachments.filter((a) => IMAGE_EXT.test(a.name)).findIndex((a) => card.cover === `image:${a.id}`);
+                if (i >= 0) setViewing(i);
+              }}
+            />
+            {viewing !== null && (
+              <ImageViewer
+                images={d.attachments.filter((a) => IMAGE_EXT.test(a.name))}
+                start={viewing}
+                coverId={card.cover.startsWith("image:") ? Number(card.cover.slice(6)) : null}
+                onClose={() => setViewing(null)}
+                onOpenFile={(id) => s.run(() => api.openAttachment(id))}
+                onMakeCover={canEdit ? (id) => act(() => api.setCardCover(card.id, `image:${id}`)) : undefined}
+              />
+            )}
             <PresenceBanner boardId={board.board.id} cardId={card.id} />
             <div className="flex items-start gap-3 border-b border-line px-6 pb-4 pt-5">
               <button
@@ -221,13 +242,33 @@ export function CardModal() {
                       <p className="text-[13px] text-subtle">No attachments</p>
                     ) : (
                       <div className="space-y-1">
-                        {d.attachments.map((a) => (
-                          <div key={a.id} className="group flex items-center gap-3 rounded-md border border-line px-3 py-2 hover:bg-hover/50">
-                            <File size={16} className="shrink-0 text-muted" />
-                            <button type="button" disabled={false} className="min-w-0 flex-1 text-left" onClick={() => s.run(() => api.openAttachment(a.id))}>
+                        {d.attachments.map((a) => {
+                          const pics = d.attachments.filter((x) => IMAGE_EXT.test(x.name));
+                          const pic = pics.findIndex((x) => x.id === a.id);
+                          const isCover = card.cover === `image:${a.id}`;
+                          const view = () => (pic >= 0 ? setViewing(pic) : s.run(() => api.openAttachment(a.id)));
+                          return (
+                          <div key={a.id} className="anim-drop group flex items-center gap-3 rounded-md border border-line px-2 py-2 transition-colors hover:bg-hover/50">
+                            {pic >= 0 ? (
+                              <button type="button" onClick={view} title="View picture" className="shrink-0 overflow-hidden rounded-md transition-transform hover:scale-[1.04]">
+                                <AttachmentThumb id={a.id} className="h-10 w-14" />
+                              </button>
+                            ) : (
+                              <span className="flex h-10 w-14 shrink-0 items-center justify-center rounded-md bg-hover"><File size={16} className="text-muted" /></span>
+                            )}
+                            <button type="button" className="min-w-0 flex-1 text-left" onClick={view}>
                               <div className="truncate text-[13px] hover:underline">{a.name}</div>
-                              <div className="text-[11px] text-subtle">{formatSize(a.size)} · {timeAgo(a.createdAt)}</div>
+                              <div className="flex items-center gap-1.5 text-[11px] text-subtle">
+                                {formatSize(a.size)} · {timeAgo(a.createdAt)}
+                                {isCover && <span className="inline-flex items-center gap-1 rounded bg-hover px-1.5 text-muted"><ImageIcon size={10} /> Cover</span>}
+                              </div>
                             </button>
+                            {pic >= 0 && !isCover && canEdit && (
+                              <Button size="sm" variant="ghost" className="opacity-0 group-hover:opacity-100" onClick={() => act(() => api.setCardCover(card.id, `image:${a.id}`))}>
+                                Make cover
+                              </Button>
+                            )}
+                            <IconButton icon={ExternalLink} label="Open file" className="h-7 w-7 opacity-0 group-hover:opacity-100" size={14} onClick={() => s.run(() => api.openAttachment(a.id))} />
                             <IconButton
                               icon={Trash2}
                               label="Remove attachment"
@@ -243,7 +284,8 @@ export function CardModal() {
                               }
                             />
                           </div>
-                        ))}
+                          );
+                        })}
                       </div>
                     )}
                   </Section>
@@ -1018,13 +1060,23 @@ function ReminderField({ card, onChange }: { card: { remindAt: number | null; re
   );
 }
 
-const IMAGE_EXT = /\.(png|jpe?g|gif|webp)$/i;
+/** Same list as the app uses to pick a card's cover (commands/board.rs IMAGE_EXT). */
+const IMAGE_EXT = /\.(png|jpe?g|gif|webp|bmp)$/i;
 
-function CoverBanner({ cover }: { cover: string }) {
+function CoverBanner({ cover, onClick }: { cover: string; onClick: () => void }) {
   const img = cover.startsWith("image:") ? Number(cover.slice(6)) : null;
   const src = useImage(img ? () => attachmentUrl(img) : null, cover);
   if (!cover || cover.startsWith("image-uid:")) return null;
-  if (img) return src ? <img src={src} alt="" className="anim-fade h-44 w-full rounded-t-xl object-cover" /> : <div className="shimmer h-44 w-full rounded-t-xl" />;
+  // Like Trello: the whole picture, centred on a dark band; click to view it full size.
+  if (img)
+    return src ? (
+      <button type="button" onClick={onClick} title="View picture" className="group relative flex h-48 w-full items-center justify-center overflow-hidden rounded-t-xl bg-black/30">
+        <img src={src} alt="" aria-hidden className="absolute inset-0 h-full w-full scale-110 object-cover opacity-30 blur-2xl" />
+        <img src={src} alt="" className="anim-fade relative h-full w-auto max-w-full object-contain transition-transform duration-300 group-hover:scale-[1.03]" />
+      </button>
+    ) : (
+      <div className="shimmer h-48 w-full rounded-t-xl" />
+    );
   return <div className={cn("h-16 w-full rounded-t-xl", swatch(cover))} />;
 }
 

@@ -183,7 +183,14 @@ function CardCover({ cover, compact }: { cover: string; compact: boolean }) {
   if (!cover || cover.startsWith("image-uid:")) return null;
   if (img) {
     return src ? (
-      <img src={src} alt="" draggable={false} className={cn("anim-fade w-full rounded-t-[7px] object-cover", compact ? "h-20" : "h-32")} />
+      compact ? (
+        <img src={src} alt="" draggable={false} className="anim-fade h-20 w-full rounded-t-[7px] object-cover" />
+      ) : (
+        // Like Trello: the whole picture at its own shape, up to a sensible height.
+        <div className="flex max-h-56 w-full justify-center overflow-hidden rounded-t-[7px] bg-black/15">
+          <img src={src} alt="" draggable={false} className="anim-fade max-h-56 w-auto max-w-full object-contain" />
+        </div>
+      )
     ) : (
       <div className={cn("shimmer w-full rounded-t-[7px]", compact ? "h-20" : "h-32")} />
     );

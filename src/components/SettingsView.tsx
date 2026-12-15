@@ -113,7 +113,7 @@ export function SettingsView() {
                   <p.icon size={15} strokeWidth={1.8} className="transition-transform group-hover:scale-110" />
                   <span className="flex-1">{p.label}</span>
                   {p.id === "updates" && updateReady && <span className="anim-pulse h-2 w-2 rounded-full bg-accent" />}
-                  {p.id === "community" && s.community?.connected && <span className={cn("h-1.5 w-1.5 rounded-full", s.community.lastError || s.community.revoked ? "bg-amber-500" : "bg-emerald-500")} />}
+                  {p.id === "community" && s.community?.connected && <CommunityNavMark />}
                 </button>
               ))}
             </div>
@@ -162,4 +162,20 @@ function DevPage() {
       </Card>
     </Page>
   );
+}
+
+/** Next to Community in the settings list: join requests waiting, or how syncing is going. */
+function CommunityNavMark() {
+  const c = useStore((s) => s.community);
+  if (!c) return null;
+  const requests = c.communities.reduce((n, x) => n + (x.pendingRequests ?? 0), 0);
+  if (requests > 0) {
+    return (
+      <span key={requests} title={`${requests} join ${requests === 1 ? "request" : "requests"} waiting`} className="anim-pop flex h-4 min-w-4 items-center justify-center rounded-full bg-accent px-1 text-[10px] font-semibold text-accent-fg">
+        {requests}
+      </span>
+    );
+  }
+  const tone = c.revoked ? "bg-rose-500" : c.pending ? "bg-sky-500 anim-pulse" : c.lastError ? "bg-amber-500" : "bg-emerald-500";
+  return <span className={cn("h-1.5 w-1.5 rounded-full", tone)} title={c.pending ? "Waiting for approval" : undefined} />;
 }

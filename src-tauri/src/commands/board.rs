@@ -2,7 +2,7 @@ use crate::db::{self, clean, Db};
 use crate::error::{bad, AppResult};
 use crate::models::*;
 use crate::ops::{self, CardPatch};
-use rusqlite::params;
+use rusqlite::{params, OptionalExtension};
 use tauri::{AppHandle, State};
 use tauri_plugin_opener::OpenerExt;
 
@@ -365,9 +365,18 @@ pub fn add_attachment(app: AppHandle, db: State<'_, Db>, card_id: i64, source: S
         "INSERT INTO attachments (card_id, name, path, size, created_at, blob, mime) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
         params![card_id, name, dest.to_string_lossy(), meta.len() as i64, t, blob, mime],
     )?;
+    let attachment_id = conn.last_insert_rowid();
     db::log(&conn, board_id, Some(card_id), &format!("attached {name}"))?;
+    // Like Trello: the first picture on a card becomes its cover.
+    // By file name, the same rule the card window uses to show pictures.
+    let is_image = IMAGE_EXT.iter().any(|e| name.to_lowercase().ends_with(e));
+    if is_image {
+        conn.execute("UPDATE cards SET cover = ?1, updated_at = ?2 WHERE id = ?3 AND cover = ''", params![format!("image:{attachment_id}"), db::now(), card_id])?;
+    }
     Ok(())
 }
+
+const IMAGE_EXT: [&str; 6] = [".png", ".jpg", ".jpeg", ".gif", ".webp", ".bmp"];
 
 #[tauri::command]
 pub fn open_attachment(app: AppHandle, db: State<'_, Db>, id: i64) -> AppResult<()> {
@@ -399,7 +408,19 @@ pub fn open_attachment(app: AppHandle, db: State<'_, Db>, id: i64) -> AppResult<
 pub fn delete_attachment(db: State<'_, Db>, id: i64) -> AppResult<()> {
     let conn = db.conn()?;
     db::remove_attachment_files(&conn, "a.id = ?1", [id])?;
-    conn.execute("UPDATE cards SET cover = '' WHERE cover = ?1", [format!("image:{id}")])?;
+    let card: Option<i64> = conn.query_row("SELECT card_id FROM cards c JOIN attachments a ON a.card_id = c.id WHERE a.id = ?1 AND c.cover = ?2", params![id, format!("image:{id}")], |r| r.get(0)).optional()?;
     conn.execute("DELETE FROM attachments WHERE id = ?1", [id])?;
+    // The cover was this picture: use the card's next picture, if any.
+    if let Some(card) = card {
+        let next: Option<i64> = conn
+            .query_row(
+                "SELECT id FROM attachments WHERE card_id = ?1 AND (lower(name) GLOB '*.png' OR lower(name) GLOB '*.jpg' OR lower(name) GLOB '*.jpeg' OR lower(name) GLOB '*.gif' OR lower(name) GLOB '*.webp' OR lower(name) GLOB '*.bmp') ORDER BY created_at, id LIMIT 1",
+                [card],
+                |r| r.get(0),
+            )
+            .optional()?;
+        let cover = next.map(|n| format!("image:{n}")).unwrap_or_default();
+        conn.execute("UPDATE cards SET cover = ?1, updated_at = ?2 WHERE id = ?3", params![cover, db::now(), card])?;
+    }
     Ok(())
 }

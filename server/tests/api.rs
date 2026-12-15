@@ -153,6 +153,10 @@ fn board_access_approval_and_log() {
     let p = s.join(&s.invite(&ot, "member"), "Pat");
     assert_eq!(p["pending"], true);
     assert_eq!(s.call("POST", "/api/v1/sync", Some(json!({ "boards": {}, "changes": [] })), Some(&tok(&p))).0, 403, "pending people wait");
+    let os = s.sync(&ot, json!({}), json!([]));
+    assert!(os["pending"].as_array().unwrap().iter().any(|u| u["name"] == "Pat"), "admins see join requests in every sync");
+    assert!(s.sync(&at, json!({}), json!([]))["pending"].is_null(), "members don't");
+    assert_eq!(s.call("GET", "/api/v1/wait?since=0", None, Some(&tok(&p))).0, 200, "pending people can wait to hear they're let in");
     s.call("POST", &format!("/api/v1/pending/{}/approve", p["user"]["uid"].as_str().unwrap()), Some(json!({})), Some(&ot));
     assert_eq!(s.call("POST", "/api/v1/sync", Some(json!({ "boards": {}, "changes": [] })), Some(&tok(&p))).0, 200);
 

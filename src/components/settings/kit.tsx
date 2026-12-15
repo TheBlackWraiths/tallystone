@@ -1,3 +1,4 @@
+import { Loader2 } from "lucide-react";
 import type { LucideIcon } from "lucide-react";
 import type { ReactNode } from "react";
 import { useStore, type Settings } from "../../lib/store";
@@ -73,7 +74,7 @@ export function Tabs<T extends string>({ tabs, value, onChange }: { tabs: { id: 
           )}
         >
           {t.label}
-          {!!t.badge && <span className="rounded-full bg-accent px-1.5 text-[10.5px] font-semibold leading-4 text-white">{t.badge}</span>}
+          {!!t.badge && <span className="rounded-full bg-accent px-1.5 text-[10.5px] font-semibold leading-4 text-accent-fg">{t.badge}</span>}
         </button>
       ))}
     </div>
@@ -83,7 +84,7 @@ export function Tabs<T extends string>({ tabs, value, onChange }: { tabs: { id: 
 /** A row in a list of things (people, boards, invites): leading visual, text, trailing actions. */
 export function Item({ lead, title, meta, children, tone }: { lead?: ReactNode; title: ReactNode; meta?: ReactNode; children?: ReactNode; tone?: "accent" }) {
   return (
-    <div className={cn("flex min-h-[44px] items-center gap-3 border-b border-line py-2 last:border-0", tone === "accent" && "-mx-2 rounded-lg border-0 bg-accent/5 px-2")}>
+    <div className={cn("anim-rise flex min-h-[44px] items-center gap-3 border-b border-line py-2 transition-colors last:border-0", tone === "accent" && "-mx-2 rounded-lg border-0 bg-accent/5 px-2")}>
       {lead}
       <div className="min-w-0 flex-1">
         <div className="truncate text-[13px]">{title}</div>
@@ -99,7 +100,7 @@ export function Notice({ tone = "info", icon: Icon, children, action }: { tone?:
   const c = { info: "border-accent/40 bg-accent/10", warn: "border-amber-500/40 bg-amber-500/10", bad: "border-rose-500/40 bg-rose-500/10" }[tone];
   return (
     <div className={cn("anim-drop flex items-center gap-2.5 rounded-xl border px-3.5 py-2.5 text-[12.5px] leading-5", c)}>
-      {Icon && <Icon size={15} className="shrink-0" />}
+      {Icon && <Icon size={15} className={cn("shrink-0", Icon === Loader2 && "animate-spin")} />}
       <div className="min-w-0 flex-1">{children}</div>
       {action}
     </div>

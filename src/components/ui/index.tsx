@@ -1,7 +1,7 @@
 import { createPortal } from "react-dom";
 import { create } from "zustand";
 import { useStore } from "../../lib/store";
-import { X, type LucideIcon } from "lucide-react";
+import { Loader2, X, type LucideIcon } from "lucide-react";
 import React, {
   forwardRef,
   useEffect,
@@ -27,10 +27,12 @@ const VARIANTS: Record<Variant, string> = {
 
 export const Button = forwardRef<
   HTMLButtonElement,
-  ButtonHTMLAttributes<HTMLButtonElement> & { variant?: Variant; icon?: LucideIcon; size?: "sm" | "md" }
->(({ variant = "secondary", icon: Icon, size = "md", className, children, ...rest }, ref) => (
+  ButtonHTMLAttributes<HTMLButtonElement> & { variant?: Variant; icon?: LucideIcon; size?: "sm" | "md"; loading?: boolean }
+>(({ variant = "secondary", icon: Icon, size = "md", className, children, loading, disabled, ...rest }, ref) => (
   <button
     ref={ref}
+    disabled={disabled || loading}
+    aria-busy={loading || undefined}
     className={cn(
       "inline-flex items-center justify-center gap-1.5 rounded-lg font-medium transition-colors disabled:opacity-40 disabled:pointer-events-none outline-none focus-visible:ring-2 focus-visible:ring-line-strong",
       size === "sm" ? "h-7 px-2.5 text-xs" : "h-8 px-3 text-[13px]",
@@ -39,15 +41,15 @@ export const Button = forwardRef<
     )}
     {...rest}
   >
-    {Icon && <Icon size={size === "sm" ? 14 : 15} strokeWidth={2} />}
+    {loading ? <Loader2 size={size === "sm" ? 14 : 15} strokeWidth={2} className="animate-spin" /> : Icon && <Icon size={size === "sm" ? 14 : 15} strokeWidth={2} />}
     {children}
   </button>
 ));
 
 export const IconButton = forwardRef<
   HTMLButtonElement,
-  ButtonHTMLAttributes<HTMLButtonElement> & { icon: LucideIcon; label: string; active?: boolean; size?: number }
->(({ icon: Icon, label, active, size = 16, className, ...rest }, ref) => (
+  ButtonHTMLAttributes<HTMLButtonElement> & { icon: LucideIcon; label: string; active?: boolean; size?: number; spinning?: boolean }
+>(({ icon: Icon, label, active, size = 16, className, spinning, ...rest }, ref) => (
   <button
     ref={ref}
     title={label}
@@ -59,7 +61,7 @@ export const IconButton = forwardRef<
     )}
     {...rest}
   >
-    <Icon size={size} strokeWidth={1.75} />
+    <Icon size={size} strokeWidth={1.75} className={spinning ? "animate-spin" : undefined} />
   </button>
 ));
 
@@ -593,7 +595,7 @@ export function Avatar({ name, color, size = 22, className, title, src }: { name
         title={title ?? name}
         draggable={false}
         style={{ width: size, height: size }}
-        className={cn("inline-block shrink-0 rounded-full object-cover ring-2 ring-panel", className)}
+        className={cn("inline-block shrink-0 rounded-full bg-card object-cover ring-2 ring-panel", className)}
       />
     );
   }

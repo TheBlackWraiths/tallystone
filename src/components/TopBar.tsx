@@ -3,6 +3,7 @@ import {
   Cloud, CloudOff, Activity, Archive, Bell, CalendarDays, Check, Copy, Download, FileSpreadsheet, Filter, GanttChart, Keyboard, Kanban,
   LayoutDashboard, LayoutTemplate, List as ListIcon, MoreHorizontal, Redo2, RotateCcw, Search, Settings2, Square, Star, Table2,
   Timer, Trash2, Undo2, Users, Workflow, X, Zap,
+  Loader2,
 } from "lucide-react";
 import { useEffect, useState } from "react";
 import { api, type AccessRole, type BoardViewKind, type Card, type CommunityMember, type List } from "../lib/api";
@@ -84,7 +85,7 @@ export function TopBar() {
         <div className="relative">
           <IconButton icon={Bell} label={tr("Inbox")} active={s.view === "inbox"} onClick={() => s.setView("inbox")} />
           {s.unread > 0 && (
-            <span className="pointer-events-none absolute right-1 top-1 flex h-3.5 min-w-3.5 items-center justify-center rounded-full bg-accent px-0.5 text-[9px] font-bold text-app">
+            <span className="pointer-events-none absolute right-1 top-1 flex h-3.5 min-w-3.5 items-center justify-center rounded-full bg-accent px-0.5 text-[9px] font-bold text-accent-fg">
               {s.unread > 9 ? "9+" : s.unread}
             </span>
           )}
@@ -221,10 +222,10 @@ export function BoardToolbar() {
       {shared && (
         <button
           onClick={() => s.setView("settings")}
-          title={s.community?.lastError ? `Sync issue: ${s.community.lastError}` : `Synced with ${s.community?.communityName ?? "community"}`}
+          title={s.community?.pending ? "Waiting for an admin to approve your request" : s.community?.lastError ? `Sync issue: ${s.community.lastError}` : `Synced with ${s.community?.communityName ?? "community"}`}
           className="mr-1 inline-flex h-7 items-center gap-1.5 rounded-md border border-line px-2 text-xs text-muted hover:bg-hover hover:text-fg"
         >
-          {s.community?.lastError ? <CloudOff size={13} className="text-amber-500" /> : <Cloud size={13} />}
+          {s.community?.pending ? <Loader2 size={13} className="animate-spin text-sky-400" /> : s.community?.lastError ? <CloudOff size={13} className="text-amber-500" /> : <Cloud size={13} />}
           {tr("Shared")}
         </button>
       )}

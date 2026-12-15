@@ -570,7 +570,7 @@ CREATE INDEX IF NOT EXISTS idx_deliveries_hook ON webhook_deliveries(webhook_id,
 UPDATE settings SET value = 'dark' WHERE key = 'theme' AND value = 'slate';
 "#;
 
-pub const SCHEMA_VERSION: i64 = 5;
+pub const SCHEMA_VERSION: i64 = 6;
 
 pub fn open(path: &Path) -> AppResult<Connection> {
     let conn = Connection::open(path)?;
@@ -629,6 +629,24 @@ pub fn migrate(conn: &Connection) -> AppResult<()> {
         tx.commit()?;
     }
     repair_v5(conn)?;
+    if version < 6 {
+        // Cards gained automatic picture covers: give existing cards with pictures
+        // and no cover their first picture, as new uploads now do.
+        let tx = conn.unchecked_transaction()?;
+        tx.execute_batch(
+            "UPDATE cards SET cover = 'image:' || (
+                SELECT a.id FROM attachments a WHERE a.card_id = cards.id AND (
+                    lower(a.name) GLOB '*.png' OR lower(a.name) GLOB '*.jpg' OR lower(a.name) GLOB '*.jpeg'
+                    OR lower(a.name) GLOB '*.gif' OR lower(a.name) GLOB '*.webp' OR lower(a.name) GLOB '*.bmp')
+                ORDER BY a.created_at, a.id LIMIT 1)
+             WHERE cover = '' AND EXISTS (
+                SELECT 1 FROM attachments a WHERE a.card_id = cards.id AND (
+                    lower(a.name) GLOB '*.png' OR lower(a.name) GLOB '*.jpg' OR lower(a.name) GLOB '*.jpeg'
+                    OR lower(a.name) GLOB '*.gif' OR lower(a.name) GLOB '*.webp' OR lower(a.name) GLOB '*.bmp'));
+             PRAGMA user_version = 6;",
+        )?;
+        tx.commit()?;
+    }
     // First run: add the welcome workspace once the schema is complete.
     if version < 1 {
         seed(conn)?;

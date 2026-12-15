@@ -17,6 +17,7 @@
   --c-primary-fg: #111111;
   --c-overlay: rgb(0 0 0 / 0.6);
   --c-accent: #e5e5e5;
+  --c-accent-fg: #111111;
   --c-board: transparent;
   color-scheme: dark;
 }
@@ -51,6 +52,7 @@
   --color-primary-fg: var(--c-primary-fg);
   --color-overlay: var(--c-overlay);
   --color-accent: var(--c-accent);
+  --color-accent-fg: var(--c-accent-fg);
   --font-sans: "Geist Variable", "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif;
 }
 
@@ -113,6 +115,7 @@ button {
 @keyframes pop { 0% { transform: scale(0.6); opacity: 0 } 70% { transform: scale(1.12) } 100% { transform: scale(1); opacity: 1 } }
 @keyframes slide-in-right { from { opacity: 0; transform: translateX(16px) } to { opacity: 1; transform: none } }
 @keyframes shake { 0%, 100% { transform: none } 20% { transform: translateX(-4px) } 40% { transform: translateX(4px) } 60% { transform: translateX(-3px) } 80% { transform: translateX(2px) } }
+@keyframes picker-in { from { opacity: 0; translate: 0 -4px; } }
 @keyframes pulse-ring { 0% { box-shadow: 0 0 0 0 color-mix(in srgb, var(--c-accent) 55%, transparent) } 100% { box-shadow: 0 0 0 8px transparent } }
 @keyframes shimmer { from { background-position: -200% 0 } to { background-position: 200% 0 } }
 @keyframes travel { 0% { left: -30%; } 100% { left: 100%; } }
@@ -230,12 +233,10 @@ html.theme-fade, html.theme-fade * { transition: background-color 0.25s ease, bo
     color: var(--c-fg);
     box-shadow: 0 12px 32px rgb(0 0 0 / 0.28);
     font-size: 13px;
-    opacity: 0;
-    translate: 0 -4px;
-    transition: opacity 0.14s, translate 0.18s var(--ease-out), overlay 0.18s allow-discrete, display 0.18s allow-discrete;
+    /* A keyframe fade, not opacity + :popover-open: the release minifier drops
+       ::picker(select):popover-open, which left the open menu invisible. */
+    animation: picker-in 0.16s var(--ease-out);
   }
-  ::picker(select):popover-open { opacity: 1; translate: 0; }
-  @starting-style { ::picker(select):popover-open { opacity: 0; translate: 0 -4px; } }
   option {
     display: flex;
     align-items: center;

@@ -103,7 +103,7 @@ function NewServerBoard({ teams }: { teams: CommunityTeam[] }) {
             </div>
           ))}
         <div className="flex justify-end">
-          <Button variant="primary" icon={LayoutGrid} disabled={busy || !name.trim() || (access === "restricted" && chosen.length === 0)} onClick={create}>
+          <Button variant="primary" icon={LayoutGrid} loading={busy} disabled={!name.trim() || (access === "restricted" && chosen.length === 0)} onClick={create}>
             Create board
           </Button>
         </div>
@@ -186,9 +186,11 @@ function TeamModal({ team, people, onClose, onSaved }: { team: CommunityTeam | n
   const [color, setColor] = useState(team?.color ?? "sky");
   const [members, setMembers] = useState<Set<string>>(new Set(team?.members ?? []));
   const [q, setQ] = useState("");
+  const [saving, setSaving] = useState(false);
   const shown = people.filter((p) => p.name.toLowerCase().includes(q.trim().toLowerCase()));
   const save = async () => {
     const body = { name: name.trim(), color, members: [...members] };
+    setSaving(true);
     try {
       const r = team
         ? await api.communityExtra<{ teams: CommunityTeam[] }>("PATCH", `/api/v1/teams/${team.uid}`, body)
@@ -198,6 +200,7 @@ function TeamModal({ team, people, onClose, onSaved }: { team: CommunityTeam | n
     } catch (e) {
       s.notify(errMsg(e));
     }
+    setSaving(false);
   };
   return (
     <Modal
@@ -205,7 +208,7 @@ function TeamModal({ team, people, onClose, onSaved }: { team: CommunityTeam | n
       onClose={onClose}
       title={team ? `Edit ${team.name}` : "New team"}
       width="max-w-md"
-      footer={<><Button variant="ghost" onClick={onClose}>Cancel</Button><Button variant="primary" disabled={!name.trim()} onClick={save}>{team ? "Save" : "Create team"}</Button></>}
+      footer={<><Button variant="ghost" onClick={onClose}>Cancel</Button><Button variant="primary" loading={saving} disabled={!name.trim()} onClick={save}>{team ? "Save" : "Create team"}</Button></>}
     >
       <div className="space-y-4 p-5">
         <div className="flex items-center gap-2">
