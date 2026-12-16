@@ -118,22 +118,70 @@ pub fn configure(data_dir: &Path, p: &ConfigPatch) -> Result<(), String> {
     Ok(())
 }
 
-/// Replace the live database's contents with a backup, in one step. Every
-/// item gets a new revision so all apps pull the restored state.
+/// Replace the live database's contents with a backup, in one step.
+///
+/// Apps only take items with a higher revision and a newer time than their own
+/// copy, so everything the restore changes gets both. The copy is prepared in a
+/// separate file first: the live database is never half restored.
 fn restore(conn: &Connection, data_dir: &Path, name: &str) -> Result<(), String> {
-    let old_rev: i64 = store::meta(conn, "rev").and_then(|v| v.parse().ok()).unwrap_or(0);
-    // A second connection does the copy; the caller holds the server's lock, so
-    // nothing else writes meanwhile, and `conn` sees the new contents afterwards.
-    let mut dst = Connection::open(data_dir.join("community.db")).map_err(|e| e.to_string())?;
-    dst.busy_timeout(std::time::Duration::from_secs(10)).map_err(|e| e.to_string())?;
-    dst.restore(rusqlite::DatabaseName::Main, backups_dir(data_dir).join(name), None::<fn(rusqlite::backup::Progress)>)
-        .map_err(|e| format!("Couldn't restore {name}: {e}"))?;
-    drop(dst);
-    let restored: i64 = store::meta(conn, "rev").and_then(|v| v.parse().ok()).unwrap_or(0);
-    let rev = old_rev.max(restored) + 1;
-    conn.execute("UPDATE entities SET rev = ?1", [rev]).map_err(|e| e.to_string())?;
-    store::set_meta(conn, "rev", &rev.to_string()).map_err(|e| e.to_string())?;
-    Ok(())
+    let tmp = data_dir.join("restore-tmp");
+    let _ = std::fs::remove_dir_all(&tmp);
+    let result = prepare_restore(data_dir, &tmp, name).and_then(|_| {
+        // A second connection does the copy; the caller holds the server's lock, so
+        // nothing else writes meanwhile, and `conn` sees the new contents afterwards.
+        let mut dst = Connection::open(data_dir.join("community.db")).map_err(|e| e.to_string())?;
+        dst.busy_timeout(std::time::Duration::from_secs(10)).map_err(|e| e.to_string())?;
+        dst.restore(rusqlite::MAIN_DB, tmp.join("community.db"), None::<fn(rusqlite::backup::Progress)>)
+            .map_err(|e| format!("Couldn't restore {name}: {e}"))
+    });
+    let _ = std::fs::remove_dir_all(&tmp);
+    result?;
+    store::meta(conn, "rev").map(|_| ()).ok_or_else(|| format!("{name} was restored but can't be read"))
+}
+
+/// Copy the backup to `tmp` and adjust it so every app picks up the differences
+/// from the live database.
+fn prepare_restore(data_dir: &Path, tmp: &Path, name: &str) -> Result<(), String> {
+    let fail = |e: rusqlite::Error| format!("Couldn't restore {name}: {e}");
+    std::fs::create_dir_all(tmp).map_err(|e| e.to_string())?;
+    std::fs::copy(backups_dir(data_dir).join(name), tmp.join("community.db")).map_err(|e| e.to_string())?;
+    // Opening also brings a backup from an older version up to date.
+    let new = store::open(tmp).map_err(fail)?;
+    new.execute("ATTACH DATABASE ?1 AS live", [data_dir.join("community.db").to_string_lossy().to_string()]).map_err(fail)?;
+    let tx = new.unchecked_transaction().map_err(fail)?;
+    // Boards shared after the backup stop being shared (members keep their copy).
+    // Other items added since are deleted for everyone.
+    tx.execute_batch(
+        "INSERT INTO main.boards (uid, name, created_by, created_at, deleted)
+           SELECT uid, name, created_by, created_at, 1 FROM live.boards WHERE uid NOT IN (SELECT uid FROM main.boards);
+         INSERT INTO main.entities (kind, uid, board_uid, data, updated_at, rev, deleted, created_by, updated_by)
+           SELECT l.kind, l.uid, l.board_uid, '{}', l.updated_at, 0, 1, l.created_by, l.updated_by FROM live.entities l
+           WHERE NOT EXISTS (SELECT 1 FROM main.entities e WHERE e.kind = l.kind AND e.uid = l.uid)
+             AND (l.kind = 'board' OR l.board_uid IN (SELECT uid FROM main.boards WHERE deleted = 0));
+         INSERT OR IGNORE INTO main.files SELECT * FROM live.files;
+         INSERT OR REPLACE INTO main.meta SELECT key, value FROM live.meta WHERE key IN ('storageLimitGb', 'backupsCleaned');
+         CREATE TEMP TABLE changed AS
+           SELECT e.kind AS kind, e.uid AS uid, COALESCE(l.updated_at, 0) AS live_at
+           FROM main.entities e LEFT JOIN live.entities l ON l.kind = e.kind AND l.uid = e.uid
+           WHERE l.uid IS NULL OR l.rev != e.rev OR l.updated_at != e.updated_at OR l.deleted != e.deleted OR l.data != e.data
+           ORDER BY e.rev;",
+    )
+    .map_err(fail)?;
+    let live_rev: i64 = tx
+        .query_row("SELECT COALESCE((SELECT CAST(value AS INTEGER) FROM live.meta WHERE key = 'rev'), 0)", [], |r| r.get(0))
+        .map_err(fail)?;
+    let base = live_rev.max(store::meta(&tx, "rev").and_then(|v| v.parse().ok()).unwrap_or(0));
+    let n = tx
+        .execute(
+            "UPDATE main.entities SET rev = ?1 + c.rowid, updated_at = MAX(?2, c.live_at + 1, main.entities.updated_at)
+             FROM temp.changed c WHERE c.kind = main.entities.kind AND c.uid = main.entities.uid",
+            [base, store::now()],
+        )
+        .map_err(fail)?;
+    store::set_meta(&tx, "rev", &(base + n as i64 + 1).to_string()).map_err(fail)?;
+    tx.commit().map_err(fail)?;
+    // Back to a single file, so the copy into the live database is complete.
+    new.execute_batch("DETACH DATABASE live; PRAGMA journal_mode = DELETE;").map_err(fail)
 }
 
 pub fn backups_dir(data_dir: &Path) -> PathBuf {
@@ -277,6 +325,7 @@ fn overview(ctx: &Ctx, conn: &Connection) -> Value {
             "requireApproval": flag(conn, "requireApproval", false),
             "autoBackup": c.auto_backup,
             "keepBackups": c.keep_backups,
+            "storageLimitGb": store::storage_limit_gb(conn),
         },
         "update": UPDATE.lock().ok().and_then(|u| u.clone()),
         "backups": backups,
@@ -317,6 +366,10 @@ pub(crate) fn route(ctx: &Ctx, conn: &Connection, req: &Request, method: &Method
             if let Some(n) = r["keepBackups"].as_u64() {
                 store::set_meta(conn, "backup.keep", &n.clamp(1, 100).to_string()).map_err(db)?;
                 changed.push("keepBackups");
+            }
+            if let Some(n) = r["storageLimitGb"].as_u64() {
+                store::set_meta(conn, "storageLimitGb", &n.clamp(1, 100_000).to_string()).map_err(db)?;
+                changed.push("storageLimitGb");
             }
             if !r["port"].is_null() && r.get("port").is_some() {
                 let p = r["port"].as_u64().filter(|p| (1..=65535).contains(p)).ok_or_else(|| err(400, "Port must be between 1 and 65535"))?;

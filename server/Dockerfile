@@ -4,6 +4,7 @@
 FROM rust:1-slim AS build
 WORKDIR /src
 COPY Cargo.toml Cargo.lock* ./
+COPY vendor ./vendor
 COPY src ./src
 RUN cargo build --release
 

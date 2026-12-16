@@ -95,7 +95,9 @@ The person who joins with the first (owner) invite becomes the community's **own
 - **Backups**: the server makes a copy of the whole community once a day and keeps the last 7 (change the number, or turn daily backups off). **Back up now** makes one by hand; those are never deleted automatically. Each backup can be downloaded to your computer, restored or deleted. Restoring first saves the current state as a new backup, so you can undo it.
 - **Data**: counts of members, shared boards, cards, comments and invites; how much space the database, attachments and backups take; **Compact** to reclaim free space; the data folder's location; and **Export everything** as one JSON file (members, boards, lists, cards and comments, without access tokens).
 
-Backups are plain SQLite files in the `backups` folder inside the data folder, named `community-<date>-<time>.db`. To move a community to another computer, stop the server and copy its whole data folder.
+Backups are plain SQLite files in the `backups` folder inside the data folder, named `community-<date>-<time>.db`. To move a community to another computer, stop the server and copy its whole data folder. Backups don't contain shared files or the email password (that's in `smtp.secret` in the data folder).
+
+**Storage limit.** The database and shared files can use up to 20 GB, and one member's files up to a quarter of that. The owner can change the limit in **Settings → Community → Server**.
 
 Changes made from the panel are written to the moderation log.
 
@@ -179,7 +181,7 @@ All endpoints are JSON under `/api/v1`. Authenticated endpoints need `Authorizat
 | GET | `/boards` | Shared boards |
 | POST | `/sync` | `{ boards: { uid: sinceRev }, changes: [...] }` → results, new changes, cursors |
 | PATCH | `/community` | Rename (owner) |
-| GET / PATCH | `/server` | Owner panel: overview / settings (`name`, `autoUpdate`, `peer`, `ipLookup`, `port`, `publicUrl`, `requireApproval`, `autoBackup`, `keepBackups`) |
+| GET / PATCH | `/server` | Owner panel: overview / settings (`name`, `autoUpdate`, `peer`, `ipLookup`, `port`, `publicUrl`, `requireApproval`, `autoBackup`, `keepBackups`, `storageLimitGb`) |
 | POST | `/server/restart`, `/server/update-check` | Standalone server only (owner) |
 | POST | `/server/backups` | Make a backup now (owner) |
 | GET / DELETE | `/server/backups/{name}` | Download (base64) / delete a backup (owner) |

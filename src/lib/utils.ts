@@ -200,3 +200,13 @@ export function formatClock(sec: number) {
   const r = s % 60;
   return h ? `${h}:${pad(m)}:${pad(r)}` : `${pad(m)}:${pad(r)}`;
 }
+
+/** True for plain http:// addresses outside this computer and the local network. */
+export function isExposed(url: string): boolean {
+  const host = /^\s*http:\/\/(\[[^\]]+\]|[^/:?#\s]+)/i.exec(url)?.[1]?.toLowerCase();
+  if (!host) return false;
+  if (host === "localhost" || /\.(localhost|local|lan|home|internal)$/.test(host)) return false;
+  if (/^(127|10)\.|^192\.168\.|^169\.254\.|^172\.(1[6-9]|2\d|3[01])\./.test(host) && /^[\d.]+$/.test(host)) return false;
+  if (host.startsWith("[")) return !/^\[(::1\]|f[cd]|fe80:)/.test(host);
+  return host.includes("."); // single names only exist on a local network
+}

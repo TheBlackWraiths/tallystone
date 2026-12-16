@@ -23,7 +23,7 @@ import {
 } from "lucide-react";
 import { memo } from "react";
 import { api, type Card, type Label, type List } from "../../lib/api";
-import { useStore } from "../../lib/store";
+import { canEditBoard, useStore } from "../../lib/store";
 import { cn, DUE_STYLES, dueState, formatDue, formatMinutes, labelColor, PRIORITIES, swatch, todayStr } from "../../lib/utils";
 import { attachmentUrl, useImage } from "../../lib/images";
 import { AvatarStack, MemberAvatar, useContextMenu, type CtxItem } from "../ui";
@@ -65,7 +65,7 @@ export function cardMenuItems(card: Card, lists: List[]): CtxItem[] {
   };
   const others = lists.filter((l) => l.id !== card.listId);
   const me = s.currentMemberId;
-  const canEdit = s.board?.members.find((m) => m.member.id === me)?.role !== "viewer";
+  const canEdit = canEditBoard(s);
   const open: CtxItem = { label: "Open card", icon: ExternalLink, onClick: () => s.set({ openCardId: card.id }), hint: "Enter" };
   if (!canEdit) return [open];
   return [

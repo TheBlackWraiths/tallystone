@@ -72,6 +72,18 @@ CREATE TABLE IF NOT EXISTS board_members (
   role TEXT NOT NULL,
   PRIMARY KEY (board_uid, user_uid)
 );
+CREATE TABLE IF NOT EXISTS phone_tokens (
+  token_hash TEXT PRIMARY KEY,
+  user_uid TEXT NOT NULL,
+  -- 1 = one-time code from a phone link, 0 = a signed-in phone
+  is_code INTEGER NOT NULL,
+  expires_at INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS files (
+  hash TEXT PRIMARY KEY,
+  size INTEGER NOT NULL,
+  user_uid TEXT
+);
 CREATE TABLE IF NOT EXISTS mod_log (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   actor_uid TEXT,
@@ -131,6 +143,7 @@ pub fn open(dir: &Path) -> rusqlite::Result<Connection> {
         ("status", "ALTER TABLE users ADD COLUMN status TEXT NOT NULL DEFAULT 'active'"),
         ("email", "ALTER TABLE users ADD COLUMN email TEXT NOT NULL DEFAULT ''"),
         ("feed_token", "ALTER TABLE users ADD COLUMN feed_token TEXT"),
+        ("invite_id", "ALTER TABLE users ADD COLUMN invite_id INTEGER"),
     ] {
         if !cols.iter().any(|c| c == col) {
             conn.execute_batch(ddl)?;
@@ -147,7 +160,211 @@ pub fn open(dir: &Path) -> rusqlite::Result<Connection> {
             conn.execute_batch(&format!("ALTER TABLE boards ADD COLUMN {col} TEXT NOT NULL DEFAULT ''"))?;
         }
     }
+    spread_revs(&conn)?;
+    protect(&conn, dir)?;
+    count_files(&conn, dir)?;
     Ok(conn)
+}
+
+/// Keep other accounts on this computer out of the data folder, and move the email
+/// password out of the database: it doesn't belong in backups.
+fn protect(conn: &Connection, dir: &Path) -> rusqlite::Result<()> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700));
+    }
+    if let Some(pass) = meta(conn, "smtpPass") {
+        if !pass.is_empty() && !dir.join(SMTP_SECRET).exists() && save_secret(dir, &pass).is_err() {
+            return Ok(()); // keep it where it is rather than lose it
+        }
+        forget_smtp_pass(conn)?;
+        let _ = conn.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(()));
+    }
+    if meta(conn, "backupsCleaned").is_none() {
+        for e in std::fs::read_dir(dir.join("backups")).into_iter().flatten().flatten() {
+            if e.path().extension().is_some_and(|x| x == "db") {
+                let _ = clean_backup(&e.path());
+            }
+        }
+        set_meta(conn, "backupsCleaned", "1")?;
+    }
+    Ok(())
+}
+
+/// Delete the password so it can't be read back from unused parts of the file.
+fn forget_smtp_pass(conn: &Connection) -> rusqlite::Result<()> {
+    conn.query_row("PRAGMA secure_delete = ON", [], |_| Ok(()))?;
+    conn.execute("DELETE FROM meta WHERE key = 'smtpPass'", [])?;
+    Ok(())
+}
+
+fn clean_backup(path: &Path) -> rusqlite::Result<()> {
+    let modified = std::fs::metadata(path).and_then(|m| m.modified()).ok();
+    let conn = Connection::open(path)?;
+    if meta(&conn, "smtpPass").is_none() {
+        return Ok(());
+    }
+    forget_smtp_pass(&conn)?;
+    drop(conn);
+    // The panel shows when a backup was made.
+    if let (Some(t), Ok(f)) = (modified, std::fs::OpenOptions::new().write(true).open(path)) {
+        let _ = f.set_modified(t);
+    }
+    Ok(())
+}
+
+const SMTP_SECRET: &str = "smtp.secret";
+
+fn save_secret(dir: &Path, pass: &str) -> std::io::Result<()> {
+    let path = dir.join(SMTP_SECRET);
+    if pass.is_empty() {
+        return match std::fs::remove_file(&path) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e),
+            _ => Ok(()),
+        };
+    }
+    let mut o = std::fs::OpenOptions::new();
+    o.write(true).create(true).truncate(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        o.mode(0o600);
+    }
+    std::io::Write::write_all(&mut o.open(&path)?, pass.as_bytes())
+}
+
+fn data_dir(conn: &Connection) -> Option<std::path::PathBuf> {
+    Path::new(conn.path()?).parent().map(Path::to_path_buf)
+}
+
+pub fn smtp_pass(conn: &Connection) -> Option<String> {
+    std::fs::read_to_string(data_dir(conn)?.join(SMTP_SECRET)).ok().filter(|p| !p.is_empty())
+}
+
+pub fn set_smtp_pass(conn: &Connection, pass: &str) -> rusqlite::Result<()> {
+    let dir = data_dir(conn).ok_or(rusqlite::Error::InvalidQuery)?;
+    save_secret(&dir, pass).map_err(|e| rusqlite::Error::ToSqlConversionFailure(Box::new(e)))
+}
+
+// ---------------------------------------------------------------------------
+// Storage limit
+
+pub const FULL: &str = "The community server is out of storage. Its owner can raise the limit in the server panel.";
+const GB: i64 = 1024 * 1024 * 1024;
+const DEFAULT_LIMIT_GB: i64 = 20;
+
+/// Note files stored before sizes were tracked. A server that already holds more than
+/// the default limit starts with room to spare.
+fn count_files(conn: &Connection, dir: &Path) -> rusqlite::Result<()> {
+    let tx = conn.unchecked_transaction()?;
+    for e in std::fs::read_dir(dir.join("blobs")).into_iter().flatten().flatten() {
+        let name = e.file_name().to_string_lossy().to_string();
+        if name.len() == 64 {
+            let size = e.metadata().map(|m| m.len() as i64).unwrap_or(0);
+            tx.execute("INSERT OR IGNORE INTO files (hash, size) VALUES (?1, ?2)", params![name, size])?;
+        }
+    }
+    if meta(&tx, "storageLimitGb").is_none() {
+        let gb = DEFAULT_LIMIT_GB.max(storage_used(&tx) * 3 / 2 / GB + 1);
+        set_meta(&tx, "storageLimitGb", &gb.to_string())?;
+    }
+    tx.commit()
+}
+
+pub fn storage_limit_gb(conn: &Connection) -> i64 {
+    meta(conn, "storageLimitGb").and_then(|v| v.parse().ok()).unwrap_or(DEFAULT_LIMIT_GB)
+}
+
+/// Database and shared files (backups aren't counted; their number is limited).
+fn storage_used(conn: &Connection) -> i64 {
+    let one = |sql: &str| conn.query_row(sql, [], |r| r.get::<_, i64>(0)).unwrap_or(0);
+    one("PRAGMA page_count") * one("PRAGMA page_size") + one("SELECT COALESCE(SUM(size), 0) FROM files")
+}
+
+pub fn storage_full(conn: &Connection, extra: i64) -> bool {
+    storage_used(conn) + extra > storage_limit_gb(conn).saturating_mul(GB)
+}
+
+/// Make room for an upload. One member can use up to a quarter of the space.
+pub fn reserve_file(conn: &Connection, user: &User, hash: &str, size: i64) -> Result<(), String> {
+    if storage_full(conn, size) {
+        return Err(FULL.into());
+    }
+    let mine: i64 = conn.query_row("SELECT COALESCE(SUM(size), 0) FROM files WHERE user_uid = ?1", [&user.uid], |r| r.get(0)).unwrap_or(0);
+    if role_rank(&user.role) < 2 && mine + size > storage_limit_gb(conn).saturating_mul(GB) / 4 {
+        return Err("You've used your share of this server's file storage. Its owner can raise the limit in the server panel.".into());
+    }
+    conn.execute("INSERT OR IGNORE INTO files (hash, size, user_uid) VALUES (?1, ?2, ?3)", params![hash, size, user.uid]).map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+// ---------------------------------------------------------------------------
+// Phone sign-ins: a link carries a one-time code, which the phone swaps for a token
+// that only works for the phone page.
+
+pub const PHONE_PREFIX: &str = "tp_";
+const CODE_LIFE: i64 = 10 * 60_000;
+const PHONE_LIFE: i64 = 90 * 86_400_000;
+
+fn add_phone_token(conn: &Connection, secret: &str, uid: &str, is_code: bool) -> rusqlite::Result<()> {
+    conn.execute("DELETE FROM phone_tokens WHERE expires_at < ?1", [now()])?;
+    conn.execute(
+        "INSERT INTO phone_tokens (token_hash, user_uid, is_code, expires_at) VALUES (?1, ?2, ?3, ?4)",
+        params![hash(secret), uid, is_code, now() + if is_code { CODE_LIFE } else { PHONE_LIFE }],
+    )?;
+    Ok(())
+}
+
+pub fn create_phone_code(conn: &Connection, uid: &str) -> rusqlite::Result<String> {
+    let code = random_hex(20);
+    add_phone_token(conn, &code, uid, true)?;
+    Ok(code)
+}
+
+pub fn redeem_phone_code(conn: &Connection, code: &str) -> rusqlite::Result<Option<String>> {
+    let uid: Option<String> = conn
+        .query_row("DELETE FROM phone_tokens WHERE token_hash = ?1 AND is_code = 1 AND expires_at > ?2 RETURNING user_uid", params![hash(code), now()], |r| r.get(0))
+        .optional()?;
+    let Some(uid) = uid else { return Ok(None) };
+    let token = format!("{PHONE_PREFIX}{}", random_hex(32));
+    add_phone_token(conn, &token, &uid, false)?;
+    Ok(Some(token))
+}
+
+pub fn user_by_phone_token(conn: &Connection, token: &str) -> Option<User> {
+    // Phones stay signed in while they're used.
+    let uid: String = conn
+        .query_row(
+            "UPDATE phone_tokens SET expires_at = ?2 WHERE token_hash = ?1 AND is_code = 0 AND expires_at > ?3 RETURNING user_uid",
+            params![hash(token), now() + PHONE_LIFE, now()],
+            |r| r.get(0),
+        )
+        .optional()
+        .ok()
+        .flatten()?;
+    user(conn, &uid)
+}
+
+/// Restoring a backup used to give every item the same revision, so apps missed
+/// everything past the first page (`PULL_LIMIT`). Give such items their own again.
+fn spread_revs(conn: &Connection) -> rusqlite::Result<()> {
+    let tx = conn.unchecked_transaction()?;
+    tx.execute_batch(
+        "DROP TABLE IF EXISTS temp.same_rev;
+         CREATE TEMP TABLE same_rev AS SELECT kind, uid FROM entities
+           WHERE rev IN (SELECT rev FROM entities GROUP BY rev HAVING COUNT(*) > 1) ORDER BY rev;",
+    )?;
+    let base = meta(&tx, "rev").and_then(|v| v.parse::<i64>().ok()).unwrap_or(0);
+    let n = tx.execute(
+        "UPDATE entities SET rev = ?1 + s.rowid FROM temp.same_rev s WHERE s.kind = entities.kind AND s.uid = entities.uid",
+        [base],
+    )?;
+    if n > 0 {
+        set_meta(&tx, "rev", &(base + n as i64).to_string())?;
+    }
+    tx.execute_batch("DROP TABLE temp.same_rev;")?;
+    tx.commit()
 }
 
 pub const MAX_AVATAR_BYTES: usize = 300 * 1024;
@@ -261,6 +478,14 @@ pub fn user_by_token(conn: &Connection, token: &str) -> Option<User> {
     Some(u)
 }
 
+/// Whether a token belongs to an active member.
+pub fn active_token(conn: &Connection, token: &str) -> bool {
+    if token.starts_with(PHONE_PREFIX) {
+        return user_by_phone_token(conn, token).is_some_and(|u| u.status == "active");
+    }
+    conn.query_row("SELECT COUNT(*) > 0 FROM users WHERE token_hash = ?1 AND status = 'active'", [hash(token)], |r| r.get(0)).unwrap_or(false)
+}
+
 pub fn user(conn: &Connection, uid: &str) -> Option<User> {
     conn.query_row(&format!("SELECT {USER_COLS} FROM users WHERE uid = ?1"), [uid], user_row).optional().ok().flatten()
 }
@@ -297,7 +522,20 @@ pub struct Invite {
     pub created_at: i64,
 }
 
+/// An invite is only as good as the person who made it: drop the ones whose creator
+/// was removed or banned, or may no longer invite people for that role.
+fn drop_orphan_invites(conn: &Connection) -> rusqlite::Result<()> {
+    conn.execute(
+        "DELETE FROM invites WHERE created_by IS NOT NULL AND NOT EXISTS (
+           SELECT 1 FROM users u WHERE u.uid = invites.created_by AND u.status = 'active'
+             AND (u.role = 'owner' OR (u.role = 'admin' AND invites.role != 'owner')))",
+        [],
+    )?;
+    Ok(())
+}
+
 pub fn invites(conn: &Connection) -> rusqlite::Result<Vec<Invite>> {
+    drop_orphan_invites(conn)?;
     let mut st = conn.prepare(
         "SELECT id, role, uses_left, expires_at, created_by, created_at FROM invites \
          WHERE uses_left > 0 AND (expires_at IS NULL OR expires_at > ?1) ORDER BY created_at DESC",
@@ -331,6 +569,8 @@ pub fn ban(conn: &Connection, uid: &str, by: &str) -> rusqlite::Result<()> {
         conn.query_row("SELECT name, device_hash FROM users WHERE uid = ?1", [uid], |r| Ok((r.get(0)?, r.get(1)?)))?;
     let tx = conn.unchecked_transaction()?;
     tx.execute("INSERT INTO bans (device_hash, name, banned_by, created_at) VALUES (?1, ?2, ?3, ?4)", params![device, name, by, now()])?;
+    // A new install can't be recognized, so at least the link they came in with stops working.
+    tx.execute("DELETE FROM invites WHERE id = (SELECT invite_id FROM users WHERE uid = ?1)", [uid])?;
     tx.execute("DELETE FROM users WHERE uid = ?1", [uid])?;
     tx.commit()
 }
@@ -357,6 +597,7 @@ pub fn bans(conn: &Connection) -> rusqlite::Result<Vec<Ban>> {
 }
 
 pub fn redeem(conn: &Connection, code: &str, p: &Profile) -> Result<(User, String, bool), String> {
+    drop_orphan_invites(conn).map_err(|e| e.to_string())?;
     let tx = conn.unchecked_transaction().map_err(|e| e.to_string())?;
     let inv: Option<(i64, String, i64, Option<i64>)> = tx
         .query_row("SELECT id, role, uses_left, expires_at FROM invites WHERE code_hash = ?1", [hash(code.trim())], |r| {
@@ -382,10 +623,12 @@ pub fn redeem(conn: &Connection, code: &str, p: &Profile) -> Result<(User, Strin
     let avatar = if valid_avatar(p.avatar) { p.avatar } else { "" };
     let bio: String = p.bio.chars().take(160).collect();
     let status = if meta(&tx, "requireApproval").as_deref() == Some("1") && user_count(&tx) > 0 { "pending" } else { "active" };
+    // The first owner's code is kept readable only until someone joins.
+    tx.execute("DELETE FROM meta WHERE key = 'ownerInvite'", []).map_err(|e| e.to_string())?;
     tx.execute(
-        "INSERT INTO users (uid, name, color, role, token_hash, created_at, last_seen, avatar, avatar_rev, bio, device_hash, status) \
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?6, ?7, ?8, ?9, ?10, ?11)",
-        params![uid, name, p.color, role, hash(&token), now(), avatar, if avatar.is_empty() { 0 } else { now() }, bio, device_hash, status],
+        "INSERT INTO users (uid, name, color, role, token_hash, created_at, last_seen, avatar, avatar_rev, bio, device_hash, status, invite_id) \
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
+        params![uid, name, p.color, role, hash(&token), now(), avatar, if avatar.is_empty() { 0 } else { now() }, bio, device_hash, status, id],
     )
     .map_err(|e| e.to_string())?;
     tx.execute("UPDATE invites SET uses_left = uses_left - 1 WHERE id = ?1", [id]).map_err(|e| e.to_string())?;
@@ -636,7 +879,10 @@ pub fn apply(conn: &Connection, user: &User, c: &Change) -> rusqlite::Result<Out
         if e.updated_at > updated_at {
             return Ok(Outcome::Stale(e.clone()));
         }
-        if (c.kind == "comment" || c.kind == "reaction") && !is_admin {
+        // Deleting a card takes everyone's comments on it along.
+        let parent = if c.kind == "comment" { ("card", "cardUid") } else { ("comment", "commentUid") };
+        let goes_with_parent = || c.deleted && (e.deleted || e.data[parent.1].as_str().and_then(|p| entity(conn, parent.0, p)).is_some_and(|p| p.deleted));
+        if (c.kind == "comment" || c.kind == "reaction") && !is_admin && !goes_with_parent() {
             let author: Option<String> = conn
                 .query_row("SELECT created_by FROM entities WHERE kind = ?1 AND uid = ?2", [&c.kind, &c.uid], |r| r.get(0))
                 .optional()?
@@ -650,10 +896,29 @@ pub fn apply(conn: &Connection, user: &User, c: &Change) -> rusqlite::Result<Out
         return Ok(Outcome::Accepted(0));
     }
 
+    // People only speak for themselves: new comments, reactions and time entries carry
+    // the sender's name or none (someone else's, copied along when a board is first
+    // shared), and an edit never changes whose they are.
+    let mut incoming = c.data.clone();
+    let owner_key = match c.kind.as_str() {
+        "comment" => Some("authorUid"),
+        "reaction" | "time_entry" => Some("memberUid"),
+        _ => None,
+    };
+    if let (Some(k), Some(o), false) = (owner_key, incoming.as_object_mut(), c.deleted) {
+        let before = existing.as_ref().filter(|e| !e.deleted).and_then(|e| e.data[k].as_str());
+        if let Some(b) = before {
+            o.insert(k.into(), Value::from(b));
+        } else if o.get(k).and_then(|v| v.as_str()).is_some_and(|v| v != user.uid) {
+            o.insert(k.into(), Value::Null);
+        }
+    }
+    let data = serde_json::to_string(&incoming).unwrap_or(data);
+
     // Keep fields the sender doesn't know about (older apps send fewer fields), so
     // an edit from an old version never erases data added by a newer one.
     let data = match (&existing, c.deleted) {
-        (Some(e), false) if !e.deleted => match (e.data.as_object(), c.data.as_object()) {
+        (Some(e), false) if !e.deleted => match (e.data.as_object(), incoming.as_object()) {
             (Some(old), Some(new)) => {
                 let mut merged = old.clone();
                 for (k, v) in new {
@@ -693,21 +958,26 @@ pub fn apply(conn: &Connection, user: &User, c: &Change) -> rusqlite::Result<Out
 }
 
 /// Recent changes across shared boards for the community activity feed.
-pub fn activity(conn: &Connection, limit: i64) -> rusqlite::Result<Vec<Value>> {
+/// Recent changes on the boards this member can open.
+pub fn activity(conn: &Connection, user: &User, limit: usize) -> rusqlite::Result<Vec<Value>> {
+    let visible: std::collections::HashSet<String> = boards_for(conn, user)?.into_iter().map(|b| b.uid).collect();
     let mut st = conn.prepare(
-        "SELECT e.kind, e.data, e.deleted, e.updated_at, 0, \
+        "SELECT e.kind, e.data, e.deleted, e.updated_at, e.board_uid, \
                 b.name, u.name, u.uid \
          FROM entities e JOIN boards b ON b.uid = e.board_uid AND b.deleted = 0 LEFT JOIN users u ON u.uid = e.updated_by \
-         WHERE e.kind IN ('board', 'list', 'card', 'comment', 'attachment') ORDER BY e.rev DESC LIMIT ?1",
+         WHERE e.kind IN ('board', 'list', 'card', 'comment', 'attachment') ORDER BY e.rev DESC",
     )?;
-    let rows = st.query_map([limit], |r| {
+    let rows = st.query_map([], |r| {
+        if !visible.contains(&r.get::<_, String>(4)?) {
+            return Ok(None);
+        }
         let data: Value = serde_json::from_str(&r.get::<_, String>(1)?).unwrap_or(Value::Null);
         let kind: String = r.get(0)?;
         let title = match kind.as_str() {
             "comment" => data["body"].as_str().map(|b| b.chars().take(80).collect::<String>()),
             _ => data["title"].as_str().or(data["name"].as_str()).map(String::from),
         };
-        Ok(json!({
+        Ok(Some(json!({
             "kind": kind,
             "title": title,
             "deleted": r.get::<_, i64>(2)? != 0,
@@ -716,7 +986,7 @@ pub fn activity(conn: &Connection, limit: i64) -> rusqlite::Result<Vec<Value>> {
             "board": r.get::<_, String>(5)?,
             "by": r.get::<_, Option<String>>(6)?,
             "byUid": r.get::<_, Option<String>>(7)?,
-        }))
+        })))
     })?;
-    rows.collect()
+    rows.filter_map(Result::transpose).take(limit).collect()
 }

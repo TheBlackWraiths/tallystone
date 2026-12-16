@@ -41,11 +41,13 @@
 (() => {
   const $ = (id) => document.getElementById(id);
   const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
-  const fromHash = new URLSearchParams(location.hash.slice(1)).get("t");
-  if (fromHash) { localStorage.setItem("ts-token", fromHash); history.replaceState(null, "", location.pathname); }
-  const token = localStorage.getItem("ts-token");
+  const hash = new URLSearchParams(location.hash.slice(1));
+  const code = hash.get("c"), oldLink = hash.get("t");
+  if (oldLink) localStorage.setItem("ts-token", oldLink);
+  if (code || oldLink) history.replaceState(null, "", location.pathname);
+  let token = localStorage.getItem("ts-token");
   const main = $("main");
-  if (!token) {
+  if (!token && !code) {
     main.innerHTML = '<p class="msg">Open this page from the link in Tallystone on your computer: <b>Settings → Community → Open on your phone</b>.</p>';
     return;
   }
@@ -132,8 +134,16 @@
       } catch { await new Promise((r) => setTimeout(r, 5000)); }
     }
   }
+  // Swap the link's one-time code for a token that only works for this page.
+  async function signIn(code) {
+    token = (await api("POST", "/api/v1/phone", { code })).token;
+    localStorage.setItem("ts-token", token);
+  }
   (async () => {
     try {
+      if (code) await signIn(code);
+      // Older links carried the member's full sign-in; don't keep that on a phone.
+      else if (token.startsWith("ts_")) await signIn((await api("POST", "/api/v1/me/phone")).code);
       const me = await api("GET", "/api/v1/me");
       $("title").textContent = me.community?.name || "Tallystone";
       const r = await api("POST", "/api/v1/sync", { boards: {}, changes: [] });

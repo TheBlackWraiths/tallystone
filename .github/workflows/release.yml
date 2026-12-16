@@ -22,8 +22,10 @@ on:
         type: boolean
         default: false
 
+# Actions are pinned to exact commits: some run next to the update signing key, and a
+# tag can be moved to different code. To update one, look up its new release's commit.
 permissions:
-  contents: write
+  contents: read
 
 concurrency:
   group: release-${{ github.ref }}
@@ -32,11 +34,13 @@ concurrency:
 jobs:
   app:
     runs-on: windows-latest
+    permissions:
+      contents: write # creates the version's tag
     outputs:
       tag: ${{ steps.version.outputs.tag }}
       version: ${{ steps.version.outputs.version }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 
       - name: Read version
         id: version
@@ -60,13 +64,13 @@ jobs:
             git push origin "refs/tags/$tag"
           fi
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: 20
           cache: npm
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
       # The app and the setup wizard share src-tauri/target, so one cache covers both.
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           workspaces: src-tauri -> target
           shared-key: app-release
@@ -87,7 +91,7 @@ jobs:
           node scripts/build-installer.mjs
           ls -la Installers
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: app
           path: |
@@ -113,19 +117,21 @@ jobs:
             asset: tallystone-server-macos-arm64
     runs-on: ${{ matrix.os }}
     steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           workspaces: server -> target
-      - run: cargo build --release --manifest-path server/Cargo.toml
+      - run: cargo build --release --locked --manifest-path server/Cargo.toml
       - shell: bash
         run: |
           mkdir -p out
           cp server/target/release/${{ matrix.bin }} out/${{ matrix.asset }}
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: 20
+      # The signing tool at the exact version and checksum in package-lock.json.
+      - run: npm ci --ignore-scripts
       # Servers only install updates signed with the release key (same key as the app's updates).
       - name: Sign for automatic server updates
         shell: bash
@@ -137,8 +143,8 @@ jobs:
             echo "::warning::No TAURI_SIGNING_PRIVATE_KEY secret: servers won't update themselves to this release."
             exit 0
           fi
-          npx --yes @tauri-apps/cli@2 signer sign "out/${{ matrix.asset }}"
-      - uses: actions/upload-artifact@v4
+          npx --no-install tauri signer sign "out/${{ matrix.asset }}"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: server-${{ matrix.os }}
           path: out/*
@@ -147,13 +153,15 @@ jobs:
   publish:
     needs: [app, server]
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
     steps:
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           path: dist
           merge-multiple: true
       - run: ls -la dist
-      - uses: softprops/action-gh-release@v2
+      - uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2.6.2
         with:
           tag_name: ${{ needs.app.outputs.tag }}
           name: Tallystone ${{ needs.app.outputs.tag }}

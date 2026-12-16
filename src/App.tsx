@@ -19,7 +19,7 @@ import { startUpdateChecks } from "./lib/updater";
 import { ConfirmDialog, HomeView, NewBoardDialog, ShortcutsModal, TemplatesView } from "./components/Views";
 import { api, type BoardViewKind, type Presence } from "./lib/api";
 import { bindings, comboFromEvent, SHORTCUT_DEFS } from "./lib/shortcuts";
-import { THEME_TOKENS, useStore } from "./lib/store";
+import { canEditBoard, THEME_TOKENS, useStore } from "./lib/store";
 import { Tour } from "./components/Tour";
 import { ACCENTS, isTyping } from "./lib/utils";
 
@@ -154,8 +154,18 @@ export default function App() {
         st.notify("A shared board was removed from the community. Your local copy was kept.");
       }
     });
-    const status = listen("community-status", () => {
-      useStore.getState().refreshCommunity();
+    const status = listen("community-status", async () => {
+      const before = useStore.getState();
+      const could = canEditBoard(before);
+      await before.refreshCommunity();
+      before.refreshMembers();
+      if (before.board) await before.reloadBoard().catch(() => {});
+      // Your role changed while this board is open: switch over now and say so.
+      const now = useStore.getState();
+      if (before.board && now.board?.board.id === before.board.board.id && canEditBoard(now) !== could) {
+        if (could) now.set({ boardSettings: null, selected: [] });
+        now.notify(could ? "Your access changed: you can now only view this board" : "Your access changed: you can now edit this board");
+      }
       window.dispatchEvent(new Event("tally:check-notifications"));
     });
     return () => {

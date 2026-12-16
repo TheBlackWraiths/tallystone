@@ -14,7 +14,7 @@ use serde_json::{json, Map, Value};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{mpsc, Mutex, OnceLock};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use tauri::{AppHandle, Emitter, Manager, State};
 
 /// Fallback poll interval when instant updates aren't available (older servers).
@@ -282,6 +282,9 @@ fn backfill_blobs(conn: &Connection) -> AppResult<()> {
     )?;
     let rows = st.query_map([crate::blobs::MAX_BLOB as i64, cur_cid(conn)], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?)))?.collect::<Result<Vec<_>, _>>()?;
     for (id, path) in rows {
+        if !db::own_file(conn, &path) {
+            continue;
+        }
         if let Ok(bytes) = std::fs::read(&path) {
             conn.execute(
                 "UPDATE attachments SET blob = ?1, mime = ?2 WHERE id = ?3",
@@ -399,12 +402,15 @@ async fn api_in(db: &Db, cid: Option<i64>, method: &'static str, path: String, b
 }
 
 /// Push local edits to the community the moment they happen.
-pub fn install_change_hook(conn: &Connection) {
-    conn.update_hook(Some(|_action, _db: &str, table: &str, _row: i64| {
+pub fn install_change_hook(conn: &mut Connection) {
+    let hooked = conn.update_hook(Some(|_action, _db: &str, table: &str, _row: i64| {
         if !APPLYING.load(Ordering::Relaxed) && (table == "sync_tombstones" || db::SYNC_TABLES.iter().any(|(t, _, _)| *t == table)) {
             wake();
         }
     }));
+    if let Err(e) = hooked {
+        eprintln!("instant sync is off, changes go out on a timer: {e}");
+    }
 }
 
 /// Hold a request open on the server that returns as soon as anyone changes
@@ -556,6 +562,7 @@ struct Dirty {
     kind: &'static str,
     id: i64,
     seq: i64,
+    at: i64,
 }
 
 /// Remember who is waiting for approval (admins only) and put a notification in
@@ -777,34 +784,148 @@ struct Outgoing {
     changes: Vec<Value>,
     dirty: HashMap<(String, String), Dirty>,
     cursors: Map<String, Value>,
+    /// More is waiting than fits in one request.
+    more: bool,
 }
 
+/// Most data sent in one request. The server refuses bodies over 8 MB, and slow
+/// connections need to finish within the request timeout.
+const PUSH_BYTES: usize = 1536 * 1024;
+/// Largest single item; the server accepts 256 KB of data per item.
+const MAX_ITEM_BYTES: usize = 1024 * 1024;
+/// How long to wait before offering a refused change again.
+const HOLD: Duration = Duration::from_secs(600);
+
+/// A change the server refused. It stays unsynced and is offered again later,
+/// or at once when the item is edited or the board's access changes.
+struct Hold {
+    seq: i64,
+    at: i64,
+    until: Instant,
+    reason: String,
+}
+
+type HoldKey = (i64, String, String);
+static HOLDS: Mutex<BTreeMap<HoldKey, Hold>> = Mutex::new(BTreeMap::new());
+/// Key of the note that a delete was refused (the item itself comes back).
+const REFUSED_DELETE: &str = "refused delete";
+
+fn holds() -> std::sync::MutexGuard<'static, BTreeMap<HoldKey, Hold>> {
+    HOLDS.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+fn hold(cid: i64, kind: &str, uid: &str, seq: i64, at: i64, reason: &str) {
+    holds().insert((cid, kind.into(), uid.into()), Hold { seq, at, until: Instant::now() + HOLD, reason: reason.into() });
+}
+
+/// Why changes are being held back in this community, if any are.
+fn hold_reason(cid: i64) -> Option<String> {
+    holds().iter().find(|((c, _, _), _)| *c == cid).map(|(_, h)| h.reason.clone())
+}
+
+/// Changes waiting to go out, up to one request's worth.
 fn collect(conn: &Connection) -> AppResult<Outgoing> {
-    let mut out = Outgoing { changes: vec![], dirty: HashMap::new(), cursors: Map::new() };
+    let mut out = Outgoing { changes: vec![], dirty: HashMap::new(), cursors: Map::new(), more: false };
     let mut st = conn.prepare("SELECT s.board_id, b.uid, s.cursor FROM sync_boards s JOIN boards b ON b.id = s.board_id WHERE s.community = ?1")?;
     let cid = cur_cid(conn);
     let boards: Vec<(i64, String, i64)> = st.query_map([cid], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?.collect::<Result<_, _>>()?;
-    for (board_id, board_uid, cursor) in boards {
+    for (_, board_uid, cursor) in &boards {
         out.cursors.insert(board_uid.clone(), json!(cursor));
+    }
+    let mut size = 0;
+    let mut held: HashSet<(String, String)> = HashSet::new();
+    'rows: for (board_id, board_uid, _) in &boards {
         for kind in KIND_ORDER {
             let mut st = conn.prepare(&format!("SELECT x.id, x.uid, x.sync_dirty, x.sync_at {} AND x.sync_dirty > 0", board_from(kind)))?;
             let rows: Vec<(i64, Option<String>, i64, i64)> =
                 st.query_map([board_id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?.collect::<Result<_, _>>()?;
             for (id, uid, seq, at) in rows {
                 let Some(uid) = uid else { continue };
-                let data = payload(conn, kind, id)?;
-                out.changes.push(json!({ "kind": kind, "uid": uid, "boardUid": board_uid, "data": data, "updatedAt": at.max(1) }));
-                out.dirty.insert((kind.to_string(), uid), Dirty { kind, id, seq });
+                let waiting = holds()
+                    .get(&(cid, kind.to_string(), uid.clone()))
+                    .is_some_and(|h| h.seq == seq && h.at == at && Instant::now() < h.until);
+                if waiting {
+                    held.insert((kind.to_string(), uid));
+                    continue;
+                }
+                let change = json!({ "kind": kind, "uid": uid, "boardUid": board_uid, "data": payload(conn, kind, id)?, "updatedAt": at.max(1) });
+                let len = change.to_string().len();
+                if len > MAX_ITEM_BYTES {
+                    hold(cid, kind, &uid, seq, at, "Item is too large");
+                    held.insert((kind.to_string(), uid));
+                    continue;
+                }
+                if size + len > PUSH_BYTES {
+                    out.more = true;
+                    break 'rows;
+                }
+                size += len;
+                // Sent again: still listed as refused until the server answers.
+                held.insert((kind.to_string(), uid.clone()));
+                out.changes.push(change);
+                out.dirty.insert((kind.to_string(), uid), Dirty { kind, id, seq, at });
             }
         }
     }
+    if !out.more {
+        // Forget refused changes that are gone (deleted, replaced or no longer shared).
+        holds().retain(|(c, kind, uid), h| {
+            *c != cid || if kind == REFUSED_DELETE { Instant::now() < h.until } else { held.contains(&(kind.clone(), uid.clone())) }
+        });
+    }
     // Deletes have no board, so send each one to every community until all have it.
     let mut st = conn.prepare("SELECT kind, uid, deleted_at FROM sync_tombstones WHERE instr(sent_to, ',' || ?1 || ',') = 0")?;
-    for row in st.query_map([cid], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, i64>(2)?)))? {
-        let (kind, uid, at) = row?;
-        out.changes.push(json!({ "kind": kind, "uid": uid, "boardUid": "", "data": {}, "updatedAt": at, "deleted": true }));
+    let mut deletes: Vec<(String, String, i64)> = st.query_map([cid], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?.collect::<Result<_, _>>()?;
+    // Cards before their comments: the server lets other people's comments go with the card.
+    deletes.sort_by_key(|(kind, _, _)| KIND_ORDER.iter().position(|k| k == kind));
+    for (kind, uid, at) in deletes {
+        let change = json!({ "kind": kind, "uid": uid, "boardUid": "", "data": {}, "updatedAt": at, "deleted": true });
+        size += change.to_string().len();
+        if size > PUSH_BYTES && !out.changes.is_empty() {
+            out.more = true;
+            break;
+        }
+        out.changes.push(change);
     }
     Ok(out)
+}
+
+/// Record the server's answer to each change. Refused edits stay unsynced and are
+/// held back for a while. Returns true when a delete was refused: the item is
+/// still on the server, so the boards need to be pulled again to bring it back.
+fn apply_results(conn: &Connection, out: &Outgoing, results: &Value) -> AppResult<bool> {
+    let cid = cur_cid(conn);
+    let mut refused_delete = false;
+    // Older servers refuse to delete other people's comments along with their card.
+    // Nobody sees those any more, so there is nothing to warn about or bring back.
+    let card_deleted = results.as_array().into_iter().flatten().any(|r| {
+        s(r, "kind") == "card" && b(r, "ok") && !out.dirty.contains_key(&("card".to_string(), s(r, "uid")))
+    });
+    for r in results.as_array().into_iter().flatten() {
+        let key = (s(r, "kind"), s(r, "uid"));
+        // "stale": the server has a newer version and sends it back, which replaces ours.
+        let refused = (!b(r, "ok") && r["error"].as_str() != Some("stale")).then(|| r["error"].as_str().unwrap_or("Unknown reason"));
+        if let Some(d) = out.dirty.get(&key) {
+            if let Some(reason) = refused {
+                hold(cid, &key.0, &key.1, d.seq, d.at, reason);
+                continue;
+            }
+            holds().remove(&(cid, key.0, key.1));
+            let t = table(d.kind).unwrap();
+            conn.execute(&format!("UPDATE {t} SET sync_dirty = 0, synced = 1 WHERE id = ?1 AND sync_dirty = ?2"), params![d.id, d.seq])?;
+        } else {
+            let went_with_card = card_deleted && (key.0 == "comment" || key.0 == "reaction");
+            if let Some(reason) = refused.filter(|_| !went_with_card) {
+                hold(cid, REFUSED_DELETE, "", 0, 0, reason);
+                refused_delete = true;
+            }
+            conn.execute(
+                "UPDATE sync_tombstones SET sent_to = sent_to || ',' || ?3 || ',' WHERE kind = ?1 AND uid = ?2",
+                params![key.0, key.1, cid],
+            )?;
+        }
+    }
+    Ok(refused_delete)
 }
 
 // ---------------------------------------------------------------------------
@@ -1243,10 +1364,28 @@ fn apply_members(conn: &Connection, members: &Value, me: &Value) -> AppResult<()
         };
         let role = if m["role"].as_str() == Some("viewer") { "viewer" } else { "member" };
         for w in &ws {
-            conn.execute("INSERT OR IGNORE INTO workspace_members (workspace_id, member_id, role) VALUES (?1, ?2, ?3)", params![w, id, role])?;
+            // Follow later role changes too, but never touch owners and admins of your own workspaces.
+            conn.execute(
+                "INSERT INTO workspace_members (workspace_id, member_id, role) VALUES (?1, ?2, ?3) \
+                 ON CONFLICT(workspace_id, member_id) DO UPDATE SET role = excluded.role WHERE role IN ('member', 'viewer') AND role != excluded.role",
+                params![w, id, role],
+            )?;
         }
     }
     Ok(())
+}
+
+/// Everything that decides what the screen lets people do. When a sync changes it,
+/// the UI has to hear about it even if no card changed.
+fn permissions(conn: &Connection) -> AppResult<(Option<String>, Vec<i64>, String)> {
+    let mut read_only = read_only_boards(conn)?;
+    read_only.sort_unstable();
+    let roles = conn.query_row(
+        "SELECT COALESCE(group_concat(workspace_id || ':' || member_id || ':' || role), '') FROM (SELECT * FROM workspace_members ORDER BY workspace_id, member_id)",
+        [],
+        |r| r.get(0),
+    )?;
+    Ok((meta(conn, "role"), read_only, roles))
 }
 
 /// Stop syncing a board but keep the local copy.
@@ -1497,6 +1636,8 @@ struct ChangedEvent {
     unlinked: Vec<i64>,
 }
 
+const REFUSED: &str = "Some changes were not accepted";
+
 fn sync_once(app: &AppHandle) -> AppResult<bool> {
     let db = app.state::<Db>();
     let cid = cur_cid(&*db.conn()?);
@@ -1528,33 +1669,16 @@ fn sync_once(app: &AppHandle) -> AppResult<bool> {
         };
         let mut touched = HashSet::new();
         let mut unlinked = Vec::new();
-        let mut rejected = None;
-        let mut pending_changed = false;
+        let mut pull_again = false;
+        let mut status_changed = false;
         let added: Vec<i64>;
         {
             let conn = db.conn()?;
             let tx = conn.unchecked_transaction()?;
             {
                 let _g = Applying::new(&tx)?;
-                for r in res["results"].as_array().into_iter().flatten() {
-                    let key = (s(r, "kind"), s(r, "uid"));
-                    let ok = b(r, "ok");
-                    if !ok && r["error"].as_str() != Some("stale") {
-                        rejected = r["error"].as_str().map(String::from);
-                    }
-                    if let Some(d) = out.dirty.get(&key) {
-                        let t = table(d.kind).unwrap();
-                        tx.execute(
-                            &format!("UPDATE {t} SET sync_dirty = 0, synced = 1 WHERE id = ?1 AND sync_dirty = ?2"),
-                            params![d.id, d.seq],
-                        )?;
-                    } else {
-                        tx.execute(
-                            "UPDATE sync_tombstones SET sent_to = sent_to || ',' || ?3 || ',' WHERE kind = ?1 AND uid = ?2",
-                            params![key.0, key.1, cid],
-                        )?;
-                    }
-                }
+                let before = permissions(&tx)?;
+                let refused_delete = apply_results(&tx, &out, &res["results"])?;
                 // A delete is done once every community has it.
                 let all = communities(&tx);
                 let mut cond = String::from("1");
@@ -1564,7 +1688,7 @@ fn sync_once(app: &AppHandle) -> AppResult<bool> {
                 tx.execute(&format!("DELETE FROM sync_tombstones WHERE {cond}"), [])?;
                 apply_members(&tx, &res["members"], &res["me"])?;
                 if note_pending(&tx, cid, &res["pending"])? {
-                    pending_changed = true;
+                    status_changed = true;
                 }
                 let incoming: Vec<Value> = res["changes"].as_array().cloned().unwrap_or_default();
                 apply_all(&tx, incoming, &mut touched, &mut unlinked)?;
@@ -1576,6 +1700,10 @@ fn sync_once(app: &AppHandle) -> AppResult<bool> {
                         )?;
                     }
                 }
+                if refused_delete {
+                    tx.execute("UPDATE sync_boards SET cursor = 0 WHERE community = ?1", [cid])?;
+                    pull_again = true;
+                }
                 if let Some(name) = res["community"]["name"].as_str() {
                     set_meta(&tx, "communityName", name)?;
                 }
@@ -1583,7 +1711,10 @@ fn sync_once(app: &AppHandle) -> AppResult<bool> {
                 if let Some(acc) = res["access"].as_object() {
                     let mut all: Map<String, Value> = meta(&tx, "boardAccess").and_then(|v| serde_json::from_str(&v).ok()).unwrap_or_default();
                     for (k, v) in acc {
-                        all.insert(k.clone(), v.clone());
+                        if all.insert(k.clone(), v.clone()).is_some_and(|old| old != *v) {
+                            // What was refused before may be allowed now.
+                            holds().retain(|(c, _, _), _| *c != cid);
+                        }
                     }
                     set_meta(&tx, "boardAccess", &Value::Object(all).to_string())?;
                 }
@@ -1596,13 +1727,15 @@ fn sync_once(app: &AppHandle) -> AppResult<bool> {
                 }
                 added = auto_add_boards(&tx, &res["shared"])?;
                 touched.extend(added.iter().copied());
+                status_changed |= permissions(&tx)? != before;
             }
             tx.commit()?;
         }
-        let _ = fetch_avatars(&db, &sess, &res["members"]);
-        if pending_changed {
+        // Before any downloads, so a changed role shows at once.
+        if status_changed {
             let _ = app.emit("community-status", ());
         }
+        let _ = fetch_avatars(&db, &sess, &res["members"]);
         if let Ok(b) = download_blobs(app, &db, &sess) {
             if !b.is_empty() {
                 let _ = app.emit("blobs-ready", ());
@@ -1613,14 +1746,19 @@ fn sync_once(app: &AppHandle) -> AppResult<bool> {
             any = true;
             let _ = app.emit("community-changed", ChangedEvent { board_ids: touched.into_iter().collect(), unlinked });
         }
-        if let Some(r) = rejected {
-            set_status(cid, |st| st.last_error = Some(format!("Some changes were not accepted: {r}")));
-        }
+        let refused = hold_reason(cid);
+        set_status(cid, |st| match refused {
+            Some(r) => st.last_error = Some(format!("{REFUSED}: {r}")),
+            None if st.last_error.as_deref().is_some_and(|e| e.starts_with(REFUSED)) => st.last_error = None,
+            None => {}
+        });
         // Newly added boards start empty: go round again to pull their contents.
-        if !res["more"].as_bool().unwrap_or(false) && added.is_empty() {
-            break;
+        if !res["more"].as_bool().unwrap_or(false) && added.is_empty() && !out.more && !pull_again {
+            return Ok(any);
         }
     }
+    // Still not done: let other communities have a turn, then carry on.
+    wake();
     Ok(any)
 }
 
@@ -1689,7 +1827,7 @@ pub fn start_loop(app: AppHandle) {
             set_status(cid, |st| match &result {
                 Ok(_) => {
                     st.last_sync = Some(now());
-                    if st.last_error.as_deref().is_some_and(|e| !e.starts_with("Some changes")) {
+                    if st.last_error.as_deref().is_some_and(|e| !e.starts_with(REFUSED)) {
                         st.last_error = None;
                     }
                 }
@@ -2464,15 +2602,23 @@ pub async fn community_server_download(db: State<'_, Db>, what: String, name: Op
     Ok(())
 }
 
-/// Link that opens the phone-friendly page signed in as you.
+/// Link that opens the phone-friendly page signed in as you. It carries a code that
+/// works once, for 10 minutes, and signs the phone in for that page only.
 #[tauri::command]
-pub fn community_mobile_link(db: State<'_, Db>) -> AppResult<String> {
-    let conn = db.conn()?;
-    let sess = session(&conn).ok_or_else(|| bad("Not connected to a community"))?;
-    if meta(&conn, "peer").is_some() {
-        return Err(bad("The phone page needs a community server with a web address"));
-    }
-    Ok(format!("{}/m#t={}", sess.url.trim_end_matches('/'), sess.token))
+pub async fn community_mobile_link(db: State<'_, Db>) -> AppResult<String> {
+    let url = {
+        let conn = db.conn()?;
+        let sess = session(&conn).ok_or_else(|| bad("Not connected to a community"))?;
+        if meta(&conn, "peer").is_some() {
+            return Err(bad("The phone page needs a community server with a web address"));
+        }
+        sess.url
+    };
+    let res = api(&db, "POST", "/api/v1/me/phone".into(), Some(json!({}))).await.map_err(|e| {
+        if e.to_string().contains("Not found") { bad("This community's server needs an update before it can make phone links") } else { e }
+    })?;
+    let code = res["code"].as_str().ok_or_else(|| bad("The server sent an invalid response"))?;
+    Ok(format!("{}/m#c={code}", url.trim_end_matches('/')))
 }
 
 /// Register the /tally slash command with Discord (the bot token is used once and not stored).
@@ -2812,4 +2958,182 @@ pub async fn community_set_name(db: State<'_, Db>, name: String) -> AppResult<()
 #[tauri::command]
 pub async fn community_host_reachable() -> bool {
     crate::tunnel::host_online(Duration::from_secs(12)).await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A database with one board shared in community `cid` (each test uses its own:
+    /// refused changes are remembered per community).
+    fn shared_board(cid: i64) -> (std::path::PathBuf, Connection, i64) {
+        let dir = std::env::temp_dir().join(format!("ts-sync-{}-{cid}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let conn = db::open(&dir.join("data.db")).unwrap();
+        let board: i64 = conn.query_row("SELECT id FROM boards LIMIT 1", [], |r| r.get(0)).unwrap();
+        share_board_as(&conn, board, cid, false).unwrap();
+        (dir, conn, board)
+    }
+
+    fn answer(out: &Outgoing, error: Option<&str>) -> Value {
+        out.changes.iter().map(|c| json!({ "kind": c["kind"], "uid": c["uid"], "ok": error.is_none(), "error": error })).collect()
+    }
+
+    #[test]
+    fn refused_edits_stay_unsynced() {
+        let _c = InCommunity::new(901);
+        let (dir, conn, _) = shared_board(901);
+        let out = collect(&conn).unwrap();
+        assert!(!apply_results(&conn, &out, &answer(&out, None)).unwrap());
+        assert!(collect(&conn).unwrap().changes.is_empty());
+
+        let card: i64 = conn.query_row("SELECT id FROM cards LIMIT 1", [], |r| r.get(0)).unwrap();
+        let dirty = || conn.query_row("SELECT sync_dirty > 0 FROM cards WHERE id = ?1", [card], |r| r.get::<_, bool>(0)).unwrap();
+        conn.execute("UPDATE cards SET title = 'one' WHERE id = ?1", [card]).unwrap();
+        let out = collect(&conn).unwrap();
+        assert_eq!(out.changes.len(), 1);
+        apply_results(&conn, &out, &answer(&out, Some("You can only view this board"))).unwrap();
+        assert!(dirty());
+        assert_eq!(hold_reason(901).as_deref(), Some("You can only view this board"));
+        // Not sent again right away, but still remembered.
+        assert!(collect(&conn).unwrap().changes.is_empty());
+        assert!(hold_reason(901).is_some());
+        // Editing it offers it again, and acceptance clears the warning.
+        conn.execute("UPDATE cards SET title = 'two' WHERE id = ?1", [card]).unwrap();
+        let out = collect(&conn).unwrap();
+        assert_eq!(out.changes[0]["data"]["title"], "two");
+        apply_results(&conn, &out, &answer(&out, None)).unwrap();
+        assert!(!dirty());
+        assert!(hold_reason(901).is_none());
+
+        // A refused delete asks for the item back and isn't repeated.
+        conn.execute("DELETE FROM cards WHERE id = ?1", [card]).unwrap();
+        let out = collect(&conn).unwrap();
+        assert!(out.changes.iter().any(|c| c["kind"] == "card" && c["deleted"] == true));
+        assert!(apply_results(&conn, &out, &answer(&out, Some("No"))).unwrap());
+        assert!(collect(&conn).unwrap().changes.is_empty());
+
+        // Deleting a card with someone else's comment: the card goes first, and an
+        // older server refusing the comment is not worth a warning.
+        holds().retain(|(c, _, _), _| *c != 901);
+        let card: i64 = conn.query_row("SELECT id FROM cards LIMIT 1", [], |r| r.get(0)).unwrap();
+        conn.execute("INSERT INTO comments (card_id, body, created_at, updated_at) VALUES (?1, 'hi', 1, 1)", [card]).unwrap();
+        let out = collect(&conn).unwrap();
+        apply_results(&conn, &out, &answer(&out, None)).unwrap();
+        conn.execute("DELETE FROM cards WHERE id = ?1", [card]).unwrap();
+        let out = collect(&conn).unwrap();
+        let at = |kind: &str| out.changes.iter().position(|c| c["kind"] == kind).unwrap();
+        assert!(at("card") < at("comment"));
+        let mut results = answer(&out, None);
+        results[at("comment")] = json!({ "kind": "comment", "uid": out.changes[at("comment")]["uid"], "ok": false, "error": "Only the author can edit a comment" });
+        assert!(!apply_results(&conn, &out, &results).unwrap());
+        assert!(hold_reason(901).is_none());
+        assert!(collect(&conn).unwrap().changes.is_empty());
+        drop(conn);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn role_changes_are_noticed() {
+        let _c = InCommunity::new(903);
+        let (dir, conn, board) = shared_board(903);
+        set_communities(&conn, &[903]).unwrap();
+        let cfg = tallystone_server::Config { data_dir: dir.join("server"), bind: "127.0.0.1:0".into(), name: Some("T".into()), public_url: None };
+        let srv = tallystone_server::start(&cfg).unwrap();
+        let url = format!("http://127.0.0.1:{}", srv.port);
+        let join = |role: &str, name: &str| {
+            let code = tallystone_server::create_invite(&cfg, role, 1, None).unwrap();
+            let r = http("POST", &format!("{url}/api/v1/join"), None, Some(json!({ "invite": code, "name": name, "device": name }))).unwrap();
+            (r["token"].as_str().unwrap().to_string(), r["user"]["uid"].as_str().unwrap().to_string())
+        };
+        let (owner, _) = join("owner", "Olive");
+        let (me, my_uid) = join("member", "Mel");
+        let (_, other_uid) = join("viewer", "Vi");
+        let set_role = |uid: &str, role: &str| http("PATCH", &format!("{url}/api/v1/members/{uid}"), Some(&owner), Some(json!({ "role": role }))).unwrap();
+        let sync = || {
+            let res = http("POST", &format!("{url}/api/v1/sync"), Some(&me), Some(json!({ "boards": {}, "changes": [] }))).unwrap();
+            let before = permissions(&conn).unwrap();
+            apply_members(&conn, &res["members"], &res["me"]).unwrap();
+            let after = permissions(&conn).unwrap();
+            (before != after, after.1)
+        };
+        assert_eq!(sync(), (true, vec![]));
+        assert_eq!(sync(), (false, vec![]));
+
+        // Members waiting for news hear about a role change right away.
+        let wait = |since: &Value| http_t("GET", &format!("{url}/api/v1/wait?since={since}"), Some(&me), None, 35).unwrap()["version"].clone();
+        let v = wait(&json!(0));
+        let woke = std::thread::scope(|s| {
+            let t = s.spawn(|| (wait(&v), std::time::Instant::now()));
+            std::thread::sleep(Duration::from_millis(300));
+            let changed = Instant::now();
+            set_role(&my_uid, "viewer");
+            let (now, at) = t.join().unwrap();
+            assert_ne!(now, v);
+            at.duration_since(changed)
+        });
+        assert!(woke < Duration::from_secs(2), "{woke:?}");
+        assert_eq!(sync(), (true, vec![board]));
+        assert_eq!(sync(), (false, vec![board]));
+        set_role(&my_uid, "member");
+        assert_eq!(sync(), (true, vec![]));
+
+        // Someone who joined as a viewer doesn't stay one in the workspace list.
+        let role = || conn.query_row("SELECT w.role FROM workspace_members w JOIN members m ON m.id = w.member_id WHERE m.uid = ?1", [&other_uid], |r| r.get::<_, String>(0)).unwrap();
+        assert_eq!(role(), "viewer");
+        set_role(&other_uid, "member");
+        assert!(sync().0);
+        assert_eq!(role(), "member");
+        srv.stop();
+        drop(conn);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn large_boards_are_sent_in_parts() {
+        let _c = InCommunity::new(902);
+        let (dir, conn, board) = shared_board(902);
+        let list: i64 = conn.query_row("SELECT id FROM lists WHERE board_id = ?1 LIMIT 1", [board], |r| r.get(0)).unwrap();
+        let text = "x".repeat(200_000);
+        for n in 0..60 {
+            conn.execute(
+                "INSERT INTO cards (list_id, title, description, position, created_at, updated_at) VALUES (?1, ?2, ?3, ?2, 1, 1)",
+                params![list, n, text],
+            )
+            .unwrap();
+        }
+        // One card no server would take must not block the rest.
+        conn.execute("UPDATE cards SET description = ?1 WHERE title = '0'", ["y".repeat(9_000_000)]).unwrap();
+
+        let cfg = tallystone_server::Config { data_dir: dir.join("server"), bind: "127.0.0.1:0".into(), name: Some("T".into()), public_url: None };
+        let srv = tallystone_server::start(&cfg).unwrap();
+        let url = format!("http://127.0.0.1:{}", srv.port);
+        let code = tallystone_server::create_invite(&cfg, "owner", 1, None).unwrap();
+        let joined = http("POST", &format!("{url}/api/v1/join"), None, Some(json!({ "invite": code, "name": "Olive", "device": "d" }))).unwrap();
+        let token = joined["token"].as_str().unwrap().to_string();
+
+        let (mut rounds, mut sent) = (0, 0);
+        loop {
+            let out = collect(&conn).unwrap();
+            let body = json!({ "boards": {}, "changes": out.changes });
+            assert!(body.to_string().len() < 2 * 1024 * 1024);
+            let res = http("POST", &format!("{url}/api/v1/sync"), Some(&token), Some(body)).unwrap();
+            assert!(res["results"].as_array().unwrap().iter().all(|r| r["ok"] == true), "{}", res["results"]);
+            apply_results(&conn, &out, &res["results"]).unwrap();
+            rounds += 1;
+            sent += out.changes.iter().filter(|c| c["kind"] == "card").count() as i64;
+            if !out.more {
+                break;
+            }
+            assert!(rounds < 50);
+        }
+        assert!(rounds > 5);
+        let (cards, unsent): (i64, i64) = conn.query_row("SELECT COUNT(*), SUM(sync_dirty > 0) FROM cards", [], |r| Ok((r.get(0)?, r.get(1)?))).unwrap();
+        assert_eq!((sent, unsent), (cards - 1, 1));
+        assert_eq!(hold_reason(902).as_deref(), Some("Item is too large"));
+        srv.stop();
+        drop(conn);
+        let _ = std::fs::remove_dir_all(dir);
+    }
 }

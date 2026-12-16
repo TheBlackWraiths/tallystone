@@ -94,7 +94,14 @@ pub fn create_from_template(db: State<'_, Db>, template_id: i64, list_id: i64, t
 /// An image attachment as a data URL (for card covers).
 #[tauri::command]
 pub fn attachment_image(db: State<'_, Db>, id: i64) -> AppResult<String> {
-    let path: String = db.conn()?.query_row("SELECT path FROM attachments WHERE id = ?1", [id], |r| r.get(0))?;
+    let path = {
+        let conn = db.conn()?;
+        let path: String = conn.query_row("SELECT path FROM attachments WHERE id = ?1", [id], |r| r.get(0))?;
+        if !db::own_file(&conn, &path) {
+            return Err(bad("Attachment file is missing"));
+        }
+        path
+    };
     let meta = std::fs::metadata(&path).map_err(|_| bad("Attachment file is missing"))?;
     if meta.len() > blobs::MAX_BLOB as u64 {
         return Err(bad("Image is too large to preview"));

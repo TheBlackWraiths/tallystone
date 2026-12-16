@@ -42,7 +42,7 @@ pub fn settings_json(conn: &Connection) -> Value {
     for k in SETTINGS {
         let v = store::meta(conn, k).unwrap_or_default();
         if SECRET_SETTINGS.contains(k) {
-            m.insert(format!("{k}Set"), json!(!v.is_empty()));
+            m.insert(format!("{k}Set"), json!(store::smtp_pass(conn).is_some()));
         } else {
             m.insert((*k).into(), json!(v));
         }
@@ -51,10 +51,21 @@ pub fn settings_json(conn: &Connection) -> Value {
 }
 
 pub fn save_settings(conn: &Connection, body: &Value) -> rusqlite::Result<()> {
+    // The saved password only goes to the mail server it was entered for. Otherwise an
+    // admin could have it sent to a server of their own.
+    let moved = ["smtpHost", "smtpPort"].iter().any(|k| {
+        body.get(*k).and_then(|v| v.as_str()).is_some_and(|v| v.trim() != store::meta(conn, k).unwrap_or_default())
+    });
+    if moved {
+        store::set_smtp_pass(conn, "")?;
+    }
     for k in SETTINGS {
         if let Some(v) = body.get(*k).and_then(|v| v.as_str()) {
             // An empty secret means "keep the current one".
-            if SECRET_SETTINGS.contains(k) && v.is_empty() {
+            if SECRET_SETTINGS.contains(k) {
+                if !v.is_empty() {
+                    store::set_smtp_pass(conn, v.trim())?;
+                }
                 continue;
             }
             store::set_meta(conn, k, v.trim())?;
@@ -116,6 +127,9 @@ fn next_position(conn: &Connection, board_uid: &str, list_uid: &str) -> i64 {
 }
 
 fn put(conn: &Connection, user: &User, kind: &str, uid: &str, board_uid: &str, data: Value) -> Result<(), String> {
+    if store::storage_full(conn, 0) {
+        return Err(store::FULL.into());
+    }
     let c = Change { kind: kind.into(), uid: uid.into(), board_uid: board_uid.into(), data, updated_at: store::now(), deleted: false };
     match store::apply(conn, user, &c).map_err(|e| e.to_string())? {
         Outcome::Accepted(_) => Ok(()),
@@ -519,7 +533,7 @@ impl Smtp {
             port: store::meta(conn, "smtpPort").and_then(|p| p.parse().ok()).unwrap_or(587),
             from: store::meta(conn, "smtpFrom").filter(|f| !f.is_empty()).or_else(|| store::meta(conn, "smtpUser")).ok_or("Set the From address")?,
             user: store::meta(conn, "smtpUser").filter(|u| !u.is_empty()),
-            pass: store::meta(conn, "smtpPass").filter(|p| !p.is_empty()),
+            pass: store::smtp_pass(conn),
         })
     }
 

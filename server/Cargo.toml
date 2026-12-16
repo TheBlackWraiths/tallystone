@@ -1,6 +1,6 @@
 [package]
 name = "tallystone-server"
-version = "0.2.3"
+version = "0.2.4"
 edition = "2021"
 description = "Self-hostable community sync server for Tallystone"
 license = "GPL-3.0-only"
@@ -22,14 +22,15 @@ default = ["standalone"]
 standalone = ["dep:iroh", "dep:tokio", "dep:png", "dep:tray-icon", "dep:arboard", "dep:windows-sys", "dep:ureq", "dep:minisign-verify"]
 
 [dependencies]
-rusqlite = { version = "0.32", features = ["bundled", "backup"] }
+rusqlite = { version = "0.44", features = ["bundled", "backup"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-tiny_http = "0.12"
+# 0.12.0 plus security fixes; see vendor/tiny_http/PATCHES.md.
+tiny_http = { path = "vendor/tiny_http" }
 sha2 = "0.10"
 getrandom = "0.2"
 base64 = "0.22"
-ed25519-dalek = { version = "2", default-features = false, features = ["std"] }
+ed25519-dalek = "3"
 lettre = { version = "0.11", default-features = false, features = ["smtp-transport", "builder", "hostname", "rustls", "ring", "webpki-roots"] }
 iroh = { version = "1.7", optional = true }
 tokio = { version = "1", features = ["rt-multi-thread", "net", "io-util", "time", "macros"], optional = true }
@@ -43,7 +44,7 @@ arboard = { version = "3", optional = true, default-features = false }
 windows-sys = { version = "0.59", optional = true, features = ["Win32_Foundation", "Win32_System_Console", "Win32_System_Registry", "Win32_System_Threading", "Win32_UI_WindowsAndMessaging", "Win32_Security"] }
 
 [profile.release]
-# Thin LTO with parallel codegen: a few % larger binary, much faster release builds.
-lto = "thin"
+# No link-time optimization: it doubled the build time to save about 2% in size.
+lto = "off"
 opt-level = "s"
 strip = true

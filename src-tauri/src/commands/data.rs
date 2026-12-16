@@ -3,7 +3,7 @@ use crate::db::{self, Db};
 use crate::error::{bad, AppResult};
 use crate::models::*;
 use rusqlite::types::{Value, ValueRef};
-use rusqlite::{params, params_from_iter, Connection, DatabaseName};
+use rusqlite::{params, params_from_iter, Connection};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map};
 use std::collections::HashMap;
@@ -118,7 +118,7 @@ pub fn restore_backup(app: AppHandle, db: State<'_, Db>, name: String) -> AppRes
     let path = backup_path(&app, &name)?;
     let mut conn = db.conn()?;
     make_backup(&conn, &backup_dir(&app)?, false)?;
-    conn.restore(DatabaseName::Main, &path, None::<fn(rusqlite::backup::Progress)>)?;
+    conn.restore(rusqlite::MAIN_DB, &path, None::<fn(rusqlite::backup::Progress)>)?;
     conn.execute_batch("PRAGMA foreign_keys = ON;")?;
     db::migrate(&conn)?;
     Ok(())
@@ -187,6 +187,8 @@ pub fn import_all(app: AppHandle, db: State<'_, Db>, path: String) -> AppResult<
     }
     let mut conn = db.conn()?;
     make_backup(&conn, &backup_dir(&app)?, false)?;
+    // The local API's password stays this computer's own, whatever the file says.
+    let api_token = db::setting(&conn, "apiToken")?;
     conn.execute_batch("PRAGMA foreign_keys = OFF;")?;
     // Suppress sync triggers: replacing local data must not look like deleting shared items.
     conn.execute("UPDATE sync_ctl SET applying = 1 WHERE id = 1", [])?;
@@ -217,6 +219,21 @@ pub fn import_all(app: AppHandle, db: State<'_, Db>, path: String) -> AppResult<
                 let names = present.iter().map(|c| format!("\"{c}\"")).collect::<Vec<_>>().join(", ");
                 let marks = (1..=present.len()).map(|i| format!("?{i}")).collect::<Vec<_>>().join(", ");
                 tx.execute(&format!("INSERT INTO {t} ({names}) VALUES ({marks})"), params_from_iter(vals.iter()))?;
+            }
+        }
+        tx.execute("DELETE FROM settings WHERE key = 'apiToken'", [])?;
+        if let Some(t) = &api_token {
+            db::set_setting(&tx, "apiToken", t)?;
+        }
+        // Only files this app stored itself; a shared file with no path downloads again.
+        let paths: Vec<(i64, String)> = {
+            let mut st = tx.prepare("SELECT id, path FROM attachments WHERE path != ''")?;
+            let rows = st.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<Result<_, _>>()?;
+            rows
+        };
+        for (id, path) in paths {
+            if !db::own_file(&tx, &path) {
+                tx.execute("UPDATE attachments SET path = '' WHERE id = ?1", [id])?;
             }
         }
         // Older exports have no sync ids; give every row one.

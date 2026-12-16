@@ -378,24 +378,96 @@ pub fn add_attachment(app: AppHandle, db: State<'_, Db>, card_id: i64, source: S
 
 const IMAGE_EXT: [&str; 6] = [".png", ".jpg", ".jpeg", ".gif", ".webp", ".bmp"];
 
+/// File types that open in a viewer or editor without running anything. Everything
+/// else (programs, scripts, shortcuts, web pages, macro documents...) isn't opened directly.
+const SAFE_EXT: [&str; 41] = [
+    "png", "jpg", "jpeg", "gif", "webp", "bmp", "heic", "tif", "tiff", "pdf", "txt", "md", "csv", "tsv", "log", "json", "rtf", "docx", "xlsx", "pptx",
+    "odt", "ods", "odp", "mp3", "wav", "flac", "ogg", "m4a", "mp4", "mov", "webm", "mkv", "avi", "zip", "7z", "rar", "gz", "psd", "ai", "epub", "ics",
+];
+
+fn opens_safely(name: &str) -> bool {
+    name.rsplit_once('.').is_some_and(|(_, ext)| SAFE_EXT.contains(&ext.to_lowercase().as_str()))
+}
+
+/// A shared file's name, made safe to use and honest to look at: no path characters, no
+/// invisible characters that reorder text (they can make `fdp.exe` read as `exe.pdf`),
+/// and no trailing dots or spaces (Windows drops them, changing the file type).
+fn safe_file_name(name: &str) -> String {
+    let hidden = |c: char| matches!(c, '\u{200B}'..='\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2060}'..='\u{206F}' | '\u{FEFF}' | '\u{061C}');
+    let s: String = name.chars().filter(|c| !hidden(*c)).map(|c| if c.is_control() || r#"\/:*?"<>|"#.contains(c) { '_' } else { c }).collect();
+    let s = s.trim().trim_end_matches(['.', ' ']);
+    if s.is_empty() { "file".into() } else { s.into() }
+}
+
+/// Tell Windows the file came from elsewhere, so SmartScreen and Office's Protected
+/// View check it like any download. Drives without this feature just ignore it.
+fn mark_downloaded(path: &std::path::Path) {
+    if cfg!(windows) {
+        let mut stream = path.as_os_str().to_owned();
+        stream.push(":Zone.Identifier");
+        let _ = std::fs::write(stream, "[ZoneTransfer]\r\nZoneId=3\r\n");
+    }
+}
+
+#[cfg(test)]
+mod attachment_tests {
+    use super::*;
+
+    #[test]
+    fn programs_are_not_opened() {
+        for n in ["Photo.PNG", "report.final.pdf", "notes.txt"] {
+            assert!(opens_safely(&safe_file_name(n)), "{n}");
+        }
+        for n in ["Invoice.pdf.exe", "a.lnk", "a.bat", "a.js", "a.html", "a.svg", "a.docm", "a.url", "setup", "a.exe.", "a.exe .", "a.pdf:x.exe", "\u{202E}fdp.exe", ".."] {
+            assert!(!opens_safely(&safe_file_name(n)), "{n}");
+        }
+        assert_eq!(safe_file_name("..\\..\\a.pdf"), ".._.._a.pdf");
+        assert_eq!(safe_file_name(".."), "file");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn shared_files_are_marked_as_downloads() {
+        let p = std::env::temp_dir().join(format!("ts-motw-{}.txt", std::process::id()));
+        std::fs::write(&p, "hi").unwrap();
+        mark_downloaded(&p);
+        let mut s = p.as_os_str().to_owned();
+        s.push(":Zone.Identifier");
+        assert!(std::fs::read_to_string(s).unwrap().contains("ZoneId=3"));
+        assert_eq!(std::fs::read_to_string(&p).unwrap(), "hi");
+        let _ = std::fs::remove_file(p);
+    }
+}
+
 #[tauri::command]
 pub fn open_attachment(app: AppHandle, db: State<'_, Db>, id: i64) -> AppResult<()> {
-    let (path, name): (String, String) = db.conn()?.query_row("SELECT path, name FROM attachments WHERE id = ?1", [id], |r| Ok((r.get(0)?, r.get(1)?)))?;
+    let (path, name, own) = {
+        let conn = db.conn()?;
+        let (path, name): (String, String) = conn.query_row("SELECT path, name FROM attachments WHERE id = ?1", [id], |r| Ok((r.get(0)?, r.get(1)?)))?;
+        let own = db::own_file(&conn, &path);
+        (path, name, own)
+    };
     if path.is_empty() {
         return Err(bad("This file is still downloading from the community. Try again in a moment."));
     }
     let p = std::path::Path::new(&path);
-    if !p.exists() {
+    if !own || !p.exists() {
         return Err(bad("Attachment file is missing"));
     }
-    // Synced files are stored by content id; open a copy under the real name.
+    // Files from a community are stored by content id; open a copy under the real name.
+    // Someone else chose both the file and its name, so treat it like a download.
     let open = if p.parent().and_then(|d| d.file_name()).is_some_and(|n| n == "blobs") {
         let dir = std::env::temp_dir().join("tallystone-files").join(p.file_name().unwrap_or_default());
         std::fs::create_dir_all(&dir)?;
-        let safe: String = name.chars().map(|c| if r#"\/:*?"<>|"#.contains(c) { '_' } else { c }).collect();
-        let dest = dir.join(if safe.is_empty() { "file".to_string() } else { safe });
+        let safe = safe_file_name(&name);
+        let dest = dir.join(&safe);
         if !dest.exists() {
             std::fs::copy(p, &dest)?;
+        }
+        mark_downloaded(&dest);
+        if !opens_safely(&safe) {
+            app.opener().reveal_item_in_dir(&dest).map_err(|e| bad(e.to_string()))?;
+            return Err(bad(format!("\"{safe}\" could run code, so it's shown in its folder instead of opened. Only open it if you trust who shared it.")));
         }
         dest.to_string_lossy().to_string()
     } else {

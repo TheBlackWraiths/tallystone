@@ -18,7 +18,7 @@ interface ServerInfo {
   dataDir: string;
   storage: { database: number; files: number; backups: number };
   stats: { members: number; pending: number; boards: number; cards: number; comments: number; invites: number };
-  config: { autoUpdate: boolean; peer: boolean; ipLookup: boolean; port: number | null; publicUrl: string | null; requireApproval: boolean; autoBackup: boolean; keepBackups: number };
+  config: { autoUpdate: boolean; peer: boolean; ipLookup: boolean; port: number | null; publicUrl: string | null; requireApproval: boolean; autoBackup: boolean; keepBackups: number; storageLimitGb?: number };
   update: { state: "checking" | "current" | "installed" | "error"; current: string; latest: string | null; error: string | null; checkedAt: number } | null;
   backups: Backup[];
   lastBackupAt: number | null;
@@ -85,7 +85,7 @@ export function ServerPanel() {
       <ServerCard info={info} patch={patch} restart={restart} reload={load} />
       {info.standalone && <ConnectionCard info={info} patch={patch} />}
       <BackupsCard info={info} patch={patch} reload={load} />
-      <DataCard info={info} reload={setInfo} />
+      <DataCard info={info} patch={patch} reload={setInfo} />
     </>
   );
 }
@@ -267,8 +267,9 @@ function BackupsCard({ info, patch, reload }: { info: ServerInfo; patch: (b: Rec
   );
 }
 
-function DataCard({ info, reload }: { info: ServerInfo; reload: (i: ServerInfo) => void }) {
+function DataCard({ info, patch, reload }: { info: ServerInfo; patch: (b: Record<string, unknown>, m?: string) => void; reload: (i: ServerInfo) => void }) {
   const s = useStore();
+  const [limit, setLimit] = useState(String(info.config.storageLimitGb ?? ""));
   const st = info.stats;
   const stat = (label: string, n: number) => (
     <div className="rounded-xl border border-line bg-app px-3 py-2.5">
@@ -286,6 +287,12 @@ function DataCard({ info, reload }: { info: ServerInfo; reload: (i: ServerInfo) 
         {stat("Active invites", st.invites)}
         {stat("Waiting to join", st.pending)}
       </div>
+      {info.config.storageLimitGb !== undefined && (
+        <Row title="Storage limit" desc="For the database and shared files, in GB. One member can use up to a quarter of it for files.">
+          <Input value={limit} className="h-8 w-20" onChange={(e) => setLimit(e.target.value.replace(/\D/g, ""))} />
+          <Button size="sm" disabled={!Number(limit) || Number(limit) === info.config.storageLimitGb} onClick={() => patch({ storageLimitGb: Number(limit) }, "Saved")}>Save</Button>
+        </Row>
+      )}
       <Row icon={HardDrive} title="Storage" desc={`Database ${formatSize(info.storage.database)} · attachments ${formatSize(info.storage.files)} · backups ${formatSize(info.storage.backups)}`}>
         <Button
           size="sm"

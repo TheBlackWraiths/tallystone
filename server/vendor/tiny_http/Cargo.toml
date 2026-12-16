@@ -1,0 +1,23 @@
+# tiny_http 0.12.0 with security fixes; see PATCHES.md.
+[package]
+name = "tiny_http"
+version = "0.12.0"
+edition = "2018"
+description = "Low level HTTP server library"
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/tiny-http/tiny-http"
+publish = false
+
+[dependencies]
+ascii = "1.0"
+chunked_transfer = "1"
+httpdate = "1.0.2"
+log = "0.4.4"
+
+# Referenced by the original code; not used here.
+[features]
+ssl-openssl = []
+ssl-rustls = []
+
+[lints.rust]
+warnings = "allow"

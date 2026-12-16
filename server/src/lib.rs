@@ -16,7 +16,7 @@ use serde::Deserialize;
 use serde_json::{json, Value};
 use std::io::Read;
 use std::path::PathBuf;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::Duration;
@@ -26,6 +26,13 @@ use tiny_http::{Header, Method, Request, Response, Server};
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 const MAX_BODY: usize = 8 * 1024 * 1024;
 const WORKERS: usize = 4;
+/// Requests handled at once for signed-in members, and for everyone else. Kept apart
+/// so strangers with slow or stalled requests can't hold up the members.
+const MEMBER_THREADS: usize = 64;
+const PUBLIC_THREADS: usize = 256;
+/// Requests from people who aren't signed in: largest body, and time to send it.
+const PUBLIC_BODY: usize = 1024 * 1024;
+const PUBLIC_BODY_TIME: Duration = Duration::from_secs(30);
 /// How long a `wait` request is held open before returning "no news".
 const WAIT_SECS: u64 = 20;
 /// Cap on simultaneous `wait` requests (each holds a thread).
@@ -61,6 +68,57 @@ impl Running {
         for t in self.threads {
             let _ = t.join();
         }
+        // Let members' requests finish (but don't wait for stalled ones).
+        let deadline = std::time::Instant::now() + Duration::from_secs(3);
+        while self.ctx.members.busy() && std::time::Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+}
+
+/// Requests served by up to `max` threads, started when needed.
+struct Lane {
+    /// Waiting requests and running threads.
+    state: Mutex<(VecDeque<Request>, usize)>,
+    max: usize,
+    max_body: usize,
+}
+
+impl Lane {
+    fn new(max: usize, max_body: usize) -> Self {
+        Lane { state: Mutex::new((VecDeque::new(), 0)), max, max_body }
+    }
+
+    fn lock(&self) -> std::sync::MutexGuard<'_, (VecDeque<Request>, usize)> {
+        self.state.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    fn busy(&self) -> bool {
+        self.lock().1 > 0
+    }
+
+    fn submit(ctx: &Arc<Ctx>, lane: fn(&Ctx) -> &Lane, req: Request) {
+        {
+            let mut s = lane(ctx).lock();
+            s.0.push_back(req);
+            if s.1 >= lane(ctx).max {
+                return; // a running thread picks it up
+            }
+            s.1 += 1;
+        }
+        let ctx = ctx.clone();
+        std::thread::spawn(move || loop {
+            let next = {
+                let mut s = lane(&ctx).lock();
+                let next = s.0.pop_front();
+                if next.is_none() {
+                    s.1 -= 1;
+                }
+                next
+            };
+            let Some(req) = next else { return };
+            serve(&ctx, req, lane(&ctx).max_body);
+        });
     }
 }
 
@@ -72,6 +130,8 @@ struct Ctx {
     version: Mutex<u64>,
     changed: Condvar,
     waiters: AtomicUsize,
+    members: Lane,
+    public: Lane,
     stopped: AtomicBool,
     /// Who is looking at which board/card right now (memory only).
     presence: Mutex<HashMap<String, Presence>>,
@@ -107,15 +167,25 @@ impl Ctx {
         self.changed.notify_all();
     }
 
-    fn presence_json(&self) -> Value {
+    /// Who's online, as `user` may see it: boards they can't open are left out.
+    fn presence_json(&self, user: &User) -> Value {
+        if user.status != "active" {
+            return json!([]);
+        }
         let now = std::time::Instant::now();
-        let p = self.presence.lock().unwrap_or_else(|e| e.into_inner());
+        let p = self.presence.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        let boards: HashSet<&String> = p.values().filter_map(|x| x.board.as_ref()).collect();
+        let visible: HashSet<&String> = match self.conn.lock() {
+            Ok(c) => boards.into_iter().filter(|b| store::board_access(&c, user, b).is_some()).collect(),
+            Err(_) => HashSet::new(),
+        };
         Value::Array(
             p.iter()
                 .filter(|(_, x)| now.duration_since(x.at) < PRESENCE_TTL)
                 .map(|(uid, x)| {
-                    json!({ "uid": uid, "name": x.name, "boardUid": x.board, "cardUid": x.card,
-                        "typing": x.typing && now.duration_since(x.at) < TYPING_TTL })
+                    let shown = x.board.as_ref().is_some_and(|b| visible.contains(b));
+                    json!({ "uid": uid, "name": x.name, "boardUid": x.board.as_ref().filter(|_| shown), "cardUid": x.card.as_ref().filter(|_| shown),
+                        "typing": shown && x.typing && now.duration_since(x.at) < TYPING_TTL })
                 })
                 .collect(),
         )
@@ -200,6 +270,8 @@ pub fn start(cfg: &Config) -> Result<Running, String> {
         version: Mutex::new(version),
         changed: Condvar::new(),
         waiters: AtomicUsize::new(0),
+        members: Lane::new(MEMBER_THREADS, MAX_BODY),
+        public: Lane::new(PUBLIC_THREADS, PUBLIC_BODY),
         stopped: AtomicBool::new(false),
         presence: Mutex::new(HashMap::new()),
         presence_version: AtomicU64::new(1),
@@ -209,8 +281,12 @@ pub fn start(cfg: &Config) -> Result<Running, String> {
             let server = server.clone();
             let ctx = ctx.clone();
             std::thread::spawn(move || {
-                while let Ok(req) = server.recv() {
-                    if req.url().starts_with("/api/v1/wait") && ctx.waiters.load(Ordering::SeqCst) < MAX_WAITERS {
+                while !ctx.stopped.load(Ordering::SeqCst) {
+                    let Ok(req) = server.recv() else { continue };
+                    // Reading a body can take as long as the sender likes, so it never
+                    // happens on these threads.
+                    let has_body = req.body_length().is_some_and(|n| n > 0) || header(&req, "Transfer-Encoding").is_some();
+                    if !has_body && req.url().starts_with("/api/v1/wait") && ctx.waiters.load(Ordering::SeqCst) < MAX_WAITERS {
                         // Long-poll on its own thread so it never blocks normal requests.
                         let ctx = ctx.clone();
                         ctx.waiters.fetch_add(1, Ordering::SeqCst);
@@ -218,10 +294,13 @@ pub fn start(cfg: &Config) -> Result<Running, String> {
                             wait(&ctx, req);
                             ctx.waiters.fetch_sub(1, Ordering::SeqCst);
                         });
-                    } else if req.url().starts_with("/api/v1/blobs/") {
-                        blob(&ctx, req);
+                    } else if signed_in(&ctx, &req) {
+                        Lane::submit(&ctx, |c| &c.members, req);
+                    } else if has_body || req.url().starts_with("/api/v1/blobs/") || req.url().starts_with("/ical/") {
+                        req.set_body_deadline(std::time::Instant::now() + PUBLIC_BODY_TIME);
+                        Lane::submit(&ctx, |c| &c.public, req);
                     } else {
-                        handle(&ctx, req);
+                        serve(&ctx, req, 0);
                     }
                 }
             })
@@ -266,13 +345,27 @@ fn base_url(ctx: &Ctx, req: &Request) -> String {
     format!("{proto}://{host}")
 }
 
-fn handle(ctx: &Ctx, mut req: Request) {
+/// Whether the request carries an active member's token. Only decides who handles it.
+fn signed_in(ctx: &Ctx, req: &Request) -> bool {
+    let Some(token) = header(req, "Authorization").and_then(|h| h.strip_prefix("Bearer ").map(|t| t.trim().to_string())) else { return false };
+    ctx.conn.lock().is_ok_and(|c| store::active_token(&c, &token))
+}
+
+fn serve(ctx: &Ctx, req: Request, max_body: usize) {
+    if req.url().starts_with("/api/v1/blobs/") {
+        blob(ctx, req);
+    } else {
+        handle(ctx, req, max_body);
+    }
+}
+
+fn handle(ctx: &Ctx, mut req: Request, max_body: usize) {
     let method = req.method().clone();
     let url = req.url().to_string();
     let path = url.split('?').next().unwrap_or("").trim_end_matches('/').to_string();
     let mut body = String::new();
-    let too_big = req.body_length().is_some_and(|n| n > MAX_BODY);
-    let reply = if too_big || req.as_reader().take(MAX_BODY as u64 + 1).read_to_string(&mut body).is_err() || body.len() > MAX_BODY {
+    let too_big = req.body_length().is_some_and(|n| n > max_body);
+    let reply = if too_big || req.as_reader().take(max_body as u64 + 1).read_to_string(&mut body).is_err() || body.len() > max_body {
         err(413, "Request body is too large or not valid UTF-8")
     } else {
         let before = rev_now(ctx);
@@ -346,8 +439,15 @@ fn blob(ctx: &Ctx, mut req: Request) {
                 return send(req, err(400, "File content doesn't match its id"));
             }
             if !path.exists() {
+                let room = ctx.conn.lock().map_err(|_| "Server is busy".to_string()).and_then(|c| store::reserve_file(&c, &user, &hash, bytes.len() as i64));
+                if let Err(e) = room {
+                    return send(req, err(507, &e));
+                }
                 let tmp = dir.join(format!("{hash}.part"));
                 if std::fs::create_dir_all(&dir).and_then(|_| std::fs::write(&tmp, &bytes)).and_then(|_| std::fs::rename(&tmp, &path)).is_err() {
+                    if let Ok(c) = ctx.conn.lock() {
+                        let _ = c.execute("DELETE FROM files WHERE hash = ?1", [&hash]);
+                    }
                     return send(req, err(500, "Could not store the file"));
                 }
             }
@@ -372,12 +472,12 @@ fn wait(ctx: &Ctx, req: Request) {
     let psince: Option<u64> = param("p");
     // Members waiting for approval wait too, so they hear the moment they're let in.
     let authed = match ctx.conn.lock() {
-        Ok(c) => auth_any(&c, &req).map(|_| ()),
+        Ok(c) => auth_any(&c, &req),
         Err(_) => Err(err(500, "Server is busy")),
     };
     let reply = match authed {
         Err(e) => e,
-        Ok(()) => {
+        Ok(user) => {
             let mut v = ctx.version.lock().unwrap_or_else(|e| e.into_inner());
             let deadline = std::time::Instant::now() + Duration::from_secs(WAIT_SECS);
             let same_p = || psince.is_none_or(|p| p == ctx.presence_version.load(Ordering::SeqCst));
@@ -390,7 +490,7 @@ fn wait(ctx: &Ctx, req: Request) {
             }
             let version = *v;
             drop(v);
-            ok(json!({ "version": version, "presenceVersion": ctx.presence_version.load(Ordering::SeqCst), "presence": ctx.presence_json() }))
+            ok(json!({ "version": version, "presenceVersion": ctx.presence_version.load(Ordering::SeqCst), "presence": ctx.presence_json(&user) }))
         }
     };
     let resp = Response::from_string(reply.body)
@@ -413,7 +513,20 @@ fn auth_any(conn: &Connection, req: &Request) -> Result<User, Reply> {
     let token = header(req, "Authorization")
         .and_then(|h| h.strip_prefix("Bearer ").map(|t| t.trim().to_string()))
         .ok_or_else(|| err(401, "Missing access token"))?;
+    if token.starts_with(store::PHONE_PREFIX) {
+        // Phone sign-ins only do what the phone page needs.
+        let path = req.url().split('?').next().unwrap_or("").trim_end_matches('/');
+        let allowed = matches!((req.method(), path), (Method::Get, "/api/v1/me" | "/api/v1/wait") | (Method::Post, "/api/v1/sync"));
+        if !allowed {
+            return Err(err(403, "Not available from the phone page"));
+        }
+        return store::user_by_phone_token(conn, &token).ok_or_else(|| err(401, "This phone was signed out. Get a new phone link in Tallystone on your computer."));
+    }
     store::user_by_token(conn, &token).ok_or_else(|| err(401, "Access token is not valid. You may have been removed from the community."))
+}
+
+fn from_phone(req: &Request) -> bool {
+    header(req, "Authorization").is_some_and(|h| h.trim_start_matches("Bearer ").trim().starts_with(store::PHONE_PREFIX))
 }
 
 fn admin(conn: &Connection, req: &Request) -> Result<User, Reply> {
@@ -600,6 +713,21 @@ fn route(ctx: &Ctx, req: &Request, method: &Method, path: &str, body: &str) -> R
                 let pending = user.status == "pending";
                 Ok(ok(json!({ "token": token, "user": user, "renamed": renamed, "pending": pending, "community": { "name": store::community_name(conn), "version": VERSION } })))
             }
+            (Method::Post, ["api", "v1", "me", "phone"]) => {
+                let u = auth(conn, req)?;
+                Ok(ok(json!({ "code": store::create_phone_code(conn, &u.uid).map_err(db)? })))
+            }
+            (Method::Delete, ["api", "v1", "me", "phone"]) => {
+                let u = auth(conn, req)?;
+                conn.execute("DELETE FROM phone_tokens WHERE user_uid = ?1", [&u.uid]).map_err(db)?;
+                Ok(ok(json!({ "ok": true })))
+            }
+            (Method::Post, ["api", "v1", "phone"]) => {
+                let r: Value = parse(body)?;
+                let token = store::redeem_phone_code(conn, r["code"].as_str().unwrap_or("")).map_err(db)?;
+                let token = token.ok_or_else(|| err(400, "This phone link was already used or has expired. Copy a new one in Tallystone on your computer."))?;
+                Ok(ok(json!({ "token": token })))
+            }
             (Method::Get, ["api", "v1", "me"]) => {
                 let u = auth_any(conn, req)?;
                 let email: String = conn.query_row("SELECT email FROM users WHERE uid = ?1", [&u.uid], |r| r.get(0)).unwrap_or_default();
@@ -688,8 +816,8 @@ fn route(ctx: &Ctx, req: &Request, method: &Method, path: &str, body: &str) -> R
                 Ok(ok(json!({ "ok": true })))
             }
             (Method::Get, ["api", "v1", "activity"]) => {
-                auth(conn, req)?;
-                Ok(ok(json!({ "activity": store::activity(conn, 80).map_err(db)? })))
+                let u = auth(conn, req)?;
+                Ok(ok(json!({ "activity": store::activity(conn, &u, 80).map_err(db)? })))
             }
             (Method::Get, ["api", "v1", "members"]) => {
                 auth(conn, req)?;
@@ -888,6 +1016,9 @@ fn route(ctx: &Ctx, req: &Request, method: &Method, path: &str, body: &str) -> R
             (Method::Post, ["api", "v1", "sync"]) => {
                 let u = auth(conn, req)?;
                 let r: SyncReq = parse(body)?;
+                if from_phone(req) && r.changes.iter().any(|c| c.kind != "card" || c.deleted) {
+                    return Err(err(403, "The phone page can only add and edit cards"));
+                }
                 sync(conn, &u, r)
             }
             _ => Err(err(404, "Not found")),
@@ -904,6 +1035,7 @@ fn sync(conn: &Connection, user: &User, r: SyncReq) -> Result<Reply, Reply> {
     let mut results = Vec::with_capacity(r.changes.len());
     let mut stale = Vec::new();
     let tx = conn.unchecked_transaction().map_err(db)?;
+    let full = !r.changes.is_empty() && store::storage_full(conn, 0);
     for c in r.changes {
         let mut ch = Change { kind: c.kind, uid: c.uid, board_uid: c.board_uid, data: c.data, updated_at: c.updated_at, deleted: c.deleted };
         // Clients may not know the board of an item they deleted; use the server's copy.
@@ -915,6 +1047,10 @@ fn sync(conn: &Connection, user: &User, r: SyncReq) -> Result<Reply, Reply> {
                     continue;
                 }
             }
+        }
+        if full && !ch.deleted {
+            results.push(json!({ "kind": ch.kind, "uid": ch.uid, "ok": false, "error": store::FULL }));
+            continue;
         }
         let res = match store::apply(&tx, user, &ch).map_err(db)? {
             Outcome::Accepted(rev) => json!({ "kind": ch.kind, "uid": ch.uid, "ok": true, "rev": rev }),

@@ -3,7 +3,7 @@ import { Ban, Check, Cloud, CloudOff, Copy, Download, Layers, Link2, Loader2, Lo
 import { useEffect, useState } from "react";
 import { api, type CommunityActivity, type CommunityBan, type CommunityInvite, type CommunityMember, type CommunityRole, type RemoteBoard } from "../lib/api";
 import { useStore } from "../lib/store";
-import { cn, errMsg, timeAgo } from "../lib/utils";
+import { cn, errMsg, isExposed, timeAgo } from "../lib/utils";
 import { Card, Dot, Empty, Item, Notice, Page, Row, Tabs } from "./settings/kit";
 import { ServerExtras } from "./ServerExtras";
 import { ServerPanel } from "./ServerPanel";
@@ -100,6 +100,20 @@ function NotConnected() {
   const [busy, setBusy] = useState<"join" | "host" | null>(null);
 
   const join = async () => {
+    if (isExposed(link)) {
+      useStore.getState().set({
+        confirm: {
+          title: "This link isn't encrypted",
+          message: "It starts with http://, so others on the way can read what you send, including your sign-in. Ask for an https:// or tallystone:// link if you can.",
+          action: "Join anyway",
+          onConfirm: doJoin,
+        },
+      });
+      return;
+    }
+    await doJoin();
+  };
+  const doJoin = async () => {
     setBusy("join");
     const st = await s.run(() => api.communityConnect(link, name));
     setBusy(null);
@@ -338,6 +352,11 @@ function StatusCard() {
           )}
         </Popover>
       </div>
+      {!c.peer && !!c.url && isExposed(c.url) && (
+        <div className="mt-4">
+          <Notice tone="warn">The connection to this community isn't encrypted (http://), so others on the way can read it. Ask the owner to set up HTTPS.</Notice>
+        </div>
+      )}
       {(c.pending || c.lastError || c.revoked) && (
         <div className="mt-4">
           {c.revoked ? (
@@ -582,7 +601,7 @@ function MembersTab({ pending, reloadPending }: { pending: CommunityMember[]; re
                             close();
                             s.ask({
                               title: `Ban ${m.name}?`,
-                              message: "They're removed now and can't rejoin from this computer, even with a new invite. You can lift the ban later. Their past changes stay.",
+                              message: "They're removed now and can't rejoin from this computer, even with a new invite. The invite link they joined with stops working for everyone. You can lift the ban later. Their past changes stay.",
                               action: "Ban",
                               onConfirm: async () => {
                                 await s.run(() => api.communityBanMember(m.uid));

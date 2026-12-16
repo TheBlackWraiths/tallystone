@@ -360,3 +360,342 @@ fn teams_and_server_boards() {
         assert!(log["log"].to_string().contains(what), "{what}");
     }
 }
+
+/// Pull a board from `cursor` the way the app does, page by page.
+fn pull_all(s: &Srv, token: &str, board: &str, mut cursor: i64) -> (Vec<Value>, i64) {
+    let mut all = Vec::new();
+    for _ in 0..20 {
+        let r = s.sync(token, json!({ board: cursor }), json!([]));
+        all.extend(r["changes"].as_array().unwrap().iter().cloned());
+        cursor = r["boards"][board].as_i64().unwrap();
+        if !r["more"].as_bool().unwrap() {
+            return (all, cursor);
+        }
+    }
+    panic!("never finished pulling");
+}
+
+#[test]
+fn restore_reaches_every_app() {
+    let (s, code, dir) = server();
+    let owner = tok(&s.join(&code, "Olive"));
+    let t = tallystone_server::store::now() - 60_000;
+    let item = |kind: &str, uid: &str, board: &str, name: &str, at: i64| json!({ "kind": kind, "uid": uid, "boardUid": board, "data": { "name": name }, "updatedAt": at });
+    let (board, late) = ("b".repeat(32), "c".repeat(32));
+    let card = |n: usize| format!("{n:032x}");
+
+    // More items than fit in one page (2000).
+    let mut changes = vec![item("board", &board, &board, "Big", t)];
+    changes.extend((1..=4500).map(|n| item("card", &card(n), &board, "before", t)));
+    let r = s.sync(&owner, json!({}), json!(changes));
+    assert!(r["results"].as_array().unwrap().iter().all(|x| x["ok"] == true));
+    let name = s.call("POST", "/api/v1/server/backups", Some(json!({})), Some(&owner)).1["name"].as_str().unwrap().to_string();
+
+    // After the backup: every card edited, one card and one board added, one card deleted.
+    let edited = t + 30_000;
+    let mut changes: Vec<Value> = (2..=4500).map(|n| item("card", &card(n), &board, "after", edited)).collect();
+    changes.push(item("card", &card(9999), &board, "new", edited));
+    changes.push(json!({ "kind": "card", "uid": card(1), "boardUid": board, "data": {}, "updatedAt": edited, "deleted": true }));
+    changes.push(item("board", &late, &late, "Late", edited));
+    changes.push(item("card", &card(8888), &late, "late card", edited));
+    s.sync(&owner, json!({}), json!(changes));
+    let (_, cursor) = pull_all(&s, &owner, &board, 0);
+    let (_, late_cursor) = pull_all(&s, &owner, &late, 0);
+
+    let (st, info) = s.call("POST", &format!("/api/v1/server/backups/{name}/restore"), Some(json!({})), Some(&owner));
+    assert_eq!(st, 200, "{info}");
+    assert!(!dir.join("restore-tmp").exists());
+
+    // An app that was up to date gets every change, newer than its own copy.
+    let (got, _) = pull_all(&s, &owner, &board, cursor);
+    let find = |uid: &str| got.iter().find(|e| e["uid"] == uid).unwrap_or_else(|| panic!("{uid} missing"));
+    for n in 1..=4500 {
+        let e = find(&card(n));
+        assert_eq!(e["data"]["name"], "before");
+        assert_eq!(e["deleted"], false);
+        assert!(e["updatedAt"].as_i64().unwrap() > edited);
+    }
+    assert_eq!(find(&card(9999))["deleted"], true);
+    // A board shared since then is unshared, without deleting what's in it.
+    let (got, _) = pull_all(&s, &owner, &late, late_cursor);
+    assert_eq!(got.len(), 1);
+    assert_eq!((&got[0]["kind"], &got[0]["deleted"]), (&json!("board"), &json!(true)));
+    // New members get everything too.
+    assert!(pull_all(&s, &owner, &board, 0).0.len() >= 4501);
+}
+
+#[test]
+fn opening_repairs_shared_revisions() {
+    use tallystone_server::store;
+    let dir = std::env::temp_dir().join(format!("tallystone-revs-{}", store::random_hex(4)));
+    let conn = store::open(&dir).unwrap();
+    for n in 0..5 {
+        conn.execute("INSERT INTO entities (kind, uid, board_uid, data, updated_at, rev) VALUES ('card', ?1, 'b', '{}', 1, 7)", [format!("u{n}")]).unwrap();
+    }
+    store::set_meta(&conn, "rev", "7").unwrap();
+    drop(conn);
+    let conn = store::open(&dir).unwrap();
+    let (n, low, high): (i64, i64, i64) = conn.query_row("SELECT COUNT(DISTINCT rev), MIN(rev), MAX(rev) FROM entities", [], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?))).unwrap();
+    assert_eq!((n, low), (5, 8));
+    assert_eq!(store::meta(&conn, "rev").unwrap(), high.to_string());
+    drop(conn);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn deleting_a_card_takes_others_comments_along() {
+    let (s, code, _dir) = server();
+    let owner = tok(&s.join(&code, "Olive"));
+    let member = tok(&s.join(&s.invite(&owner, "member"), "Mel"));
+    let (board, card, comment) = ("b".repeat(32), "c".repeat(32), "d".repeat(32));
+    let put = |kind: &str, uid: &str, data: Value| json!({ "kind": kind, "uid": uid, "boardUid": board, "data": data, "updatedAt": 1 });
+    let del = |kind: &str, uid: &str| json!({ "kind": kind, "uid": uid, "boardUid": "", "data": {}, "updatedAt": 2, "deleted": true });
+    s.sync(&owner, json!({}), json!([put("board", &board, json!({ "name": "B" })), put("card", &card, json!({})), put("comment", &comment, json!({ "cardUid": card }))]));
+    // Not on its own, but along with the card.
+    assert_eq!(s.sync(&member, json!({}), json!([del("comment", &comment)]))["results"][0]["ok"], false);
+    let r = s.sync(&member, json!({}), json!([del("card", &card), del("comment", &comment)]));
+    assert!(r["results"].as_array().unwrap().iter().all(|x| x["ok"] == true), "{r}");
+}
+
+#[test]
+fn activity_hides_boards_you_cannot_open() {
+    let (s, code, _dir) = server();
+    let owner = tok(&s.join(&code, "Olive"));
+    let member = tok(&s.join(&s.invite(&owner, "member"), "Mel"));
+    let put = |kind: &str, uid: &str, board: &str, data: Value| json!({ "kind": kind, "uid": uid, "boardUid": board, "data": data, "updatedAt": 1 });
+    let (open, secret) = ("a".repeat(32), "b".repeat(32));
+    s.sync(&owner, json!({}), json!([put("board", &open, &open, json!({ "name": "Open" }))]));
+    let mut changes = vec![put("board", &secret, &secret, json!({ "name": "Secret" }))];
+    changes.extend((0..100).map(|n| put("card", &format!("{n:032x}"), &secret, json!({ "title": "Layoffs" }))));
+    s.sync(&owner, json!({}), json!(changes));
+    s.call("PUT", &format!("/api/v1/boards/{secret}/access"), Some(json!({ "access": "restricted", "members": [] })), Some(&owner));
+    let seen = |t: &str| s.call("GET", "/api/v1/activity", None, Some(t)).1["activity"].as_array().unwrap().clone();
+    // Hidden items don't use up the list either.
+    assert_eq!(seen(&member).len(), 1);
+    assert_eq!(seen(&member)[0]["board"], "Open");
+    assert_eq!(seen(&owner).len(), 80);
+}
+
+#[test]
+fn invites_end_with_their_creator() {
+    let (s, code, _dir) = server();
+    let owner = tok(&s.join(&code, "Olive"));
+    let admin = || s.join(&s.invite(&owner, "admin"), "Ada");
+    let uid = |j: &Value| j["user"]["uid"].as_str().unwrap().to_string();
+    // Removed, banned and demoted admins.
+    let (a, b, c) = (admin(), admin(), admin());
+    let codes = [&a, &b, &c].map(|j| s.invite(&tok(j), "admin"));
+    assert_eq!(s.call("DELETE", &format!("/api/v1/members/{}", uid(&a)), None, Some(&owner)).0, 200);
+    assert_eq!(s.call("POST", &format!("/api/v1/members/{}/ban", uid(&b)), Some(json!({})), Some(&owner)).0, 200);
+    assert_eq!(s.call("PATCH", &format!("/api/v1/members/{}", uid(&c)), Some(json!({ "role": "member" })), Some(&owner)).0, 200);
+    for code in &codes {
+        assert!(s.join(code, "Back")["token"].is_null());
+    }
+    // Everyone else's still work.
+    assert_eq!(s.join(&s.invite(&owner, "admin"), "Zoe")["user"]["role"], "admin");
+}
+
+#[test]
+fn smtp_password_stays_with_its_server() {
+    let (s, code, _dir) = server();
+    let owner = tok(&s.join(&code, "Olive"));
+    let save = |v: Value| s.call("PATCH", "/api/v1/extras", Some(v), Some(&owner)).1["smtpPassSet"].clone();
+    assert_eq!(save(json!({ "smtpHost": "mail.example.com", "smtpPort": "587", "smtpPass": "pw" })), true);
+    assert_eq!(save(json!({ "smtpHost": "mail.example.com", "smtpPort": "587", "smtpFrom": "a@example.com", "smtpPass": "" })), true);
+    assert_eq!(save(json!({ "smtpHost": "evil.example.com", "smtpPass": "" })), false);
+    assert_eq!(save(json!({ "smtpHost": "new.example.com", "smtpPass": "pw2" })), true);
+    assert_eq!(save(json!({ "smtpPort": "25" })), false);
+}
+
+#[test]
+fn strangers_cannot_stop_the_server() {
+    let (s, code, _dir) = server();
+    let owner = tok(&s.join(&code, "Olive"));
+    let open = |head: &str| {
+        let mut c = TcpStream::connect(("127.0.0.1", s.port)).unwrap();
+        c.write_all(head.as_bytes()).unwrap();
+        c
+    };
+    // A body size nobody could store used to end the process.
+    drop(open("POST /api/v1/join HTTP/1.1\r\nHost: x\r\nContent-Length: 90000000000000\r\n\r\n{"));
+    // Far more stalled requests than there are threads, of every kind.
+    let mut held = Vec::new();
+    for n in 0..120 {
+        let path = ["/api/v1/join", "/api/v1/wait", "/api/v1/sync", "/api/v1/blobs/x"][n % 4];
+        held.push(open(&format!("POST {path} HTTP/1.1\r\nHost: x\r\nAuthorization: Bearer nope\r\nContent-Length: 5000\r\n\r\n{{")));
+    }
+    std::thread::sleep(std::time::Duration::from_millis(500));
+    let t = std::time::Instant::now();
+    assert_eq!(s.call("GET", "/api/v1/info", None, None).0, 200);
+    let board = "b".repeat(32);
+    let big = "x".repeat(50_000);
+    let r = s.sync(&owner, json!({}), json!([{ "kind": "board", "uid": board, "boardUid": board, "data": { "name": "B", "description": big }, "updatedAt": 1 }]));
+    assert_eq!(r["results"][0]["ok"], true);
+    assert!(t.elapsed() < std::time::Duration::from_secs(5));
+    // Once they let go, others can join again.
+    drop(held);
+    assert!(s.join(&s.invite(&owner, "member"), "Mel")["token"].is_string());
+}
+
+#[test]
+fn people_only_speak_for_themselves() {
+    let (s, code, _dir) = server();
+    let oj = s.join(&code, "Olive");
+    let mj = s.join(&s.invite(&tok(&oj), "member"), "Mel");
+    let (owner, mel) = (tok(&oj), tok(&mj));
+    let (ouid, muid) = (oj["user"]["uid"].as_str().unwrap(), mj["user"]["uid"].as_str().unwrap());
+    let b = "b".repeat(32);
+    let put = |kind: &str, uid: &str, at: i64, data: Value| json!({ "kind": kind, "uid": uid, "boardUid": b, "data": data, "updatedAt": at });
+    let who = |uid: &str, key: &str| s.sync(&owner, json!({ &b: 0 }), json!([]))["changes"].as_array().unwrap().iter().find(|e| e["uid"] == uid).unwrap()["data"][key].clone();
+    s.sync(&mel, json!({}), json!([
+        put("board", &b, 1, json!({ "name": "B" })),
+        put("comment", "fake", 1, json!({ "body": "I quit", "authorUid": ouid })),
+        put("comment", "real", 1, json!({ "body": "hi", "authorUid": muid })),
+        put("time_entry", "time", 1, json!({ "memberUid": ouid })),
+    ]));
+    assert_eq!(who("fake", "authorUid"), Value::Null);
+    assert_eq!(who("time", "memberUid"), Value::Null);
+    assert_eq!(who("real", "authorUid"), muid);
+    // Editing doesn't change whose comment it is, in either direction.
+    s.sync(&mel, json!({}), json!([put("comment", "real", 2, json!({ "body": "edited", "authorUid": ouid }))]));
+    assert_eq!((who("real", "authorUid"), who("real", "body")), (json!(muid), json!("edited")));
+}
+
+#[test]
+fn phone_links_work_once_and_only_for_cards() {
+    let (s, code, _dir) = server();
+    let owner = tok(&s.join(&code, "Olive"));
+    let b = "b".repeat(32);
+    let put = |kind: &str, uid: &str, deleted: bool| json!([{ "kind": kind, "uid": uid, "boardUid": b, "data": { "title": "x" }, "updatedAt": 1, "deleted": deleted }]);
+    s.sync(&owner, json!({}), put("board", &b, false));
+    let link = || s.call("POST", "/api/v1/me/phone", Some(json!({})), Some(&owner)).1["code"].as_str().unwrap().to_string();
+    let swap = |c: &str| s.call("POST", "/api/v1/phone", Some(json!({ "code": c })), None);
+    let c = link();
+    // The code itself isn't a sign-in.
+    assert_eq!(s.call("GET", "/api/v1/me", None, Some(&c)).0, 401);
+    let phone = tok(&swap(&c).1);
+    assert_eq!(swap(&c).0, 400);
+    assert_eq!(s.call("GET", "/api/v1/me", None, Some(&phone)).1["user"]["name"], "Olive");
+    assert_eq!(s.call("GET", "/api/v1/wait?since=0", None, Some(&phone)).0, 200);
+    assert_eq!(s.sync(&phone, json!({}), put("card", "c1", false))["results"][0]["ok"], true);
+    // Nothing else, although the link's owner could.
+    for (kind, del) in [("card", true), ("board", true), ("board", false), ("comment", false)] {
+        assert_eq!(s.call("POST", "/api/v1/sync", Some(json!({ "boards": {}, "changes": put(kind, &b, del) })), Some(&phone)).0, 403);
+    }
+    for (m, p) in [("GET", "/api/v1/members"), ("POST", "/api/v1/invites"), ("GET", "/api/v1/server/export"), ("POST", "/api/v1/me/phone"), ("PATCH", "/api/v1/me"), ("GET", "/api/v1/boards")] {
+        assert_eq!(s.call(m, p, Some(json!({ "role": "owner" })), Some(&phone)).0, 403, "{p}");
+    }
+    assert_eq!(s.call("DELETE", "/api/v1/me/phone", None, Some(&owner)).0, 200);
+    assert_eq!(s.call("GET", "/api/v1/me", None, Some(&phone)).0, 401);
+    // Removing a member signs out their phone.
+    let mj = s.join(&s.invite(&owner, "member"), "Mel");
+    let c = s.call("POST", "/api/v1/me/phone", Some(json!({})), Some(&tok(&mj))).1["code"].as_str().unwrap().to_string();
+    let phone = tok(&swap(&c).1);
+    s.call("DELETE", &format!("/api/v1/members/{}", mj["user"]["uid"].as_str().unwrap()), None, Some(&owner));
+    assert_eq!(s.call("GET", "/api/v1/me", None, Some(&phone)).0, 401);
+}
+
+#[test]
+fn presence_hides_boards_you_cannot_open() {
+    let (s, code, _dir) = server();
+    let owner = tok(&s.join(&code, "Olive"));
+    let mel = tok(&s.join(&s.invite(&owner, "member"), "Mel"));
+    let (open, secret) = ("a".repeat(32), "b".repeat(32));
+    for b in [&open, &secret] {
+        s.sync(&owner, json!({}), json!([{ "kind": "board", "uid": b, "boardUid": b, "data": { "name": "B" }, "updatedAt": 1 }]));
+    }
+    s.call("PUT", &format!("/api/v1/boards/{secret}/access"), Some(json!({ "access": "restricted", "members": [] })), Some(&owner));
+    let seen = |board: &str, t: &str| {
+        s.call("POST", "/api/v1/presence", Some(json!({ "boardUid": board, "cardUid": "c1", "typing": true })), Some(&owner));
+        s.call("GET", "/api/v1/wait?since=0", None, Some(t)).1["presence"][0].clone()
+    };
+    let p = seen(&secret, &mel);
+    assert_eq!((&p["name"], &p["boardUid"], &p["cardUid"], &p["typing"]), (&json!("Olive"), &Value::Null, &Value::Null, &json!(false)));
+    assert_eq!(seen(&secret, &owner)["boardUid"], secret.as_str());
+    assert_eq!(seen(&open, &mel)["cardUid"], "c1");
+}
+
+#[test]
+fn bans_end_the_invite_they_used() {
+    let (s, code, _dir) = server();
+    let owner = tok(&s.join(&code, "Olive"));
+    let (used, other) = (s.invite(&owner, "member"), s.invite(&owner, "member"));
+    let mel = s.join(&used, "Mel");
+    s.call("POST", &format!("/api/v1/members/{}/ban", mel["user"]["uid"].as_str().unwrap()), Some(json!({})), Some(&owner));
+    assert!(s.join(&used, "Mel again")["token"].is_null());
+    assert!(s.join(&other, "Zoe")["token"].is_string());
+}
+
+fn put_blob(s: &Srv, token: &str, bytes: &str) -> u16 {
+    s.raw("PUT", &format!("/api/v1/blobs/{}", tallystone_server::store::hash(bytes)), Some(bytes.into()), Some(token), &[]).0
+}
+
+#[test]
+fn storage_has_a_limit() {
+    let (s, code, dir) = server();
+    let owner = tok(&s.join(&code, "Olive"));
+    let mj = s.join(&s.invite(&owner, "member"), "Mel");
+    let mel = tok(&mj);
+    assert_eq!(put_blob(&s, &mel, "one"), 200);
+    let (_, info) = s.call("PATCH", "/api/v1/server", Some(json!({ "storageLimitGb": 4 })), Some(&owner));
+    assert_eq!(info["config"]["storageLimitGb"], 4);
+    // Pretend Mel already stored a gigabyte: a quarter of the space.
+    let conn = tallystone_server::store::open(&dir).unwrap();
+    conn.execute("INSERT INTO files (hash, size, user_uid) VALUES ('x', 1073741824, ?1)", [mj["user"]["uid"].as_str().unwrap()]).unwrap();
+    assert_eq!(put_blob(&s, &mel, "two"), 507);
+    assert_eq!(put_blob(&s, &mel, "one"), 200); // already here
+    assert_eq!(put_blob(&s, &owner, "two"), 200);
+    // Full: nothing new, but deleting still works.
+    conn.execute("INSERT INTO files (hash, size) VALUES ('y', 4294967296)", []).unwrap();
+    assert_eq!(put_blob(&s, &owner, "three"), 507);
+    let b = "b".repeat(32);
+    let change = |deleted: bool| json!([{ "kind": "board", "uid": b, "boardUid": b, "data": { "name": "B" }, "updatedAt": 1, "deleted": deleted }]);
+    let r = s.sync(&owner, json!({}), change(false));
+    assert!(r["results"][0]["error"].as_str().unwrap().contains("out of storage"));
+    s.call("PATCH", "/api/v1/server", Some(json!({ "storageLimitGb": 50 })), Some(&owner));
+    assert_eq!(s.sync(&owner, json!({}), change(false))["results"][0]["ok"], true);
+}
+
+#[test]
+fn email_password_stays_out_of_the_database() {
+    use tallystone_server::store;
+    let dir = std::env::temp_dir().join(format!("tallystone-secret-{}", store::random_hex(4)));
+    let secret = "correct-horse-battery";
+    let has = |p: &std::path::Path| std::fs::read(p).unwrap_or_default().windows(secret.len()).any(|w| w == secret.as_bytes());
+    // As an older version left it: in the database and a backup.
+    let conn = store::open(&dir).unwrap();
+    conn.execute("DELETE FROM meta WHERE key = 'backupsCleaned'", []).unwrap();
+    store::set_meta(&conn, "smtpPass", secret).unwrap();
+    let backups = dir.join("backups");
+    std::fs::create_dir_all(&backups).unwrap();
+    let old = backups.join("community-20260101-000000.db");
+    conn.execute("VACUUM INTO ?1", [old.to_string_lossy().to_string()]).unwrap();
+    let made = std::fs::metadata(&old).unwrap().modified().unwrap();
+    drop(conn);
+    assert!(has(&old));
+
+    let conn = store::open(&dir).unwrap();
+    assert_eq!(store::smtp_pass(&conn).as_deref(), Some(secret));
+    assert!(!has(&old));
+    assert_eq!(std::fs::metadata(&old).unwrap().modified().unwrap(), made);
+    drop(conn);
+    assert!(!has(&dir.join("community.db")) && !has(&dir.join("community.db-wal")));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn upgrade_requests_do_not_hang() {
+    let (s, _code, _dir) = server();
+    let held: Vec<_> = (0..8)
+        .map(|_| {
+            let mut c = TcpStream::connect(("127.0.0.1", s.port)).unwrap();
+            c.write_all(b"GET / HTTP/1.1\r\nHost: x\r\nConnection: upgrade\r\n\r\n").unwrap();
+            c
+        })
+        .collect();
+    std::thread::sleep(std::time::Duration::from_millis(300));
+    let t = std::time::Instant::now();
+    assert_eq!(s.call("GET", "/api/v1/info", None, None).0, 200);
+    assert!(t.elapsed() < std::time::Duration::from_secs(5));
+    drop(held);
+}

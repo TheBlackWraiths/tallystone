@@ -504,14 +504,16 @@ export function currentRole(board: BoardData | null, memberId: number | null): R
 }
 
 /** Viewers are read-only; anyone not listed (legacy data) may edit. */
+export function canEditBoard(s: Pick<State, "board" | "currentMemberId" | "community">): boolean {
+  if (currentRole(s.board, s.currentMemberId) === "viewer") return false;
+  // Community viewers can read shared boards but not change them.
+  const c = s.community;
+  // Read-only shared boards: you're a viewer in that community, or the board is view-only for you.
+  return !(s.board && c?.readOnlyBoardIds?.includes(s.board.board.id));
+}
+
 export function useCanEdit(): boolean {
-  return useStore((s) => {
-    if (currentRole(s.board, s.currentMemberId) === "viewer") return false;
-    // Community viewers can read shared boards but not change them.
-    const c = s.community;
-    // Read-only shared boards: you're a viewer in that community, or the board is view-only for you.
-    return !(s.board && c?.readOnlyBoardIds?.includes(s.board.board.id));
-  });
+  return useStore(canEditBoard);
 }
 
 /** Whether a board is synced with the connected community. */

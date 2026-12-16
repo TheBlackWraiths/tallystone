@@ -78,8 +78,8 @@ pub fn run() {
             std::fs::create_dir_all(&dir)?;
             sync::install_crash_hook(dir.join("crash.txt"));
             let path = dir.join("data.db");
-            let conn = db::open(&path)?;
-            sync::install_change_hook(&conn);
+            let mut conn = db::open(&path)?;
+            sync::install_change_hook(&mut conn);
             if let Some(old) = migrated_from {
                 // Attachment paths are absolute; point them at the copied files.
                 let (old, new) = (old.to_string_lossy().to_string(), dir.to_string_lossy().to_string());

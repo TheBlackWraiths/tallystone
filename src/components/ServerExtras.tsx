@@ -64,10 +64,19 @@ function PersonalExtras() {
           icon={Copy}
           onClick={async () => {
             const link = await s.run(() => api.communityMobileLink());
-            if (link) copy(link, "Phone link copied. Open it in your phone's browser.");
+            if (link) copy(link, "Phone link copied. Open it in your phone's browser within 10 minutes; it works once.");
           }}
         >
           Copy phone link
+        </Button>
+        <Button
+          size="sm"
+          variant="ghost"
+          onClick={async () => {
+            if (await s.run(() => api.communityExtra("DELETE", "/api/v1/me/phone"))) s.notify("Your phones were signed out");
+          }}
+        >
+          Sign out phones
         </Button>
       </Row>
       <Row icon={Mail} title="Daily email" desc="Cards assigned to you that are due, and what changed. Leave empty to stop. An admin has to set up email first.">
@@ -250,7 +259,11 @@ function EmailSettings() {
           onClick={async () => {
             const { smtpPassSet: _ignored, ...rest } = v;
             const r = await s.run(() => api.communityExtra("PATCH", "/api/v1/extras", { ...rest, smtpPass: pass }));
-            if (r) { setV(r); setPass(""); s.notify("Email settings saved"); }
+            if (r) {
+              setV(r);
+              setPass("");
+              s.notify(v.smtpPassSet && !r.smtpPassSet ? "Saved. Enter the password again for the new mail server" : "Email settings saved");
+            }
           }}
         >
           Save

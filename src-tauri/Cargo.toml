@@ -1,6 +1,6 @@
 [package]
 name = "tallystone"
-version = "0.2.3"
+version = "0.2.4"
 edition = "2021"
 license = "GPL-3.0-only"
 
@@ -17,7 +17,7 @@ tauri-plugin-dialog = "2"
 tauri-plugin-opener = "2"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-rusqlite = { version = "0.32", features = ["bundled", "backup", "hooks"] }
+rusqlite = { version = "0.44", features = ["bundled", "backup", "hooks"] }
 tauri-plugin-notification = "2"
 ureq = { version = "2", default-features = false, features = ["native-tls", "json"] }
 tallystone-server = { path = "../server", default-features = false }
@@ -30,8 +30,8 @@ sha2 = "0.10"
 base64 = "0.22"
 
 [profile.release]
-# Thin LTO with parallel codegen: a few % larger binary, much faster release builds.
-lto = "thin"
+# No link-time optimization: it doubled the build time to save about 2% in size.
+lto = "off"
 opt-level = "s"
 panic = "abort"
 strip = true

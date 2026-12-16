@@ -817,6 +817,17 @@ pub fn get_card(conn: &Connection, id: i64) -> AppResult<Card> {
 }
 
 /// Delete attachment files on disk for attachments matching `filter` (SQL over attachments a).
+/// Whether an attachment's path is a file this app stored. Paths can come from an
+/// imported backup someone else made, so nothing else is ever read, opened or deleted.
+pub fn own_file(conn: &Connection, path: &str) -> bool {
+    let p = Path::new(path);
+    let Some(root) = conn.path().and_then(|d| Path::new(d).parent()) else { return false };
+    let plain = p.components().all(|c| !matches!(c, std::path::Component::ParentDir | std::path::Component::CurDir));
+    // ':' after the drive would name a hidden stream of another file.
+    let stream = p.file_name().is_some_and(|n| n.to_string_lossy().contains(':'));
+    plain && !stream && ["attachments", "blobs"].iter().any(|d| p.starts_with(root.join(d)))
+}
+
 pub fn remove_attachment_files<P: Params>(conn: &Connection, filter: &str, p: P) -> AppResult<()> {
     let mut stmt = conn.prepare(&format!("SELECT a.path FROM attachments a WHERE {filter}"))?;
     let paths = stmt
@@ -828,7 +839,9 @@ pub fn remove_attachment_files<P: Params>(conn: &Connection, filter: &str, p: P)
         if p.parent().and_then(|d| d.file_name()).is_some_and(|n| n == "blobs") {
             continue;
         }
-        let _ = std::fs::remove_file(path);
+        if own_file(conn, &path) {
+            let _ = std::fs::remove_file(path);
+        }
     }
     Ok(())
 }
@@ -1051,6 +1064,28 @@ fn seed(conn: &Connection) -> AppResult<()> {
 #[cfg(test)]
 mod repair_tests {
     use super::*;
+
+    #[test]
+    fn only_touches_its_own_files() {
+        let dir = std::env::temp_dir().join(format!("ts-own-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("attachments/1")).unwrap();
+        let conn = open(&dir.join("data.db")).unwrap();
+        let (mine, other) = (dir.join("attachments/1/a.txt"), dir.join("other.txt"));
+        std::fs::write(&mine, "x").unwrap();
+        std::fs::write(&other, "x").unwrap();
+        let sneaky = dir.join("attachments").join("..").join("other.txt");
+        let card: i64 = conn.query_row("SELECT id FROM cards LIMIT 1", [], |r| r.get(0)).unwrap();
+        for p in [&mine, &other, &sneaky] {
+            conn.execute("INSERT INTO attachments (card_id, name, path, size, created_at) VALUES (?1, 'a', ?2, 1, 1)", params![card, p.to_string_lossy()]).unwrap();
+        }
+        assert!(own_file(&conn, &mine.to_string_lossy()));
+        assert!(!own_file(&conn, &sneaky.to_string_lossy()));
+        remove_attachment_files(&conn, "a.card_id = ?1", [card]).unwrap();
+        assert!(!mine.exists());
+        assert!(other.exists());
+        drop(conn);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     /// A database stuck on an early draft of v5 (missing later columns/tables) is repaired on open.
     #[test]
