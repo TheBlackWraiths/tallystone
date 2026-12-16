@@ -4,6 +4,11 @@ A fast, local-first project board for Windows. Kanban, table, calendar, timeline
 
 Built with Tauri 2, Rust and SQLite on the backend, and React, TypeScript and Tailwind on the frontend.
 
+<picture>
+  <source media="(prefers-color-scheme: light)" srcset="docs/images/board-light.png">
+  <img src="docs/images/board.png" alt="A Tallystone board with lists for backlog, design, in progress and review">
+</picture>
+
 ## Features
 
 - **Workspaces and boards**: favorites, members and roles, backgrounds, archive, duplicate, templates, a default view per board.
@@ -19,6 +24,14 @@ Built with Tauri 2, Rust and SQLite on the backend, and React, TypeScript and Ta
 - **Integrations**: webhooks that post to Discord, Slack or any URL, with a delivery log and test button, plus a local REST API.
 - **Community sync**: share workspaces or single boards with friends or a team anywhere. Hosting is peer-to-peer and encrypted, or run the standalone server (on Windows it installs itself to the tray, and it keeps itself up to date). The owner gets a server panel in the app for settings, daily backups, restores and exports. [Read more](docs/community-server.md).
 - **Automatic updates**: the app checks GitHub releases, asks, then updates in place.
+
+## Screenshots
+
+| | |
+|---|---|
+| ![An open card with a cover picture, description and checklist](docs/images/card.png) **Cards** with covers, markdown, checklists and comments | ![Dashboard with progress, charts and time logged](docs/images/dashboard.png) **Dashboard** with progress, workload and time logged |
+| ![Timeline of cards across a month](docs/images/timeline.png) **Timeline** you can drag to reschedule | ![Calendar with cards on their due dates](docs/images/calendar.png) **Calendar** of everything that's due |
+| ![Cards listed in a table](docs/images/table.png) **Table** for editing many cards quickly | ![Automation rules for a board](docs/images/automations.png) **Automations** that handle the routine steps |
 
 ## Community boards in 30 seconds
 
