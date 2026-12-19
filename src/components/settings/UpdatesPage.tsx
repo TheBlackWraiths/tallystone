@@ -5,6 +5,7 @@ import { api } from "../../lib/api";
 import { useStore } from "../../lib/store";
 import { startTour } from "../Tour";
 import { useUpdater } from "../../lib/updater";
+import { UpdateProgress } from "../UpdateBanner";
 import { timeAgo } from "../../lib/utils";
 import { Button, Toggle } from "../ui";
 import { BoolSetting, Card, Dot, Page, Row } from "./kit";
@@ -76,18 +77,16 @@ export function UpdatesPage() {
               {u.notes && <div className="mt-3 max-h-60 overflow-y-auto whitespace-pre-wrap border-t border-line pt-3 text-xs leading-5 text-muted">{u.notes}</div>}
             </div>
           )}
-          {u.phase === "downloading" && (
+          {(u.phase === "downloading" || u.phase === "installing") && (
             <div>
-              <div className="mb-2 flex justify-between text-[13px]"><span>Downloading {u.latest}…</span><span className="text-muted">{Math.round(u.progress * 100)}%</span></div>
-              <div className="h-2 overflow-hidden rounded-full bg-hover">
-                <div className="h-full rounded-full bg-accent transition-[width] duration-300" style={{ width: `${Math.max(3, u.progress * 100)}%` }} />
-              </div>
+              <div className="mb-3 text-[13px] font-medium">{u.phase === "installing" ? `Installing ${u.latest}…` : `Downloading ${u.latest}`}</div>
+              <UpdateProgress big />
             </div>
           )}
           {u.phase === "ready" && (
             <div className="flex items-center gap-2.5 text-[13px]">
               <span className="anim-pop flex h-6 w-6 items-center justify-center rounded-full bg-emerald-500/15 text-emerald-500"><Check size={14} /></span>
-              <span className="flex-1">Installed. Restart to start using {u.latest}.</span>
+              <span className="flex-1">Downloaded. Restart to start using {u.latest}; it takes a few seconds.</span>
               <Button variant="primary" icon={RotateCw} className="press" onClick={u.restart}>{tr("Restart")}</Button>
             </div>
           )}
@@ -95,7 +94,7 @@ export function UpdatesPage() {
         {u.lastChecked && <div className="mt-2 text-right text-[11px] text-subtle">Last checked {timeAgo(u.lastChecked)}</div>}
       </Card>
       <Card>
-        <Row title="Check for updates automatically" desc="Look for new versions at startup and every few hours. You're always asked before anything installs.">
+        <Row title="Install updates when Tallystone opens" desc="When a new version is out, Tallystone installs it as it starts and reopens by itself, in a few seconds. While it's running it checks every few hours and asks before installing. Turn this off to check by hand.">
           <BoolSetting k="autoUpdate" />
         </Row>
       </Card>

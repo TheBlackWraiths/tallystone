@@ -305,3 +305,29 @@ html.theme-fade, html.theme-fade * { transition: background-color 0.25s ease, bo
     scroll-behavior: auto !important;
   }
 }
+
+/* Update progress: a soft track, an accent fill with moving stripes, a sweep while installing. */
+.update-track { background: color-mix(in srgb, var(--c-fg) 8%, transparent); }
+.update-fill {
+  background-color: var(--c-accent);
+  background-image:
+    linear-gradient(90deg, transparent, color-mix(in srgb, white 28%, transparent) 50%, transparent),
+    repeating-linear-gradient(-45deg, color-mix(in srgb, white 14%, transparent) 0 6px, transparent 6px 12px);
+  background-size: 200% 100%, 17px 100%;
+  animation: update-flow 1.6s linear infinite;
+  box-shadow: 0 0 12px color-mix(in srgb, var(--c-accent) 45%, transparent);
+}
+.update-sweep {
+  background: linear-gradient(90deg, transparent, var(--c-accent), transparent);
+  animation: travel 1.3s var(--ease-out) infinite;
+}
+.update-glow { background: radial-gradient(120% 90% at 50% 0%, color-mix(in srgb, var(--c-accent) 18%, transparent), transparent 70%); }
+.update-icon { box-shadow: 0 10px 30px -8px color-mix(in srgb, var(--c-accent) 55%, transparent), inset 0 0 0 1px var(--c-line); }
+.update-icon-busy::after {
+  content: ""; position: absolute; inset: -5px; border-radius: 1.2rem;
+  border: 2px solid transparent; border-top-color: var(--c-accent); border-right-color: color-mix(in srgb, var(--c-accent) 40%, transparent);
+  animation: spin 1.1s linear infinite;
+}
+@keyframes update-flow { from { background-position: 100% 0, 0 0 } to { background-position: -100% 0, 17px 0 } }
+@keyframes spin { to { transform: rotate(360deg) } }
+@media (prefers-reduced-motion: reduce) { .update-fill, .update-sweep, .update-icon-busy::after { animation: none; } }

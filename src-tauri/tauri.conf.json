@@ -67,7 +67,7 @@
         "https://github.com/TheBlackWraiths/tallystone/releases/latest/download/latest.json"
       ],
       "windows": {
-        "installMode": "passive"
+        "installMode": "quiet"
       }
     }
   }

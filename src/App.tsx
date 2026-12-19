@@ -14,7 +14,7 @@ import { Sidebar } from "./components/Sidebar";
 import { TopBar } from "./components/TopBar";
 import { ContextMenuHost, IconButton } from "./components/ui";
 import { TooltipHost, useNativeMenuReplacement } from "./components/ui/pickers";
-import { UpdateBanner } from "./components/UpdateBanner";
+import { UpdateBanner, UpdateOverlay } from "./components/UpdateBanner";
 import { startUpdateChecks } from "./lib/updater";
 import { ConfirmDialog, HomeView, NewBoardDialog, ShortcutsModal, TemplatesView } from "./components/Views";
 import { api, type BoardViewKind, type Presence } from "./lib/api";
@@ -302,6 +302,7 @@ export default function App() {
       <ContextMenuHost />
       <TooltipHost />
       <UpdateBanner />
+      <UpdateOverlay />
       <Tour />
 
       {s.toast && (
