@@ -963,8 +963,19 @@ fn one_member_cannot_take_every_wait_slot() {
             c
         })
         .collect();
-    std::thread::sleep(std::time::Duration::from_millis(500));
-    assert_eq!(s.call("GET", &format!("/api/v1/wait?since={v}"), None, Some(&owner)).0, 429);
+    // The held waits register on their own threads, which can take a while on a busy
+    // machine. A wait from version 0 answers at once, so it probes for a free slot
+    // without blocking: once all eight are taken it gets 429.
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(15);
+    let mut status = 0;
+    while std::time::Instant::now() < deadline {
+        status = s.call("GET", "/api/v1/wait?since=0", None, Some(&owner)).0;
+        if status == 429 {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    assert_eq!(status, 429, "the ninth wait from one member is refused");
     // Others still wait as usual (a change wakes them).
     let t = std::time::Instant::now();
     assert_eq!(s.call("GET", "/api/v1/wait?since=0", None, Some(&mel)).0, 200);

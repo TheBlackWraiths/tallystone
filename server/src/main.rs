@@ -3,7 +3,9 @@ mod standalone;
 use standalone::{build_links, peer, update, UPDATED};
 use std::path::PathBuf;
 use std::time::Duration;
-use tallystone_server::{Config, ConfigPatch, VERSION};
+use tallystone_server::{Config, VERSION};
+#[cfg(windows)]
+use tallystone_server::ConfigPatch;
 
 const HELP: &str = "tallystone-server — community sync server for Tallystone
 

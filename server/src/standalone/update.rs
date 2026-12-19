@@ -101,8 +101,10 @@ fn old_path(exe: &Path) -> PathBuf {
 }
 
 /// Swap the running program for `bytes`. The new version runs after a restart.
-fn replace_self(mut bytes: Vec<u8>) -> Result<(), String> {
+fn replace_self(bytes: Vec<u8>) -> Result<(), String> {
     let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+    #[cfg(windows)]
+    let mut bytes = bytes;
     #[cfg(windows)]
     if super::windows::is_tray_copy() {
         // Keep the tray copy windowed, and refresh the command-line copy next to it.

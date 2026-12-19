@@ -99,6 +99,7 @@ impl Links {
     }
 
     /// The link to hand out first: the peer link if there is one.
+    #[cfg(windows)]
     pub fn best(&self, code: &str) -> String {
         self.join(code).into_iter().next().map(|(_, l)| l).unwrap_or_default()
     }
