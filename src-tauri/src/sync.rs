@@ -1868,6 +1868,8 @@ pub struct CommunityStatus {
     name_taken: Option<String>,
     /// Connected peer-to-peer (public community hosted from someone's app).
     peer: bool,
+    /// The server's peer-to-peer id, when connected that way.
+    peer_id: Option<String>,
     host: HostStatus,
     /// Every community this app is in.
     communities: Vec<CommunitySummary>,
@@ -1928,6 +1930,7 @@ fn status_impl(conn: &Connection) -> AppResult<CommunityStatus> {
         renamed: meta(conn, "renamed").is_some(),
         name_taken: meta(conn, "nameTaken"),
         peer: meta(conn, "peer").is_some(),
+        peer_id: meta(conn, "peer"),
         host: host_status(conn),
         read_only_board_ids: read_only_boards(conn)?,
         pending: st.1.as_deref().is_some_and(|e| e.contains("approve your request")),

@@ -287,6 +287,8 @@ pub fn run_tray() -> ! {
             }
         }
     };
+    // Lets the server panel show how to reach the API without port forwarding.
+    let _ = tallystone_server::set_peer_id(&data, peer.as_ref().map(|p| p.id.as_str()));
     let links = Arc::new(Mutex::new(build_links(peer.as_ref().map(|p| p.id.as_str()), settings.public_url.as_deref(), port, false)));
     if settings.public_url.is_none() && settings.ip_lookup {
         let (links, id) = (links.clone(), peer.as_ref().map(|p| p.id.clone()));

@@ -348,7 +348,7 @@ function examples(url: string): Record<Lang, string> {
   return {
     curl: `curl ${url}/boards -H "Authorization: Bearer YOUR_KEY"
 
-curl -X POST ${url}/boards/BOARD_ID/cards -H "Authorization: Bearer YOUR_KEY" -H "Content-Type: application/json" -d "{\"title\": \"Check the backups\", \"dueDate\": \"2027-03-01\"}"`,
+curl -X POST ${url}/boards/BOARD_ID/cards -H "Authorization: Bearer YOUR_KEY" -H "Content-Type: application/json" -d "{\\"title\\": \\"Check the backups\\", \\"dueDate\\": \\"2027-03-01\\"}"`,
     powershell: `$api = "${url}"
 $auth = @{ Authorization = "Bearer YOUR_KEY" }
 
@@ -405,7 +405,8 @@ function ApiCard() {
   const copy = (text: string, what: string) => navigator.clipboard.writeText(text).then(() => s.notify(what));
   if (!info) return null; // older servers
   const url = info.address.url;
-  const peerId = info.address.peerId;
+  // Older servers don't report their id; the app knows it when it connects with a tallystone:// link.
+  const peerId = info.address.peerId ?? s.community?.peerId;
   // The app's own connection to this server, when it runs through this computer.
   const own = s.community?.url;
   const local = own && /^http:\/\/127\.0\.0\.1:\d+$/.test(own) && !url.startsWith(own) ? `${own}/api/ext/v1` : null;

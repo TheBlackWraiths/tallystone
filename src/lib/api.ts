@@ -172,6 +172,8 @@ export interface CommunityStatus {
   renamed: boolean;
   nameTaken: string | null;
   peer: boolean;
+  /** The server id, for communities joined with a tallystone:// link. */
+  peerId?: string | null;
   host: { running: boolean; port: number | null; lanUrl: string | null; publicUrl: string | null; publicId: string | null };
 }
 export interface RemoteBoard { uid: string; name: string; cards: number; createdBy: string | null; localBoardId: number | null }
