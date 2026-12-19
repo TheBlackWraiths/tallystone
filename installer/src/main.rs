@@ -27,6 +27,47 @@ fn desktop_dir() -> Option<PathBuf> {
     (!p.is_empty()).then(|| PathBuf::from(p))
 }
 
+/// A new, empty folder in %TEMP% with an unguessable name. Created here (it fails
+/// if anything already has that name), so nothing else can have planted files in it.
+fn private_temp_dir() -> std::io::Result<PathBuf> {
+    use std::hash::{BuildHasher, Hasher};
+    let base = std::env::temp_dir();
+    for attempt in 0..16u32 {
+        let mut name = String::from("tallystone-setup-");
+        for _ in 0..2 {
+            // RandomState is seeded from the operating system's random source.
+            let mut h = std::collections::hash_map::RandomState::new().build_hasher();
+            h.write_u32(std::process::id());
+            h.write_u32(attempt);
+            h.write_u128(std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0));
+            name.push_str(&format!("{:016x}", h.finish()));
+        }
+        let dir = base.join(name);
+        match std::fs::create_dir(&dir) {
+            Ok(()) => return Ok(dir),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(e) => return Err(e),
+        }
+    }
+    Err(std::io::Error::new(std::io::ErrorKind::AlreadyExists, "no free temporary folder name"))
+}
+
+/// Write the bundled installer into a fresh private folder.
+fn unpack() -> std::io::Result<(PathBuf, PathBuf)> {
+    use std::io::Write;
+    let dir = private_temp_dir()?;
+    let exe = dir.join("setup.exe");
+    let written = std::fs::OpenOptions::new().write(true).create_new(true).open(&exe).and_then(|mut f| {
+        f.write_all(PAYLOAD)?;
+        f.sync_all()
+    });
+    if let Err(e) = written {
+        let _ = std::fs::remove_dir_all(&dir);
+        return Err(e);
+    }
+    Ok((dir, exe))
+}
+
 fn default_dir() -> PathBuf {
     std::env::var_os("LOCALAPPDATA").map(PathBuf::from).unwrap_or_else(std::env::temp_dir).join("Tallystone")
 }
@@ -73,8 +114,7 @@ async fn install(app: AppHandle, dir: String, desktop: bool) -> Result<(), Strin
         // Silent NSIS always makes a desktop shortcut; remember whether one was already there.
         let shortcut = desktop_dir().map(|d| d.join("Tallystone.lnk"));
         let had_shortcut = shortcut.as_ref().is_some_and(|p| p.exists());
-        let tmp = std::env::temp_dir().join(format!("tallystone-setup-{}.exe", std::process::id()));
-        std::fs::write(&tmp, PAYLOAD).map_err(|e| format!("Couldn't unpack the installer: {e}"))?;
+        let (tmp_dir, tmp) = unpack().map_err(|e| format!("Couldn't unpack the installer: {e}"))?;
         emit(&app, "Installing Tallystone", 0.2);
         let mut cmd = Command::new(&tmp);
         cmd.arg("/S");
@@ -82,18 +122,29 @@ async fn install(app: AppHandle, dir: String, desktop: bool) -> Result<(), Strin
         cmd.arg(format!("/D={dir}"));
         #[cfg(windows)]
         cmd.creation_flags(CREATE_NO_WINDOW);
-        let mut child = cmd.spawn().map_err(|e| format!("Couldn't start the installer: {e}"))?;
+        let mut child = match cmd.spawn() {
+            Ok(c) => c,
+            Err(e) => {
+                let _ = std::fs::remove_dir_all(&tmp_dir);
+                return Err(format!("Couldn't start the installer: {e}"));
+            }
+        };
         // NSIS reports nothing in silent mode; ease toward the end while it works.
         let mut pct = 0.2;
         let status = loop {
-            if let Some(st) = child.try_wait().map_err(|e| e.to_string())? {
-                break st;
+            match child.try_wait() {
+                Ok(Some(st)) => break st,
+                Ok(None) => {}
+                Err(e) => {
+                    let _ = std::fs::remove_dir_all(&tmp_dir);
+                    return Err(e.to_string());
+                }
             }
             pct += (0.94 - pct) * 0.06;
             emit(&app, if pct < 0.6 { "Installing Tallystone" } else { "Creating shortcuts" }, pct);
             std::thread::sleep(Duration::from_millis(120));
         };
-        let _ = std::fs::remove_file(&tmp);
+        let _ = std::fs::remove_dir_all(&tmp_dir);
         if !status.success() {
             return Err(format!("The installer stopped with code {}. Close Tallystone if it's running and try again.", status.code().unwrap_or(-1)));
         }

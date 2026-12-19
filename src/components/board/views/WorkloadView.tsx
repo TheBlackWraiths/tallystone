@@ -6,6 +6,7 @@ import { cn, formatMinutes, todayStr } from "../../../lib/utils";
 import { EmptyState, MemberAvatar, useContextMenu } from "../../ui";
 import { CardBadges, cardMenuItems } from "../CardItem";
 import { useVisibleCards } from "./shared";
+import { t } from "../../../lib/i18n";
 
 /** Open cards grouped by assignee. Drag a card to another person to reassign it. */
 export function WorkloadView() {
@@ -17,7 +18,7 @@ export function WorkloadView() {
   const [over, setOver] = useState<number | null>(null);
   const columns = [
     ...board.members.map((m) => ({ id: m.member.id, name: m.member.name, color: m.member.color, role: m.role })),
-    { id: 0, name: "Unassigned", color: "", role: "" },
+    { id: 0, name: t("Unassigned"), color: "", role: "" },
   ];
 
   const drop = async (to: number, e: React.DragEvent) => {
@@ -25,14 +26,11 @@ export function WorkloadView() {
     setOver(null);
     const [cardId, from] = e.dataTransfer.getData("text/assign").split(":").map(Number);
     if (!cardId || from === to) return;
-    await s.run(async () => {
+    const card = board.cards.find((c) => c.id === cardId);
+    await s.changeCards(t("Reassign card"), [cardId], async () => {
       if (from) await api.toggleCardMember(cardId, from);
-      if (to) {
-        const card = board.cards.find((c) => c.id === cardId);
-        if (!card?.memberIds.includes(to)) await api.toggleCardMember(cardId, to);
-      }
+      if (to && !card?.memberIds.includes(to)) await api.toggleCardMember(cardId, to);
     });
-    s.reloadBoard();
   };
 
   if (!board.members.length)

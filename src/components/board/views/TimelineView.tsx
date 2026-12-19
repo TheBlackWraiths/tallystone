@@ -6,7 +6,7 @@ import { addDays, cn, daysBetween, labelColor, parseDate, swatch, todayStr } fro
 import { EmptyState, Tabs, useContextMenu } from "../../ui";
 import { cardMenuItems } from "../CardItem";
 import { useVisibleCards } from "./shared";
-import { t as tr } from "../../../lib/i18n";
+import { t as tr, locale } from "../../../lib/i18n";
 
 type Drag = { id: number; mode: "move" | "start" | "end"; x0: number; start: string; end: string; dx: number };
 
@@ -88,7 +88,11 @@ export function TimelineView() {
       const en = addDays(base.end, d.dx);
       return { start: base.start, end: en < base.start ? base.start : en };
     })();
-    await s.editCard(c, { startDate: p.start, dueDate: p.end }, "Reschedule card");
+    // Only change the dates the card has (or the edge you dragged): a start-only card stays start-only.
+    const patch: { startDate?: string; dueDate?: string } = {};
+    if (c.startDate || d.mode === "start") patch.startDate = p.start;
+    if (c.dueDate || d.mode === "end") patch.dueDate = p.end;
+    await s.editCard(c, patch, tr("Reschedule card"));
   };
 
   if (!board.cards.length) return <EmptyState icon={GanttChart} title="No cards yet" description="Cards with start and due dates appear on the timeline." />;
@@ -130,7 +134,7 @@ export function TimelineView() {
                   {canEdit && (
                     <button
                       title="Schedule from today"
-                      onClick={() => s.editCard(c, { startDate: today, dueDate: addDays(today, 2) }, "Schedule card")}
+                      onClick={() => s.editCard(c, { startDate: today, dueDate: addDays(today, 2) }, tr("Schedule card"))}
                       className="flex h-6 w-6 items-center justify-center rounded text-subtle hover:bg-hover hover:text-fg"
                     >
                       <CalendarPlus size={14} />
@@ -151,7 +155,7 @@ export function TimelineView() {
                 <div key={d} style={{ width: dayW }} className={cn("relative shrink-0 border-r border-line/60 text-center", d === today && "bg-accent/10")}>
                   {first && (
                     <div className="absolute left-1 top-1 whitespace-nowrap text-[11px] font-semibold text-muted">
-                      {dt.toLocaleDateString(undefined, { month: "short", year: "numeric" })}
+                      {dt.toLocaleDateString(locale(), { month: "short", year: "numeric" })}
                     </div>
                   )}
                   {showDay && <div className={cn("absolute bottom-1 w-full text-[10px] text-subtle", d === today && "font-semibold text-accent")}>{dt.getDate()}</div>}

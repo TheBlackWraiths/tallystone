@@ -99,7 +99,7 @@ use std::io::Error as IoError;
 use std::io::ErrorKind as IoErrorKind;
 use std::io::Result as IoResult;
 use std::net::{Shutdown, TcpStream, ToSocketAddrs};
-use std::sync::atomic::AtomicBool;
+use std::sync::atomic::{AtomicBool, AtomicUsize};
 use std::sync::atomic::Ordering::Relaxed;
 use std::sync::mpsc;
 use std::sync::Arc;
@@ -118,6 +118,18 @@ pub use test::TestRequest;
 
 /// Patched: how long a client may go without sending or receiving anything.
 const SOCKET_TIMEOUT: Duration = Duration::from_secs(30);
+/// Patched: connections served at once (each has its own thread). Past this, new
+/// connections are closed straight away instead of starting more threads.
+const MAX_CONNECTIONS: usize = 1024;
+
+/// Patched: one open connection, counted until the value is dropped.
+struct ConnectionSlot(Arc<AtomicUsize>);
+
+impl Drop for ConnectionSlot {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Relaxed);
+    }
+}
 
 mod client;
 mod common;
@@ -291,12 +303,19 @@ impl Server {
         thread::spawn(move || {
             // a tasks pool is used to dispatch the connections into threads
             let tasks_pool = util::TaskPool::new();
+            let open = Arc::new(AtomicUsize::new(0));
 
             log::debug!("Running accept thread");
             while !inside_close_trigger.load(Relaxed) {
                 let new_client = match server.accept() {
                     Ok((sock, _)) => {
                         use util::RefinedTcpStream;
+                        if open.fetch_add(1, Relaxed) >= MAX_CONNECTIONS {
+                            open.fetch_sub(1, Relaxed);
+                            drop(sock); // too many already: close it
+                            continue;
+                        }
+                        let slot = ConnectionSlot(open.clone());
                         if sock.set_timeouts(SOCKET_TIMEOUT).is_err() {
                             continue; // already hung up
                         }
@@ -325,16 +344,18 @@ impl Server {
                             }
                         };
 
-                        Ok::<_, IoError>(ClientConnection::new(write_closable, read_closable))
+                        Ok::<_, IoError>((ClientConnection::new(write_closable, read_closable), slot))
                     }
                     Err(e) => Err(e),
                 };
 
                 match new_client {
-                    Ok(client) => {
+                    Ok((client, slot)) => {
                         let messages = inside_messages.clone();
                         let mut client = Some(client);
+                        let mut slot = Some(slot);
                         tasks_pool.spawn(Box::new(move || {
+                            let _slot = slot.take(); // freed when the connection ends
                             if let Some(client) = client.take() {
                                 // Synchronization is needed for HTTPS requests to avoid a deadlock
                                 if client.secure() {

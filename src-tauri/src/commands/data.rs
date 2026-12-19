@@ -101,8 +101,17 @@ pub fn list_backups(app: AppHandle) -> AppResult<Vec<BackupInfo>> {
     Ok(out)
 }
 
+/// A plain file name in the backups folder: no folders, drive letters (`C:x.db`)
+/// or other path tricks.
+fn valid_backup_name(name: &str) -> bool {
+    name.ends_with(".db")
+        && !name.contains(['/', '\\', ':'])
+        && name != ".db"
+        && Path::new(name).file_name() == Some(std::ffi::OsStr::new(name))
+}
+
 fn backup_path(app: &AppHandle, name: &str) -> AppResult<PathBuf> {
-    if name.contains(['/', '\\']) || name.contains("..") || !name.ends_with(".db") {
+    if !valid_backup_name(name) {
         return Err(bad("Invalid backup name"));
     }
     let p = backup_dir(app)?.join(name);
@@ -144,6 +153,52 @@ fn columns(conn: &Connection, table: &str) -> AppResult<Vec<String>> {
     Ok(cols)
 }
 
+/// Blank the address of every "post to webhook" action in an automation rule.
+fn strip_rule_urls(v: &mut serde_json::Value) {
+    match v {
+        serde_json::Value::Object(o) => {
+            if o.get("type").and_then(|t| t.as_str()) == Some("post_webhook") {
+                if let Some(u) = o.get_mut("url") {
+                    *u = json!("");
+                }
+            }
+            o.values_mut().for_each(strip_rule_urls);
+        }
+        serde_json::Value::Array(a) => a.iter_mut().for_each(strip_rule_urls),
+        _ => {}
+    }
+}
+
+/// Remove secrets from an exported row: the local API password, and webhook
+/// addresses (anyone with a Discord or Slack webhook URL can post to that channel).
+fn scrub_row(table: &str, obj: &mut Map<String, serde_json::Value>) -> bool {
+    match table {
+        "settings" => match obj.get("key").and_then(|k| k.as_str()) {
+            Some("apiToken") => return false,
+            Some("digest") => {
+                if let Some(mut cfg) = obj.get("value").and_then(|v| v.as_str()).and_then(|v| serde_json::from_str::<serde_json::Value>(v).ok()) {
+                    cfg["url"] = json!("");
+                    cfg["enabled"] = json!(false);
+                    obj.insert("value".into(), json!(cfg.to_string()));
+                }
+            }
+            _ => {}
+        },
+        "webhooks" => {
+            obj.insert("url".into(), json!(""));
+            obj.insert("enabled".into(), json!(0));
+        }
+        "automations" => {
+            if let Some(mut rule) = obj.get("rule").and_then(|v| v.as_str()).and_then(|v| serde_json::from_str::<serde_json::Value>(v).ok()) {
+                strip_rule_urls(&mut rule);
+                obj.insert("rule".into(), json!(rule.to_string()));
+            }
+        }
+        _ => {}
+    }
+    true
+}
+
 #[tauri::command]
 pub fn export_all(db: State<'_, Db>, path: String) -> AppResult<()> {
     let conn = db.conn()?;
@@ -165,7 +220,9 @@ pub fn export_all(db: State<'_, Db>, path: String) -> AppResult<()> {
                 };
                 obj.insert(c.clone(), v);
             }
-            out.push(serde_json::Value::Object(obj));
+            if scrub_row(t, &mut obj) {
+                out.push(serde_json::Value::Object(obj));
+            }
         }
         tables.insert(t.to_string(), serde_json::Value::Array(out));
     }
@@ -174,9 +231,25 @@ pub fn export_all(db: State<'_, Db>, path: String) -> AppResult<()> {
     Ok(())
 }
 
-/// Replace all data with the contents of a full export.
+/// What an import turned off for safety, so the app can ask the user to review it.
+#[derive(Serialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct ImportResult {
+    /// Webhooks imported turned off.
+    webhooks_disabled: i64,
+    /// Automations imported turned off.
+    automations_disabled: i64,
+    /// The scheduled digest was turned off.
+    digest_disabled: bool,
+    /// A sentence to show the user, if anything was turned off.
+    notice: Option<String>,
+}
+
+/// Replace all data with the contents of a full export. Webhooks, automations and
+/// the digest come in turned off: a file from someone else could otherwise start
+/// sending your cards to their server.
 #[tauri::command]
-pub fn import_all(app: AppHandle, db: State<'_, Db>, path: String) -> AppResult<()> {
+pub fn import_all(app: AppHandle, db: State<'_, Db>, path: String) -> AppResult<ImportResult> {
     let doc: serde_json::Value = serde_json::from_slice(&std::fs::read(path)?)?;
     // Files exported before the rename used the "slate-boards-backup" format name.
     if doc["format"] != "tallystone-backup" && doc["format"] != "slate-boards-backup" {
@@ -192,7 +265,7 @@ pub fn import_all(app: AppHandle, db: State<'_, Db>, path: String) -> AppResult<
     conn.execute_batch("PRAGMA foreign_keys = OFF;")?;
     // Suppress sync triggers: replacing local data must not look like deleting shared items.
     conn.execute("UPDATE sync_ctl SET applying = 1 WHERE id = 1", [])?;
-    let result = (|| -> AppResult<()> {
+    let result = (|| -> AppResult<ImportResult> {
         let tx = conn.transaction()?;
         for t in TABLES.iter().rev() {
             tx.execute(&format!("DELETE FROM {t}"), [])?;
@@ -225,6 +298,20 @@ pub fn import_all(app: AppHandle, db: State<'_, Db>, path: String) -> AppResult<
         if let Some(t) = &api_token {
             db::set_setting(&tx, "apiToken", t)?;
         }
+        let mut res = ImportResult {
+            webhooks_disabled: tx.execute("UPDATE webhooks SET enabled = 0 WHERE enabled != 0", [])? as i64,
+            automations_disabled: tx.execute("UPDATE automations SET enabled = 0 WHERE enabled != 0", [])? as i64,
+            ..Default::default()
+        };
+        let mut digest = crate::digest::config(&tx);
+        if digest.enabled {
+            digest.enabled = false;
+            db::set_setting(&tx, "digest", &serde_json::to_string(&digest)?)?;
+            res.digest_disabled = true;
+        }
+        if res.webhooks_disabled > 0 || res.automations_disabled > 0 || res.digest_disabled {
+            res.notice = Some("Webhooks, automations and the digest from the file were imported turned off. Review them in Settings before turning them back on.".into());
+        }
         // Only files this app stored itself; a shared file with no path downloads again.
         let paths: Vec<(i64, String)> = {
             let mut st = tx.prepare("SELECT id, path FROM attachments WHERE path != ''")?;
@@ -245,12 +332,13 @@ pub fn import_all(app: AppHandle, db: State<'_, Db>, path: String) -> AppResult<
         tx.execute("UPDATE sync_boards SET cursor = 0", [])?;
         tx.execute("DELETE FROM sync_pending", [])?;
         tx.commit()?;
-        Ok(())
+        Ok(res)
     })();
     conn.execute("UPDATE sync_ctl SET applying = 0 WHERE id = 1", [])?;
     conn.execute_batch("PRAGMA foreign_keys = ON;")?;
-    result?;
-    db::migrate(&conn)
+    let res = result?;
+    db::migrate(&conn)?;
+    Ok(res)
 }
 
 // ---------- Board sharing format ----------
@@ -570,4 +658,36 @@ pub fn export_board_csv(db: State<'_, Db>, board_id: i64, path: String) -> AppRe
     }
     std::fs::write(path, out)?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn backup_names_stay_in_the_folder() {
+        assert!(valid_backup_name("backup-20261219-101010.db"));
+        for bad in ["C:x.db", "..\\x.db", "../x.db", "a/b.db", "C:\\x.db", ".db", "x.txt", "", "\\\\server\\share\\x.db"] {
+            assert!(!valid_backup_name(bad), "{bad}");
+        }
+    }
+
+    #[test]
+    fn exports_leave_secrets_out() {
+        let mut token = json!({ "key": "apiToken", "value": "secret" }).as_object().unwrap().clone();
+        assert!(!scrub_row("settings", &mut token));
+        let mut digest = json!({ "key": "digest", "value": r#"{"enabled":true,"url":"https://hooks.slack.com/x","hour":9}"# }).as_object().unwrap().clone();
+        assert!(scrub_row("settings", &mut digest));
+        let cfg: serde_json::Value = serde_json::from_str(digest["value"].as_str().unwrap()).unwrap();
+        assert_eq!((cfg["url"].as_str(), cfg["enabled"].as_bool(), cfg["hour"].as_i64()), (Some(""), Some(false), Some(9)));
+        let mut hook = json!({ "url": "https://discord.com/api/webhooks/1/x", "enabled": 1 }).as_object().unwrap().clone();
+        scrub_row("webhooks", &mut hook);
+        assert_eq!(hook["url"], "");
+        let rule = r#"{"actions":[{"type":"post_webhook","url":"https://x","text":"hi"},{"type":"archive"}]}"#;
+        let mut auto = json!({ "rule": rule }).as_object().unwrap().clone();
+        scrub_row("automations", &mut auto);
+        let r: serde_json::Value = serde_json::from_str(auto["rule"].as_str().unwrap()).unwrap();
+        assert_eq!(r["actions"][0]["url"], "");
+        assert_eq!(r["actions"][0]["text"], "hi");
+    }
 }

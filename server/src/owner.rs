@@ -41,9 +41,7 @@ pub fn take_update_check() -> bool {
 
 /// What the updater last did, shown in the panel.
 pub fn set_update_status(v: Value) {
-    if let Ok(mut u) = UPDATE.lock() {
-        *u = Some(v);
-    }
+    *UPDATE.lock().unwrap_or_else(|e| e.into_inner()) = Some(v);
 }
 
 pub(crate) fn mark_started(port: u16) {
@@ -139,6 +137,9 @@ fn restore(conn: &Connection, data_dir: &Path, name: &str) -> Result<(), String>
     store::meta(conn, "rev").map(|_| ()).ok_or_else(|| format!("{name} was restored but can't be read"))
 }
 
+/// Tables a restore keeps from the live database rather than the backup.
+const LIVE_TABLES: &[&str] = &["users", "bans", "invites", "phone_tokens", "api_keys", "hooks"];
+
 /// Copy the backup to `tmp` and adjust it so every app picks up the differences
 /// from the live database.
 fn prepare_restore(data_dir: &Path, tmp: &Path, name: &str) -> Result<(), String> {
@@ -167,6 +168,17 @@ fn prepare_restore(data_dir: &Path, tmp: &Path, name: &str) -> Result<(), String
            ORDER BY e.rev;",
     )
     .map_err(fail)?;
+    // Who may sign in and what's been revoked always comes from the live database:
+    // restoring old boards must not bring back banned or removed members, revoked API
+    // keys, deleted webhooks or used invites (and nobody gets signed out).
+    for table in LIVE_TABLES {
+        let cols: Vec<String> = tx
+            .prepare(&format!("PRAGMA main.table_info({table})"))
+            .and_then(|mut st| st.query_map([], |r| r.get(1))?.collect())
+            .map_err(fail)?;
+        let cols = cols.iter().map(|c| format!("\"{c}\"")).collect::<Vec<_>>().join(", ");
+        tx.execute_batch(&format!("DELETE FROM main.{table}; INSERT INTO main.{table} ({cols}) SELECT {cols} FROM live.{table};")).map_err(fail)?;
+    }
     let live_rev: i64 = tx
         .query_row("SELECT COALESCE((SELECT CAST(value AS INTEGER) FROM live.meta WHERE key = 'rev'), 0)", [], |r| r.get(0))
         .map_err(fail)?;
@@ -264,7 +276,7 @@ pub(crate) fn backup_loop(ctx: std::sync::Arc<Ctx>) {
         if ctx.stopped.load(Ordering::SeqCst) {
             return;
         }
-        let Ok(conn) = ctx.conn.lock() else { continue };
+        let conn = ctx.db();
         let c = read_config(&conn);
         if !c.auto_backup {
             continue;
@@ -356,7 +368,7 @@ fn overview(ctx: &Ctx, conn: &Connection) -> Value {
             "keepBackups": c.keep_backups,
             "storageLimitGb": store::storage_limit_gb(conn),
         },
-        "update": UPDATE.lock().ok().and_then(|u| u.clone()),
+        "update": UPDATE.lock().unwrap_or_else(|e| e.into_inner()).clone(),
         "backups": backups,
         "lastBackupAt": store::meta(conn, "backup.lastAt").and_then(|v| v.parse::<i64>().ok()),
     })

@@ -9,7 +9,7 @@ import { useStore } from "../../lib/store";
 import { BOARD_BACKGROUNDS, cn, errMsg, PRIORITIES, SWATCH_NAMES, timeAgo } from "../../lib/utils";
 import { Button, EmptyState, Field, IconButton, Input, Modal, Select, Tabs, Textarea, Toggle } from "../ui";
 import { DateInput } from "../ui/pickers";
-import { t as tr } from "../../lib/i18n";
+import { t as tr, tf } from "../../lib/i18n";
 
 type Tab = "general" | "fields" | "milestones" | "automations" | "history";
 
@@ -174,7 +174,7 @@ function Wallpaper({ data }: { data: BoardData }) {
           title="Choose an image"
         >
           {src ? <img src={src} alt="" className="anim-fade absolute inset-0 h-full w-full object-cover" /> : <ImagePlus size={20} />}
-          {src && <span className="absolute inset-0 flex items-center justify-center bg-black/40 text-xs font-medium text-white opacity-0 transition-opacity group-hover:opacity-100">Change</span>}
+          {src && <span className="absolute inset-0 flex items-center justify-center bg-black/40 text-xs font-medium text-white opacity-0 transition-opacity group-focus-within:opacity-100 group-hover:opacity-100">Change</span>}
         </button>
         <div className="space-y-1.5 text-xs text-muted">
           <div>JPEG, PNG, WebP or GIF. Drop an image here or click to choose one.</div>
@@ -294,7 +294,20 @@ function Milestones({ data }: { data: BoardData }) {
             <Input defaultValue={m.name} className="h-7 flex-1" onBlur={(e) => e.target.value.trim() && e.target.value !== m.name && save(m, { name: e.target.value })} />
             <DateInput value={m.dueDate} className="h-7 w-40" placeholder="No date" onChange={(v) => save(m, { dueDate: v || null })} />
             <span className="w-16 text-right text-xs text-muted">{c.done}/{c.total} cards</span>
-            <IconButton icon={Trash2} label="Delete milestone" size={14} className="h-7 w-7" onClick={async () => { await s.run(() => api.deleteMilestone(m.id)); s.reloadBoard(); }} />
+            <IconButton
+              icon={Trash2}
+              label={tr("Delete milestone")}
+              size={14}
+              className="h-7 w-7"
+              onClick={() =>
+                s.ask({
+                  title: tr("Delete milestone"),
+                  message: tf("\"{name}\" will be deleted. Its cards stay, without a milestone.", { name: m.name }),
+                  action: tr("Delete"),
+                  onConfirm: async () => { await s.run(() => api.deleteMilestone(m.id)); s.reloadBoard(); },
+                })
+              }
+            />
           </div>
         );
       })}

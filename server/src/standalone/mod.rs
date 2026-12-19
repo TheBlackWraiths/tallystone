@@ -81,7 +81,10 @@ impl Links {
         if let Some(p) = &self.peer {
             out.push(("From anywhere (no port forwarding needed)".to_string(), format!("{p}/join/{code}")));
         }
-        if let Some(w) = &self.web {
+        // A looked-up `http://<public ip>` link sends invite codes and tokens in plain
+        // text; when the encrypted peer link works, don't hand it out.
+        let web = self.web.as_ref().filter(|_| !(self.web_needs_forwarding && self.peer.is_some()));
+        if let Some(w) = web {
             let label = if self.web_needs_forwarding {
                 "Web link (only works if the port is forwarded on your router)"
             } else {

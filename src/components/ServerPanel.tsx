@@ -4,9 +4,10 @@ import { Archive, ChevronRight, Copy, Database, Download, Globe, HardDrive, KeyR
 import { useEffect, useState } from "react";
 import { api } from "../lib/api";
 import { useStore } from "../lib/store";
-import { cn, formatSize, timeAgo } from "../lib/utils";
+import { cn, errMsg, formatSize, timeAgo } from "../lib/utils";
 import { Card, Dot, Empty, Item, Notice, Row } from "./settings/kit";
 import { Button, IconButton, Input, Toggle } from "./ui";
+import { locale } from "../lib/i18n";
 
 interface Backup { name: string; bytes: number; at: number; auto: boolean }
 interface ServerInfo {
@@ -213,7 +214,7 @@ function BackupsCard({ info, patch, reload }: { info: ServerInfo; patch: (b: Rec
         <Item
           key={b.name}
           lead={<Archive size={15} className="shrink-0 text-muted" />}
-          title={new Date(b.at).toLocaleString()}
+          title={new Date(b.at).toLocaleString(locale())}
           meta={`${b.auto ? "Automatic" : "Manual"} · ${formatSize(b.bytes)}`}
         >
           <IconButton
@@ -234,7 +235,8 @@ function BackupsCard({ info, patch, reload }: { info: ServerInfo; patch: (b: Rec
             onClick={() =>
               s.ask({
                 title: "Restore this backup?",
-                message: `The community goes back to how it was on ${new Date(b.at).toLocaleString()}. Changes made on the server since then are undone; members keep any newer copies on their own computers. The current state is saved as a backup first, so you can undo this.`,
+                always: true,
+                message: `The community goes back to how it was on ${new Date(b.at).toLocaleString(locale())}. Changes made on the server since then are undone; members keep any newer copies on their own computers. The current state is saved as a backup first, so you can undo this.`,
                 action: "Restore",
                 onConfirm: async () => {
                   const r = await s.run(() => api.communityExtra<ServerInfo>("POST", `/api/v1/server/backups/${b.name}/restore`, {}));
@@ -275,7 +277,7 @@ function DataCard({ info, patch, reload }: { info: ServerInfo; patch: (b: Record
   const st = info.stats;
   const stat = (label: string, n: number) => (
     <div className="rounded-xl border border-line bg-app px-3 py-2.5">
-      <div className="text-lg font-semibold tabular-nums">{n.toLocaleString()}</div>
+      <div className="text-lg font-semibold tabular-nums">{n.toLocaleString(locale())}</div>
       <div className="text-[11.5px] text-muted">{label}</div>
     </div>
   );
@@ -388,9 +390,15 @@ const ENDPOINTS: [string, string, string][] = [
   ["GET", "/members", "Members of the community"],
 ];
 
+/** A refused request (403) explained in plain words; other errors as they are. */
+const keyError = (e: unknown) =>
+  /403|forbidden|owner/i.test(errMsg(e)) ? "Only the community owner can create or revoke API keys." : errMsg(e);
+
 /** Keys for the server API, and how to use it. Only the owner sees this. */
 function ApiCard() {
   const s = useStore();
+  // API keys act on every shared board, so only the owner (not admins) may make them.
+  const isOwner = s.community?.role === "owner";
   const [info, setInfo] = useState<ApiInfo | null>(null);
   const [name, setName] = useState("");
   const [write, setWrite] = useState(false);
@@ -400,10 +408,11 @@ function ApiCard() {
   const [lang, setLang] = useState<Lang>("curl");
   const path = "/api/v1/server/api-keys";
   useEffect(() => {
+    if (!isOwner) return setInfo(null);
     api.communityExtra<ApiInfo>("GET", path).then(setInfo, () => setInfo(null));
-  }, [s.community?.active]);
-  const copy = (text: string, what: string) => navigator.clipboard.writeText(text).then(() => s.notify(what));
-  if (!info) return null; // older servers
+  }, [s.community?.active, isOwner]);
+  const copy = (text: string, what: string) => navigator.clipboard.writeText(text).then(() => s.notify(what), () => s.notify("Couldn't copy to the clipboard"));
+  if (!isOwner || !info) return null; // owners only; older servers have no API
   const url = info.address.url;
   // Older servers don't report their id; the app knows it when it connects with a tallystone:// link.
   const peerId = info.address.peerId ?? s.community?.peerId;
@@ -414,7 +423,9 @@ function ApiCard() {
   const viaConnect = "http://127.0.0.1:7480/api/ext/v1";
   const create = async () => {
     setBusy(true);
-    const r = await s.run(() => api.communityExtra<{ key: string; keys: ApiKey[] }>("POST", path, { name: name.trim(), access: write ? "write" : "read" }));
+    const r = await api
+      .communityExtra<{ key: string; keys: ApiKey[] }>("POST", path, { name: name.trim(), access: write ? "write" : "read" })
+      .catch((e) => void s.notify(keyError(e)));
     setBusy(false);
     if (r) {
       setInfo({ ...info, keys: r.keys });
@@ -428,7 +439,7 @@ function ApiCard() {
       message: "Anything using this key stops working right away. This can't be undone, but you can make a new key.",
       action: "Revoke",
       onConfirm: async () => {
-        const r = await s.run(() => api.communityExtra<{ keys: ApiKey[] }>("DELETE", `${path}/${k.id}`));
+        const r = await api.communityExtra<{ keys: ApiKey[] }>("DELETE", `${path}/${k.id}`).catch((e) => void s.notify(keyError(e)));
         if (r) setInfo({ ...info, keys: r.keys });
       },
     });

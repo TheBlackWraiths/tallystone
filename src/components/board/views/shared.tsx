@@ -4,13 +4,13 @@ import { api, type Action, type Card } from "../../../lib/api";
 import { matchesFilters, useCanEdit, useStore } from "../../../lib/store";
 import { cn, labelColor, PRIORITIES, swatch } from "../../../lib/utils";
 import { AvatarStack, Button, MenuItem, MenuLabel, Popover } from "../../ui";
-import { t as tr } from "../../../lib/i18n";
+import { plural, t as tr, tf } from "../../../lib/i18n";
 
-/** Cards on the open board after applying the board filters. */
-export function useVisibleCards(): Card[] {
+/** Cards on the open board after applying the board filters. Template cards are left out unless asked for: they aren't real work. */
+export function useVisibleCards(includeTemplates = false): Card[] {
   const cards = useStore((s) => s.board?.cards);
   const filters = useStore((s) => s.filters);
-  return useMemo(() => (cards ?? []).filter((c) => matchesFilters(c, filters)), [cards, filters]);
+  return useMemo(() => (cards ?? []).filter((c) => (includeTemplates || !c.isTemplate) && matchesFilters(c, filters)), [cards, filters, includeTemplates]);
 }
 
 export function LabelChips({ ids, max = 3 }: { ids: number[]; max?: number }) {
@@ -54,34 +54,34 @@ export function BulkBar() {
   const board = s.board;
   if (!sel.length || !board || !canEdit) return null;
   const apply = async (action: Action, label: string) => {
-    await s.run(() => api.bulkUpdateCards(sel, action));
-    s.notify(`${label} · ${sel.length} card${sel.length === 1 ? "" : "s"}`);
-    await s.reloadBoard();
+    // Undoable as one step: the cards are put back the way they were.
+    const ok = await s.changeCards(label, sel, () => api.bulkUpdateCards(sel, action));
+    if (ok) s.notify(`${label} · ${plural(sel.length, "{n} card", "{n} cards")} · ${tr("Ctrl+Z to undo")}`);
   };
   return (
-    <div className="flex flex-wrap items-center gap-1.5 border-b border-line bg-panel px-4 py-2">
-      <span className="mr-2 text-[13px] font-medium">{sel.length} selected</span>
-      <Button size="sm" icon={CheckCircle2} onClick={() => apply({ type: "set_complete", value: true }, "Completed")}>Complete</Button>
+    <div role="toolbar" aria-label={tr("Bulk actions")} className="flex flex-wrap items-center gap-1.5 border-b border-line bg-panel px-4 py-2">
+      <span className="mr-2 text-[13px] font-medium">{tf("{n} selected", { n: sel.length })}</span>
+      <Button size="sm" icon={CheckCircle2} onClick={() => apply({ type: "set_complete", value: true }, tr("Completed"))}>{tr("Complete")}</Button>
       <Popover width="w-48" trigger={({ toggle }) => <Button size="sm" icon={Flag} onClick={toggle}>{tr("Priority")}</Button>}>
         {(close) =>
           PRIORITIES.map((p, i) => (
-            <MenuItem key={p} onClick={() => { close(); apply({ type: "set_priority", value: i }, `Priority ${p}`); }}>{p}</MenuItem>
+            <MenuItem key={p} onClick={() => { close(); apply({ type: "set_priority", value: i }, `${tr("Priority")}: ${tr(p)}`); }}>{tr(p)}</MenuItem>
           ))
         }
       </Popover>
       <Popover width="w-52" trigger={({ toggle }) => <Button size="sm" icon={ArrowRight} onClick={toggle}>{tr("Move")}</Button>}>
         {(close) =>
           board.lists.map((l) => (
-            <MenuItem key={l.id} onClick={() => { close(); apply({ type: "move_to_list", listId: l.id }, `Moved to ${l.name}`); }}>{l.name}</MenuItem>
+            <MenuItem key={l.id} onClick={() => { close(); apply({ type: "move_to_list", listId: l.id }, tf("Moved to {list}", { list: l.name })); }}>{l.name}</MenuItem>
           ))
         }
       </Popover>
       <Popover width="w-52" trigger={({ toggle }) => <Button size="sm" icon={Tag} onClick={toggle}>{tr("Label")}</Button>}>
         {(close) => (
           <>
-            <MenuLabel>Add label</MenuLabel>
+            <MenuLabel>{tr("Add label")}</MenuLabel>
             {board.labels.map((l) => (
-              <MenuItem key={l.id} onClick={() => { close(); apply({ type: "add_label", labelId: l.id }, `Labeled ${l.name}`); }}>
+              <MenuItem key={l.id} onClick={() => { close(); apply({ type: "add_label", labelId: l.id }, tf("Labeled {name}", { name: l.name || l.color })); }}>
                 <span className={cn("mr-2 inline-block h-2 w-2 rounded-full", labelColor(l.color).dot)} />
                 {l.name || l.color}
               </MenuItem>
@@ -93,7 +93,7 @@ export function BulkBar() {
         <Popover width="w-52" trigger={({ toggle }) => <Button size="sm" icon={UserPlus} onClick={toggle}>{tr("Assign")}</Button>}>
           {(close) =>
             board.members.map((m) => (
-              <MenuItem key={m.member.id} onClick={() => { close(); apply({ type: "assign_member", memberId: m.member.id }, `Assigned ${m.member.name}`); }}>
+              <MenuItem key={m.member.id} onClick={() => { close(); apply({ type: "assign_member", memberId: m.member.id }, tf("Assigned {name}", { name: m.member.name })); }}>
                 {m.member.name}
               </MenuItem>
             ))
@@ -104,34 +104,33 @@ export function BulkBar() {
         {(close) => (
           <>
             {[[0, "Today"], [1, "Tomorrow"], [7, "In a week"]].map(([d, label]) => (
-              <MenuItem key={label} onClick={() => { close(); apply({ type: "set_due_in_days", days: d as number }, `Due ${String(label).toLowerCase()}`); }}>{label}</MenuItem>
+              <MenuItem key={label} onClick={() => { close(); apply({ type: "set_due_in_days", days: d as number }, `${tr("Due")}: ${tr(String(label))}`); }}>{tr(String(label))}</MenuItem>
             ))}
-            <MenuItem onClick={() => { close(); apply({ type: "clear_due" }, "Cleared due dates"); }}>Clear due date</MenuItem>
+            <MenuItem onClick={() => { close(); apply({ type: "clear_due" }, tr("Cleared due dates")); }}>{tr("Clear due date")}</MenuItem>
           </>
         )}
       </Popover>
-      <Button size="sm" icon={Archive} onClick={() => apply({ type: "archive" }, "Archived")}>Archive</Button>
+      <Button size="sm" icon={Archive} onClick={() => apply({ type: "archive" }, tr("Archived"))}>{tr("Archive")}</Button>
       <Button
         size="sm"
         variant="danger"
         icon={Trash2}
         onClick={() =>
           s.ask({
-            title: "Delete cards",
-            message: `${sel.length} card${sel.length === 1 ? "" : "s"} will be permanently deleted.`,
-            action: "Delete",
+            title: tr("Delete cards"),
+            message: plural(sel.length, "{n} card will be permanently deleted.", "{n} cards will be permanently deleted."),
+            action: tr("Delete"),
             onConfirm: async () => {
-              await s.run(() => api.bulkDeleteCards(sel));
-              s.set({ selected: [] });
+              if (await s.runOk(() => api.bulkDeleteCards(sel))) s.set({ selected: [] });
               await s.reloadBoard();
             },
           })
         }
       >
-        Delete
+        {tr("Delete")}
       </Button>
       <div className="flex-1" />
-      <Button size="sm" variant="ghost" icon={X} onClick={() => s.set({ selected: [] })}>Clear</Button>
+      <Button size="sm" variant="ghost" icon={X} onClick={() => s.set({ selected: [] })}>{tr("Clear")}</Button>
     </div>
   );
 }
@@ -143,7 +142,7 @@ export function SelectBox({ ids }: { ids: number[] }) {
   return (
     <input
       type="checkbox"
-      aria-label="Select all"
+      aria-label={tr("Select all")}
       checked={all}
       onChange={() => set({ selected: all ? selected.filter((x) => !ids.includes(x)) : [...new Set([...selected, ...ids])] })}
     />

@@ -104,7 +104,7 @@ function CustomEditor() {
       description="Change any color. Updates apply instantly across the app."
       actions={
         <div className="flex gap-1">
-          <Button size="sm" variant="ghost" icon={ClipboardCopy} onClick={() => navigator.clipboard.writeText(JSON.stringify(ct)).then(() => s.notify("Theme copied. Share it with anyone."))}>
+          <Button size="sm" variant="ghost" icon={ClipboardCopy} onClick={() => navigator.clipboard.writeText(JSON.stringify(ct)).then(() => s.notify("Theme copied. Share it with anyone."), () => s.notify("Couldn't copy to the clipboard"))}>
             Copy
           </Button>
           <Button

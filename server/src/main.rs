@@ -257,6 +257,15 @@ fn main() {
     println!("Tallystone community server v{VERSION}");
     println!("Data folder: {}", std::fs::canonicalize(&data).unwrap_or_else(|_| PathBuf::from(&data)).display().to_string().trim_start_matches(r"\\?\"));
     println!("Listening on {bind}");
+    if plain_http_exposed(&bind, public_url.as_deref()) {
+        eprintln!();
+        eprintln!("WARNING: serving plain HTTP on {bind}, reachable from other computers.");
+        eprintln!("  Invite codes, sign-in tokens and API keys sent to this address can be read by");
+        eprintln!("  anyone on the network path. Use the tallystone:// peer-to-peer links (encrypted),");
+        eprintln!("  or put the server behind HTTPS and set --public-url https://..., or listen on");
+        eprintln!("  this computer only with --bind 127.0.0.1:{port}.");
+        eprintln!();
+    }
 
     let peer = if no_peer {
         None
@@ -303,6 +312,12 @@ fn main() {
     }
     running.stop();
     standalone::reexec(&original_args);
+}
+
+/// Listening beyond this computer over HTTP, with no HTTPS address in front of it.
+fn plain_http_exposed(bind: &str, public_url: Option<&str>) -> bool {
+    let loopback = bind.parse::<std::net::SocketAddr>().map(|a| a.ip().is_loopback()).unwrap_or(bind.starts_with("localhost:"));
+    !loopback && !public_url.is_some_and(|u| u.trim().starts_with("https://"))
 }
 
 fn pause_if_double_clicked() {

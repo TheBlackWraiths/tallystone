@@ -6,8 +6,8 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { api, type BoardViewKind, type SearchResult } from "../lib/api";
 import { useStore } from "../lib/store";
 import { cn, errMsg } from "../lib/utils";
-import { Kbd } from "./ui";
-import { t as tr } from "../lib/i18n";
+import { Kbd, useEscapeLayer, useFocusTrap } from "./ui";
+import { t as tr, tf } from "../lib/i18n";
 
 interface Item {
   key: string;
@@ -20,6 +20,7 @@ interface Item {
 
 const ICONS = { board: Columns3, list: ListIcon, card: CreditCard };
 const GROUPS: [SearchResult["kind"], string][] = [["board", "Boards"], ["list", "Lists"], ["card", "Cards"]];
+const OPTION_ID = (i: number) => `palette-option-${i}`;
 
 function useCommands(close: () => void): Item[] {
   const s = useStore();
@@ -29,31 +30,35 @@ function useCommands(close: () => void): Item[] {
       fn();
     };
     const cmds: Omit<Item, "group" | "key">[] = [
-      { title: "Quick capture", subtitle: "Add a card from anywhere", icon: SquarePen, run: go(() => s.set({ captureOpen: true })) },
-      { title: "New board", icon: Plus, run: go(() => s.workspaceId && s.set({ newBoardOpen: true })) },
-      { title: "Go to Boards", icon: Columns3, run: go(() => s.setView("home")) },
-      { title: "Go to My tasks", icon: CheckSquare, run: go(() => s.setView("mytasks")) },
-      { title: "Go to Planner", icon: CalendarCheck, run: go(() => s.setView("planner")) },
-      { title: "Go to Inbox", icon: Inbox, run: go(() => s.setView("inbox")) },
-      { title: "Go to Analytics", icon: BarChart3, run: go(() => s.setView("analytics")) },
-      { title: "Advanced search", icon: Search, run: go(() => s.setView("search")) },
-      { title: "Templates", icon: LayoutTemplate, run: go(() => s.setView("templates")) },
-      { title: "Settings", icon: Settings, run: go(() => s.setView("settings")) },
-      { title: "Start focus session", subtitle: "Pomodoro timer", icon: Zap, run: go(() => s.set({ focusOpen: true })) },
-      { title: "Toggle sidebar", icon: PanelLeft, run: go(() => s.set({ sidebarCollapsed: !s.sidebarCollapsed })) },
-      { title: s.settings.theme === "light" ? "Switch to dark theme" : "Switch to light theme", icon: s.settings.theme === "light" ? Moon : Sun, run: go(() => s.setSetting("theme", s.settings.theme === "light" ? "dark" : "light")) },
-      { title: "Undo", icon: Undo2, run: go(() => s.undo()) },
-      { title: "Redo", icon: Redo2, run: go(() => s.redo()) },
-      { title: "Back up database now", icon: Database, run: go(() => s.run(() => api.createBackup()).then((n) => n && s.notify(`Backup created: ${n}`))) },
-      { title: "Keyboard shortcuts", icon: Keyboard, run: go(() => s.set({ shortcutsOpen: true })) },
+      { title: tr("Quick capture"), subtitle: tr("Add a card from anywhere"), icon: SquarePen, run: go(() => s.set({ captureOpen: true })) },
+      { title: tr("New board"), icon: Plus, run: go(() => s.workspaceId && s.set({ newBoardOpen: true })) },
+      { title: tr("Go to Boards"), icon: Columns3, run: go(() => s.setView("home")) },
+      { title: tr("Go to My tasks"), icon: CheckSquare, run: go(() => s.setView("mytasks")) },
+      { title: tr("Go to Planner"), icon: CalendarCheck, run: go(() => s.setView("planner")) },
+      { title: tr("Go to Inbox"), icon: Inbox, run: go(() => s.setView("inbox")) },
+      { title: tr("Go to Analytics"), icon: BarChart3, run: go(() => s.setView("analytics")) },
+      { title: tr("Advanced search"), icon: Search, run: go(() => s.setView("search")) },
+      { title: tr("Templates"), icon: LayoutTemplate, run: go(() => s.setView("templates")) },
+      { title: tr("Settings"), icon: Settings, run: go(() => s.setView("settings")) },
+      { title: tr("Start focus session"), subtitle: tr("Pomodoro timer"), icon: Zap, run: go(() => s.set({ focusOpen: true })) },
+      { title: tr("Toggle sidebar"), icon: PanelLeft, run: go(() => {
+        const v = !useStore.getState().sidebarCollapsed;
+        s.set({ sidebarCollapsed: v });
+        api.setSetting("sidebarCollapsed", String(v)).catch(() => {});
+      }) },
+      { title: tr(s.settings.theme === "light" ? "Switch to dark theme" : "Switch to light theme"), icon: s.settings.theme === "light" ? Moon : Sun, run: go(() => s.setSetting("theme", s.settings.theme === "light" ? "dark" : "light")) },
+      { title: tr("Undo"), icon: Undo2, run: go(() => s.undo()) },
+      { title: tr("Redo"), icon: Redo2, run: go(() => s.redo()) },
+      { title: tr("Back up database now"), icon: Database, run: go(() => s.run(() => api.createBackup()).then((n) => n && s.notify(tf("Backup created: {name}", { name: n })))) },
+      { title: tr("Keyboard shortcuts"), icon: Keyboard, run: go(() => s.set({ shortcutsOpen: true })) },
     ];
     if (s.view === "board" && s.board) {
       const views: [BoardViewKind, string][] = [["kanban", "Board"], ["table", "Table"], ["list", "List"], ["calendar", "Calendar"], ["timeline", "Timeline"], ["dashboard", "Dashboard"], ["workload", "Workload"]];
-      for (const [v, l] of views) cmds.push({ title: `Switch to ${l} view`, icon: Kanban, run: go(() => s.setBoardView(v)) });
+      for (const [v, l] of views) cmds.push({ title: tf("Switch to {view} view", { view: tr(l) }), icon: Kanban, run: go(() => s.setBoardView(v)) });
       cmds.push(
-        { title: "Add card to first list", icon: FilePlus, run: go(() => s.board?.lists[0] && s.set({ composeListId: s.board.lists[0].id, boardView: "kanban" })) },
-        { title: "Board automations", icon: Workflow, run: go(() => s.set({ boardSettings: "automations" })) },
-        { title: "Board settings", icon: Settings, run: go(() => s.set({ boardSettings: "general" })) },
+        { title: tr("Add card to first list"), icon: FilePlus, run: go(() => s.board?.lists[0] && s.set({ composeListId: s.board.lists[0].id, boardView: "kanban" })) },
+        { title: tr("Board automations"), icon: Workflow, run: go(() => s.set({ boardSettings: "automations" })) },
+        { title: tr("Board settings"), icon: Settings, run: go(() => s.set({ boardSettings: "general" })) },
       );
     }
     return cmds.map((c, i) => ({ ...c, group: tr("Commands"), key: `cmd${i}` }));
@@ -93,7 +98,7 @@ export function SearchPalette() {
     const cmd = commands.filter((c) => !text || c.title.toLowerCase().includes(text) || c.subtitle?.toLowerCase().includes(text));
     if (commandMode) return cmd;
     const found: Item[] = GROUPS.flatMap(([k, label]) =>
-      results.filter((r) => r.kind === k).map((r) => ({ key: `${r.kind}${r.id}`, group: label, title: r.title, subtitle: r.subtitle, icon: ICONS[r.kind], run: () => chooseResult(r) })),
+      results.filter((r) => r.kind === k).map((r) => ({ key: `${r.kind}${r.id}`, group: tr(label), title: r.title, subtitle: r.subtitle, icon: ICONS[r.kind], run: () => chooseResult(r) })),
     );
     if (!text) {
       const recent = s.boards.filter((b) => !b.archived).sort((a, b) => b.updatedAt - a.updatedAt).slice(0, 5);
@@ -102,7 +107,7 @@ export function SearchPalette() {
         ...cmd.slice(0, 8),
       ];
     }
-    const more: Item = { key: "adv", group: tr("Search"), title: `Search all cards for “${text}”`, subtitle: "Advanced search with filters", icon: Search, run: () => { close(); s.set({ pendingSearch: text }); s.setView("search"); } };
+    const more: Item = { key: "adv", group: tr("Search"), title: tf("Search all cards for “{q}”", { q: text }), subtitle: tr("Advanced search with filters"), icon: Search, run: () => { close(); s.set({ pendingSearch: text }); s.setView("search"); } };
     return [...found, ...cmd.slice(0, 6), more];
   }, [commands, results, text, commandMode, s.boards]);
 
@@ -110,18 +115,27 @@ export function SearchPalette() {
     listRef.current?.querySelector(`[data-idx="${sel}"]`)?.scrollIntoView({ block: "nearest" });
   }, [sel]);
 
+  const box = useRef<HTMLDivElement>(null);
+  useFocusTrap(box, true);
+  useEscapeLayer(true, close);
+
   const groups = [...new Set(items.map((i) => i.group))];
   let idx = -1;
   return (
     <div className="fixed inset-0 z-40 flex justify-center bg-overlay px-4 pt-[12vh]" onMouseDown={(e) => e.target === e.currentTarget && close()}>
-      <div className="flex h-fit max-h-[70vh] w-full max-w-xl flex-col overflow-hidden rounded-xl border border-line-strong bg-panel shadow-xl shadow-black/25">
+      <div ref={box} role="dialog" aria-modal="true" aria-label={tr("Search or run a command…")} className="flex h-fit max-h-[70vh] w-full max-w-xl flex-col overflow-hidden rounded-xl border border-line-strong bg-panel shadow-xl shadow-black/25">
         <div className="flex items-center gap-3 border-b border-line px-4">
           <Search size={16} className="text-muted" />
           <input
             autoFocus
             value={q}
             onChange={(e) => setQ(e.target.value)}
-            placeholder="Search, or type > for commands…"
+            placeholder={tr("Search, or type > for commands…")}
+            role="combobox"
+            aria-expanded
+            aria-controls="palette-list"
+            aria-autocomplete="list"
+            aria-activedescendant={items[sel] ? OPTION_ID(sel) : undefined}
             className="h-12 flex-1 bg-transparent text-[14px] text-fg outline-none placeholder:text-subtle"
             onKeyDown={(e) => {
               if (e.key === "ArrowDown") {
@@ -132,25 +146,26 @@ export function SearchPalette() {
                 setSel((v) => Math.max(v - 1, 0));
               } else if (e.key === "Enter" && items[sel]) {
                 items[sel].run();
-              } else if (e.key === "Escape") {
-                e.stopPropagation();
-                close();
               }
             }}
           />
           <Kbd>Esc</Kbd>
         </div>
-        <div ref={listRef} className="overflow-y-auto p-2">
-          {text && items.length === 0 && <p className="px-3 py-8 text-center text-[13px] text-subtle">No results for “{text}”</p>}
+        <div ref={listRef} id="palette-list" role="listbox" aria-label={tr("Results")} className="overflow-y-auto p-2">
+          {text && items.length === 0 && <p className="px-3 py-8 text-center text-[13px] text-subtle">{tf("No results for “{q}”", { q: text })}</p>}
           {groups.map((g) => (
-            <div key={g} className="mb-1">
-              <div className="px-2 pb-1 pt-2 text-[11px] font-medium uppercase tracking-wide text-subtle">{g}</div>
+            <div key={g} role="group" aria-label={g} className="mb-1">
+              <div aria-hidden className="px-2 pb-1 pt-2 text-[11px] font-medium uppercase tracking-wide text-subtle">{g}</div>
               {items.filter((i) => i.group === g).map((it) => {
                 idx++;
                 const i = idx;
                 return (
                   <button
                     key={it.key}
+                    id={OPTION_ID(i)}
+                    role="option"
+                    aria-selected={sel === i}
+                    tabIndex={-1}
                     data-idx={i}
                     onMouseMove={() => setSel(i)}
                     onClick={() => it.run()}

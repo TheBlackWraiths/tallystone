@@ -11,7 +11,8 @@ import { TeamRoleRow, useTeams } from "./TeamsPanel";
 import { EMPTY_FILTERS, filtersActive, useCanEdit, useIsShared, usePresence, useStore, type DueFilter, type StatusFilter } from "../lib/store";
 import { cn, errMsg, formatClock, labelColor, PRIORITIES } from "../lib/utils";
 import { Avatar, Button, EmptyState, IconButton, InlineEdit, Input, Kbd, MenuItem, MenuLabel, MenuSeparator, Modal, Popover } from "./ui";
-import { t as tr } from "../lib/i18n";
+import { t as tr, tf } from "../lib/i18n";
+import { useShallow } from "zustand/react/shallow";
 
 const TITLES: Record<string, string> = {
   templates: "Templates", settings: "Settings", home: "Boards", mytasks: "My tasks", planner: "Planner",
@@ -19,9 +20,12 @@ const TITLES: Record<string, string> = {
 };
 
 export function TopBar() {
-  const s = useStore();
+  const s = useStore(
+    useShallow((x) => ({ workspaces: x.workspaces, workspaceId: x.workspaceId, view: x.view, board: x.view === "board" ? x.board?.board ?? null : null, unread: x.unread })),
+  );
+  const act = useStore.getState();
   const ws = s.workspaces.find((w) => w.id === s.workspaceId);
-  const board = s.view === "board" ? s.board?.board : null;
+  const board = s.board;
   const canEdit = useCanEdit();
   const showWs = ws && ["home", "board", "workspace"].includes(s.view);
 
@@ -30,7 +34,7 @@ export function TopBar() {
       <div className="flex min-w-0 flex-1 items-center gap-2 text-[13px]">
         {showWs && (
           <>
-            <button className="truncate text-muted hover:text-fg" onClick={() => s.setView("home")}>{ws.name}</button>
+            <button className="truncate text-muted hover:text-fg" onClick={() => act.setView("home")}>{ws.name}</button>
             <span className="text-subtle">/</span>
           </>
         )}
@@ -42,9 +46,9 @@ export function TopBar() {
                 className="max-w-80 font-semibold"
                 inputClassName="h-7 max-w-80 text-[13px] font-semibold"
                 onSave={async (v) => {
-                  await s.run(() => api.updateBoard(board.id, v, board.description));
-                  s.reloadBoard();
-                  s.refreshNav();
+                  await act.run(() => api.updateBoard(board.id, v, board.description));
+                  act.reloadBoard();
+                  act.refreshNav();
                 }}
               />
             ) : (
@@ -52,24 +56,25 @@ export function TopBar() {
             )}
             <IconButton
               icon={Star}
-              label={board.starred ? "Unstar board" : "Star board"}
+              label={tr(board.starred ? "Unstar board" : "Star board")}
+              aria-pressed={board.starred}
               className={cn("h-7 w-7", board.starred && "text-fg [&_svg]:fill-current")}
               size={14}
               onClick={async () => {
-                await s.run(() => api.toggleStarBoard(board.id));
-                s.reloadBoard();
-                s.refreshNav();
+                await act.run(() => api.toggleStarBoard(board.id));
+                act.reloadBoard();
+                act.refreshNav();
               }}
             />
           </>
         ) : (
-          <span className="font-semibold">{TITLES[s.view] ?? ""}</span>
+          <span className="font-semibold">{TITLES[s.view] ? tr(TITLES[s.view]) : ""}</span>
         )}
       </div>
 
       <button
         data-tour="search"
-        onClick={() => s.set({ searchOpen: true })}
+        onClick={() => act.set({ searchOpen: true })}
         className="flex h-8 w-72 items-center gap-2 rounded-md border border-line-strong bg-panel px-2.5 text-[13px] text-subtle transition-colors hover:border-subtle"
       >
         <Search size={14} />
@@ -80,17 +85,17 @@ export function TopBar() {
       <div className="flex flex-1 items-center justify-end gap-1">
         <RunningTimer />
         <PomodoroChip />
-        <IconButton icon={Undo2} label={tr("Undo (Ctrl+Z)")} onClick={() => s.undo()} />
-        <IconButton icon={Redo2} label={tr("Redo (Ctrl+Shift+Z)")} onClick={() => s.redo()} />
+        <IconButton icon={Undo2} label={tr("Undo (Ctrl+Z)")} onClick={() => act.undo()} />
+        <IconButton icon={Redo2} label={tr("Redo (Ctrl+Shift+Z)")} onClick={() => act.redo()} />
         <div className="relative">
-          <IconButton icon={Bell} label={tr("Inbox")} active={s.view === "inbox"} onClick={() => s.setView("inbox")} />
+          <IconButton icon={Bell} label={tr("Inbox")} active={s.view === "inbox"} onClick={() => act.setView("inbox")} />
           {s.unread > 0 && (
             <span className="pointer-events-none absolute right-1 top-1 flex h-3.5 min-w-3.5 items-center justify-center rounded-full bg-accent px-0.5 text-[9px] font-bold text-accent-fg">
               {s.unread > 9 ? "9+" : s.unread}
             </span>
           )}
         </div>
-        <IconButton icon={Keyboard} label={tr("Keyboard shortcuts (?)")} onClick={() => s.set({ shortcutsOpen: true })} />
+        <IconButton icon={Keyboard} label={tr("Keyboard shortcuts (?)")} onClick={() => act.set({ shortcutsOpen: true })} />
       </div>
     </header>
   );
@@ -98,7 +103,7 @@ export function TopBar() {
 
 function RunningTimer() {
   const timer = useStore((s) => s.timer);
-  const s = useStore();
+  const s = useStore.getState();
   const [, tick] = useState(0);
   useEffect(() => {
     if (!timer) return;
@@ -109,12 +114,13 @@ function RunningTimer() {
   return (
     <div className="mr-1 flex h-8 items-center gap-1 rounded-md border border-accent/50 pl-2 pr-1 text-[12.5px] text-accent">
       <Timer size={13} />
-      <button className="max-w-40 truncate hover:underline" title={timer.title} onClick={() => s.set({ openCardId: timer.cardId })}>
+      {/* Open the card over its own board, whatever board is showing now. */}
+      <button className="max-w-40 truncate hover:underline" title={timer.title} aria-label={tf("Running timer: {title}", { title: timer.title })} onClick={() => s.openCard(timer.cardId, timer.boardId)}>
         {formatClock((Date.now() - timer.startedAt) / 1000)}
       </button>
       <IconButton
         icon={Square}
-        label="Stop timer"
+        label={tr("Stop timer")}
         size={12}
         className="h-6 w-6 text-accent"
         onClick={async () => {
@@ -139,7 +145,7 @@ function PomodoroChip() {
   return (
     <button
       onClick={() => set({ focusOpen: true })}
-      title="Open focus mode"
+      title={tr("Open focus mode")}
       className="mr-1 flex h-8 items-center gap-1.5 rounded-md border border-line-strong px-2 text-[12.5px] tabular-nums text-muted hover:text-fg"
     >
       <Zap size={13} className={p.mode === "work" ? "text-accent" : ""} />
@@ -181,7 +187,8 @@ function BoardPresence({ boardId }: { boardId: number }) {
 }
 
 export function BoardToolbar() {
-  const s = useStore();
+  // Actions from the store, plus only the data this toolbar shows (so toasts and timer ticks don't re-render it).
+  const s = { ...useStore.getState(), ...useStore(useShallow((x) => ({ board: x.board, boardView: x.boardView, activityOpen: x.activityOpen, community: x.community }))) };
   const canEdit = useCanEdit();
   const shared = useIsShared(s.board?.board.id);
   const board = s.board!.board;
@@ -198,7 +205,7 @@ export function BoardToolbar() {
     const ok = await s.run(() =>
       (kind === "json" ? api.exportBoard(board.id, path) : kind === "csv" ? api.exportBoardCsv(board.id, path) : api.exportIcs(board.id, path)).then(() => true),
     );
-    if (ok) s.notify(`Exported to ${path}`);
+    if (ok) s.notify(tf("Exported to {path}", { path }));
   };
   return (
     <div className="flex h-11 shrink-0 items-center gap-2 border-b border-line bg-app px-3">
@@ -231,7 +238,7 @@ export function BoardToolbar() {
       )}
       <BoardMembers />
       <FilterMenu />
-      <IconButton icon={Activity} label="Activity (A)" active={s.activityOpen} onClick={() => s.set({ activityOpen: !s.activityOpen })} />
+      <IconButton icon={Activity} label={`${tr("Activity")} (A)`} active={s.activityOpen} onClick={() => s.set({ activityOpen: !s.activityOpen })} />
       {canEdit && <IconButton icon={Workflow} label={tr("Automations")} onClick={() => s.set({ boardSettings: "automations" })} />}
       <Popover align="right" width="w-60" trigger={({ toggle }) => <IconButton icon={MoreHorizontal} label={tr("Board menu")} onClick={toggle} />}>
         {(close) => (
@@ -318,8 +325,8 @@ export function BoardToolbar() {
                   icon={Archive}
                   onClick={async () => {
                     close();
-                    await s.run(() => api.archiveBoard(board.id, true));
-                    s.notify("Board archived. Restore it from the Boards page.");
+                    if (!(await s.runOk(() => api.archiveBoard(board.id, true)))) return;
+                    s.notify(tr("Board archived. Restore it from the Boards page."));
                     await s.refreshNav();
                     s.setView("home");
                   }}
@@ -335,6 +342,7 @@ export function BoardToolbar() {
                       title: "Delete board",
                       message: `"${board.name}" and all of its lists and cards will be permanently deleted.`,
                       action: "Delete board",
+                      always: true,
                       onConfirm: async () => {
                         await s.run(() => api.deleteBoard(board.id));
                         await s.refreshNav();
@@ -385,7 +393,9 @@ const STATUS_OPTIONS: [StatusFilter, string][] = [
 ];
 
 function FilterMenu() {
-  const { filters: f, setFilters, set, board, filterOpen, currentMemberId } = useStore();
+  const { filters: f, setFilters, set, board, filterOpen, currentMemberId } = useStore(
+    useShallow((x) => ({ filters: x.filters, setFilters: x.setFilters, set: x.set, board: x.board, filterOpen: x.filterOpen, currentMemberId: x.currentMemberId })),
+  );
   const active = filtersActive(f);
   const count = f.priorities.length + f.labelIds.length + f.memberIds.length + (f.due !== "any" ? 1 : 0) + (f.status !== "all" ? 1 : 0) + (f.text ? 1 : 0);
   const toggle = <T,>(arr: T[], v: T) => (arr.includes(v) ? arr.filter((x) => x !== v) : [...arr, v]);

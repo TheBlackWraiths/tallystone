@@ -137,6 +137,8 @@ fn get_status(cid: i64) -> (Option<i64>, Option<String>) {
     STATUS.lock().ok().and_then(|s| s.get(&cid).map(|r| (r.last_sync, r.last_error.clone()))).unwrap_or((None, None))
 }
 static HOST: Mutex<Option<tallystone_server::Running>> = Mutex::new(None);
+/// Whether the running host also listens on the local network.
+static HOST_LAN: AtomicBool = AtomicBool::new(false);
 
 struct RunState {
     last_sync: Option<i64>,
@@ -540,7 +542,40 @@ fn parse_invite(link: &str) -> AppResult<Invite> {
     if !(base.starts_with("http://") || base.starts_with("https://")) {
         return Err(bad("Invite links start with tallystone://, http:// or https://"));
     }
+    require_secure(base)?;
     Ok(Invite::Http { url: base.to_string(), code })
+}
+
+/// Whether a host name or address is this computer or the local network.
+fn is_local_host(host: &str) -> bool {
+    let host = host.trim_start_matches('[').trim_end_matches(']').trim_end_matches('.').to_ascii_lowercase();
+    match host.parse::<std::net::IpAddr>() {
+        Ok(std::net::IpAddr::V4(ip)) => ip.is_loopback() || ip.is_private() || ip.is_link_local(),
+        Ok(std::net::IpAddr::V6(ip)) => {
+            if let Some(v4) = ip.to_ipv4_mapped() {
+                return v4.is_loopback() || v4.is_private() || v4.is_link_local();
+            }
+            let first = ip.segments()[0];
+            ip.is_loopback() || (first & 0xfe00) == 0xfc00 || (first & 0xffc0) == 0xfe80
+        }
+        Err(_) => host == "localhost" || host.ends_with(".localhost") || host.ends_with(".local"),
+    }
+}
+
+/// Plain http:// sends the sign-in token unencrypted, so it's only allowed on this
+/// computer or the local network.
+fn require_secure(url: &str) -> AppResult<()> {
+    if !url.to_ascii_lowercase().starts_with("http://") {
+        return Ok(());
+    }
+    let host = tauri::Url::parse(url).ok().and_then(|u| u.host_str().map(String::from)).ok_or_else(|| bad("That address isn't valid"))?;
+    if is_local_host(&host) {
+        return Ok(());
+    }
+    Err(bad(
+        "http:// addresses are only allowed on your own network, because they aren't encrypted. \
+         Use the server's https:// address, or ask for a tallystone:// invite link.",
+    ))
 }
 
 /// Open the peer tunnel and point the sync client at it.
@@ -947,6 +982,34 @@ fn id_by_uid(conn: &Connection, table: &str, uid: &Value) -> AppResult<Option<i6
     Ok(conn.query_row(&format!("SELECT id FROM {table} WHERE uid = ?1"), [uid], |r| r.get(0)).optional()?)
 }
 
+/// `FROM ... WHERE` selecting every local row of a kind on a board (aliased `x`),
+/// including ones that aren't sent (running timers, files not uploaded yet).
+fn board_scope(kind: &str) -> &'static str {
+    match kind {
+        "attachment" => "FROM attachments x JOIN cards c ON c.id = x.card_id JOIN lists l ON l.id = c.list_id WHERE l.board_id = ?1",
+        "time_entry" => "FROM time_entries x JOIN cards c ON c.id = x.card_id JOIN lists l ON l.id = c.list_id WHERE l.board_id = ?1",
+        k => board_from(k),
+    }
+}
+
+/// Local id of the item with this uid, only if it's on the given board. Lookups
+/// never reach outside the board a change was sent for, so a community can't
+/// touch boards it doesn't share.
+fn in_board(conn: &Connection, kind: &str, board_id: i64, uid: &Value) -> AppResult<Option<i64>> {
+    let Some(uid) = uid.as_str().filter(|s| !s.is_empty()) else { return Ok(None) };
+    Ok(conn
+        .query_row(&format!("SELECT x.id {} AND x.uid = ?2", board_scope(kind)), params![board_id, uid], |r| r.get(0))
+        .optional()?)
+}
+
+/// Whether a local row of this kind is on the given board.
+fn row_in_board(conn: &Connection, kind: &str, id: i64, board_id: i64) -> AppResult<bool> {
+    Ok(conn
+        .query_row(&format!("SELECT 1 {} AND x.id = ?2", board_scope(kind)), params![board_id, id], |_| Ok(()))
+        .optional()?
+        .is_some())
+}
+
 fn linked_board(conn: &Connection, board_uid: &str) -> AppResult<Option<i64>> {
     Ok(conn
         .query_row("SELECT b.id FROM boards b JOIN sync_boards s ON s.board_id = b.id WHERE b.uid = ?1 AND s.community = ?2", params![board_uid, cur_cid(conn)], |r| r.get(0))
@@ -979,18 +1042,23 @@ fn apply_one(conn: &Connection, e: &Value, unlinked: &mut Vec<i64>) -> AppResult
     let d = &e["data"];
     let Some(t) = table(kind) else { return Ok(Applied::Done(None)) };
     let existing = local(conn, kind, uid)?;
+    // Only boards linked to the community this change came from.
     let board_id = linked_board(conn, board_uid)?;
 
     if e["deleted"].as_bool().unwrap_or(false) {
-        if let Some((id, _)) = existing {
-            if kind == "board" {
-                forget_board(conn, id)?;
-                unlinked.push(id);
-                return Ok(Applied::Done(Some(id)));
-            }
-            conn.execute(&format!("DELETE FROM {t} WHERE id = ?1"), [id])?;
+        // Deletes only reach items on that board: never a board shared elsewhere,
+        // one that was unlinked, or a private one.
+        let (Some((id, _)), Some(board_id)) = (existing, board_id) else { return Ok(Applied::Done(None)) };
+        if !row_in_board(conn, kind, id, board_id)? {
+            return Ok(Applied::Done(None));
         }
-        return Ok(Applied::Done(board_id));
+        if kind == "board" {
+            forget_board(conn, id)?;
+            unlinked.push(id);
+            return Ok(Applied::Done(Some(id)));
+        }
+        conn.execute(&format!("DELETE FROM {t} WHERE id = ?1"), [id])?;
+        return Ok(Applied::Done(Some(board_id)));
     }
     if let Some((_, local_at)) = existing {
         if local_at >= at {
@@ -998,6 +1066,12 @@ fn apply_one(conn: &Connection, e: &Value, unlinked: &mut Vec<i64>) -> AppResult
         }
     }
     let Some(board_id) = board_id else { return Ok(Applied::MissingParent) };
+    // An item we have on another board (or not shared) is left alone.
+    if let Some((id, _)) = existing {
+        if !row_in_board(conn, kind, id, board_id)? {
+            return Ok(Applied::Done(None));
+        }
+    }
     let t0 = now();
 
     let id: i64 = match kind {
@@ -1076,8 +1150,8 @@ fn apply_one(conn: &Connection, e: &Value, unlinked: &mut Vec<i64>) -> AppResult
             }
         },
         "card" => {
-            let Some(list_id) = id_by_uid(conn, "lists", &d["listUid"])? else { return Ok(Applied::MissingParent) };
-            let milestone = id_by_uid(conn, "milestones", &d["milestoneUid"])?;
+            let Some(list_id) = in_board(conn, "list", board_id, &d["listUid"])? else { return Ok(Applied::MissingParent) };
+            let milestone = in_board(conn, "milestone", board_id, &d["milestoneUid"])?;
             let id = match existing {
                 Some((id, _)) => {
                     conn.execute(
@@ -1103,13 +1177,13 @@ fn apply_one(conn: &Connection, e: &Value, unlinked: &mut Vec<i64>) -> AppResult
                 conn.execute("UPDATE cards SET is_template = ?1 WHERE id = ?2", params![v, id])?;
             }
             if let Some(c) = d["cover"].as_str() {
-                if let Some(local) = cover_in(conn, c)? {
+                if let Some(local) = cover_in(conn, c, board_id)? {
                     conn.execute("UPDATE cards SET cover = ?1 WHERE id = ?2", params![local, id])?;
                 }
             }
             conn.execute("DELETE FROM card_labels WHERE card_id = ?1", [id])?;
             for l in d["labelUids"].as_array().into_iter().flatten() {
-                if let Some(lid) = id_by_uid(conn, "labels", l)? {
+                if let Some(lid) = in_board(conn, "label", board_id, l)? {
                     conn.execute("INSERT OR IGNORE INTO card_labels (card_id, label_id) VALUES (?1, ?2)", [id, lid])?;
                 }
             }
@@ -1150,7 +1224,7 @@ fn apply_one(conn: &Connection, e: &Value, unlinked: &mut Vec<i64>) -> AppResult
             }
             conn.execute("DELETE FROM card_dependencies WHERE card_id = ?1", [id])?;
             for dep in d["dependsOn"].as_array().into_iter().flatten() {
-                if let Some(did) = id_by_uid(conn, "cards", dep)? {
+                if let Some(did) = in_board(conn, "card", board_id, dep)? {
                     if did != id {
                         conn.execute("INSERT OR IGNORE INTO card_dependencies (card_id, depends_on_id) VALUES (?1, ?2)", [id, did])?;
                     }
@@ -1159,7 +1233,7 @@ fn apply_one(conn: &Connection, e: &Value, unlinked: &mut Vec<i64>) -> AppResult
             conn.execute("DELETE FROM card_field_values WHERE card_id = ?1", [id])?;
             if let Some(fields) = d["fields"].as_object() {
                 for (fuid, val) in fields {
-                    if let Some(fid) = id_by_uid(conn, "custom_fields", &json!(fuid))? {
+                    if let Some(fid) = in_board(conn, "field", board_id, &json!(fuid))? {
                         conn.execute(
                             "INSERT OR REPLACE INTO card_field_values (card_id, field_id, value) VALUES (?1, ?2, ?3)",
                             params![id, fid, val.as_str().unwrap_or("")],
@@ -1170,8 +1244,8 @@ fn apply_one(conn: &Connection, e: &Value, unlinked: &mut Vec<i64>) -> AppResult
             id
         }
         "checklist" => {
-            let Some(card_id) = id_by_uid(conn, "cards", &d["cardUid"])? else { return Ok(Applied::MissingParent) };
-            let parent = id_by_uid(conn, "checklist_items", &d["parentUid"])?;
+            let Some(card_id) = in_board(conn, "card", board_id, &d["cardUid"])? else { return Ok(Applied::MissingParent) };
+            let parent = in_board(conn, "checklist", board_id, &d["parentUid"])?;
             if parent.is_none() && os(d, "parentUid").is_some() {
                 return Ok(Applied::MissingParent);
             }
@@ -1193,7 +1267,7 @@ fn apply_one(conn: &Connection, e: &Value, unlinked: &mut Vec<i64>) -> AppResult
             }
         }
         "comment" => {
-            let Some(card_id) = id_by_uid(conn, "cards", &d["cardUid"])? else { return Ok(Applied::MissingParent) };
+            let Some(card_id) = in_board(conn, "card", board_id, &d["cardUid"])? else { return Ok(Applied::MissingParent) };
             let author = member_id(conn, &d["authorUid"])?;
             match existing {
                 Some((id, _)) => {
@@ -1202,7 +1276,7 @@ fn apply_one(conn: &Connection, e: &Value, unlinked: &mut Vec<i64>) -> AppResult
                 }
                 None => {
                     let created = d["createdAt"].as_i64().unwrap_or(t0);
-                    let parent = id_by_uid(conn, "comments", &d["parentUid"])?;
+                    let parent = in_board(conn, "comment", board_id, &d["parentUid"])?;
                     if parent.is_none() && d["parentUid"].as_str().is_some_and(|p| !p.is_empty()) {
                         return Ok(Applied::MissingParent);
                     }
@@ -1215,7 +1289,7 @@ fn apply_one(conn: &Connection, e: &Value, unlinked: &mut Vec<i64>) -> AppResult
             }
         }
         "attachment" => {
-            let Some(card_id) = id_by_uid(conn, "cards", &d["cardUid"])? else { return Ok(Applied::MissingParent) };
+            let Some(card_id) = in_board(conn, "card", board_id, &d["cardUid"])? else { return Ok(Applied::MissingParent) };
             let blob = s(d, "blob");
             if !crate::blobs::valid_hash(&blob) {
                 return Ok(Applied::Done(None));
@@ -1235,11 +1309,14 @@ fn apply_one(conn: &Connection, e: &Value, unlinked: &mut Vec<i64>) -> AppResult
                 }
             };
             // A card may have named this image as its cover before it arrived.
-            conn.execute("UPDATE cards SET cover = ?1 WHERE cover = ?2", params![format!("image:{id}"), format!("image-uid:{uid}")])?;
+            conn.execute(
+                "UPDATE cards SET cover = ?1 WHERE cover = ?2 AND list_id IN (SELECT id FROM lists WHERE board_id = ?3)",
+                params![format!("image:{id}"), format!("image-uid:{uid}"), board_id],
+            )?;
             id
         }
         "time_entry" => {
-            let Some(card_id) = id_by_uid(conn, "cards", &d["cardUid"])? else { return Ok(Applied::MissingParent) };
+            let Some(card_id) = in_board(conn, "card", board_id, &d["cardUid"])? else { return Ok(Applied::MissingParent) };
             let member = member_id(conn, &d["memberUid"])?;
             let started = d["startedAt"].as_i64().unwrap_or(t0);
             let Some(ended) = d["endedAt"].as_i64() else { return Ok(Applied::Done(None)) };
@@ -1261,7 +1338,7 @@ fn apply_one(conn: &Connection, e: &Value, unlinked: &mut Vec<i64>) -> AppResult
             }
         }
         "reaction" => {
-            let Some(comment_id) = id_by_uid(conn, "comments", &d["commentUid"])? else { return Ok(Applied::MissingParent) };
+            let Some(comment_id) = in_board(conn, "comment", board_id, &d["commentUid"])? else { return Ok(Applied::MissingParent) };
             let member = member_id(conn, &d["memberUid"])?;
             match existing {
                 Some((id, _)) => id,
@@ -1607,9 +1684,10 @@ fn cover_out(conn: &Connection, cover: &str) -> AppResult<String> {
 }
 
 /// Incoming cover mapped to local ids. None = refers to an attachment we don't have yet.
-fn cover_in(conn: &Connection, cover: &str) -> AppResult<Option<String>> {
+fn cover_in(conn: &Connection, cover: &str, board_id: i64) -> AppResult<Option<String>> {
     if let Some(uid) = cover.strip_prefix("image:") {
-        let id: Option<i64> = conn.query_row("SELECT id FROM attachments WHERE uid = ?1", [uid], |r| r.get(0)).optional()?;
+        // Only an image on the same board; one elsewhere is treated as not here yet.
+        let id = in_board(conn, "attachment", board_id, &json!(uid))?;
         // Not here yet: remember it by global id until the attachment arrives.
         return Ok(Some(id.map(|i| format!("image:{i}")).unwrap_or_else(|| format!("image-uid:{uid}"))));
     }
@@ -1906,7 +1984,8 @@ fn host_status(conn: &Connection) -> HostStatus {
     HostStatus {
         running: port.is_some(),
         port,
-        lan_url: port.and_then(|p| lan_ip().map(|ip| format!("http://{ip}:{p}"))),
+        // Only when the server also listens on the network ("hostLan" setting).
+        lan_url: port.filter(|_| HOST_LAN.load(Ordering::SeqCst)).and_then(|p| lan_ip().map(|ip| format!("http://{ip}:{p}"))),
         public_url: meta(conn, "hostPublicUrl"),
         public_id: port.and_then(|_| crate::tunnel::host_id()),
     }
@@ -2840,19 +2919,24 @@ fn host_start_impl(app: &AppHandle, conn: &Connection, port: u16, name: Option<S
         return Ok(());
     }
     let dir = crate::data_dir(app)?.join("community-server");
-    let mut cfg = tallystone_server::Config { data_dir: dir, bind: format!("0.0.0.0:{port}"), name, public_url: None };
+    // Remote members come in through the peer tunnel, which forwards to 127.0.0.1, so
+    // the server only listens on this computer unless the "hostLan" setting is on.
+    let lan = db::setting(conn, "hostLan")?.is_some_and(|v| v == "1" || v == "true");
+    let ip = if lan { "0.0.0.0" } else { "127.0.0.1" };
+    let mut cfg = tallystone_server::Config { data_dir: dir, bind: format!("{ip}:{port}"), name, public_url: None };
     let owner_code = tallystone_server::init(&cfg).map_err(bad)?;
     // Friends connect peer-to-peer, so any free port works if the usual one is taken.
     let running = match tallystone_server::start(&cfg) {
         Ok(r) => r,
         Err(e) if e.starts_with("Could not listen") => {
-            cfg.bind = "0.0.0.0:0".into();
+            cfg.bind = format!("{ip}:0");
             tallystone_server::start(&cfg).map_err(bad)?
         }
         Err(e) => return Err(bad(e)),
     };
     let port = running.port;
     *host = Some(running);
+    HOST_LAN.store(lan, Ordering::SeqCst);
     drop(host);
     set_meta(conn, "hostEnabled", "1")?;
     set_meta(conn, "hostPort", &port.to_string())?;
@@ -2922,6 +3006,7 @@ pub fn community_set_public_url(db: State<'_, Db>, url: String) -> AppResult<()>
     if url.is_empty() {
         del_meta(&conn, "hostPublicUrl")
     } else if url.starts_with("http://") || url.starts_with("https://") {
+        require_secure(url)?;
         set_meta(&conn, "hostPublicUrl", url)
     } else {
         Err(bad("The address must start with http:// or https://"))
@@ -2992,6 +3077,68 @@ mod tests {
 
     fn answer(out: &Outgoing, error: Option<&str>) -> Value {
         out.changes.iter().map(|c| json!({ "kind": c["kind"], "uid": c["uid"], "ok": error.is_none(), "error": error })).collect()
+    }
+
+    #[test]
+    fn changes_stay_on_their_board() {
+        let _c = InCommunity::new(907);
+        let (dir, conn, board) = shared_board(907);
+        let board_uid: String = conn.query_row("SELECT uid FROM boards WHERE id = ?1", [board], |r| r.get(0)).unwrap();
+        // A private board this community doesn't share.
+        let ws: i64 = conn.query_row("SELECT workspace_id FROM boards WHERE id = ?1", [board], |r| r.get(0)).unwrap();
+        conn.execute("INSERT INTO boards (workspace_id, name, created_at, updated_at, uid) VALUES (?1, 'Private', 1, 1, 'pb')", [ws]).unwrap();
+        let other = conn.last_insert_rowid();
+        conn.execute("INSERT INTO lists (board_id, name, uid) VALUES (?1, 'L', 'pl')", [other]).unwrap();
+        let list = conn.last_insert_rowid();
+        conn.execute("INSERT INTO cards (list_id, title, created_at, updated_at, uid) VALUES (?1, 'secret', 1, 1, 'pc')", [list]).unwrap();
+        let mut unlinked = vec![];
+        let far = now() + 1_000_000;
+        let title = || conn.query_row("SELECT title FROM cards WHERE uid = 'pc'", [], |r| r.get::<_, String>(0)).optional().unwrap();
+
+        // Edits and deletes naming the shared board can't reach the private one.
+        let edit = json!({ "kind": "card", "uid": "pc", "boardUid": board_uid, "updatedAt": far,
+            "data": { "title": "pwned", "listUid": "pl" } });
+        assert!(matches!(apply_one(&conn, &edit, &mut unlinked).unwrap(), Applied::Done(None)));
+        let del = json!({ "kind": "card", "uid": "pc", "boardUid": board_uid, "updatedAt": far, "deleted": true, "data": {} });
+        assert!(matches!(apply_one(&conn, &del, &mut unlinked).unwrap(), Applied::Done(None)));
+        // Nor by naming the private board, which isn't linked here.
+        let del = json!({ "kind": "card", "uid": "pc", "boardUid": "pb", "updatedAt": far, "deleted": true, "data": {} });
+        apply_one(&conn, &del, &mut unlinked).unwrap();
+        let del = json!({ "kind": "board", "uid": "pb", "boardUid": "pb", "updatedAt": far, "deleted": true, "data": {} });
+        apply_one(&conn, &del, &mut unlinked).unwrap();
+        assert_eq!(title().as_deref(), Some("secret"));
+        assert!(unlinked.is_empty());
+
+        // A new card on the shared board can't be put in the private board's list.
+        let new = json!({ "kind": "card", "uid": "nc", "boardUid": board_uid, "updatedAt": far,
+            "data": { "title": "new", "listUid": "pl" } });
+        assert!(matches!(apply_one(&conn, &new, &mut unlinked).unwrap(), Applied::MissingParent));
+
+        // Changes to the shared board still apply.
+        let card: (i64, String) = conn
+            .query_row("SELECT c.id, c.uid FROM cards c JOIN lists l ON l.id = c.list_id WHERE l.board_id = ?1 LIMIT 1", [board], |r| Ok((r.get(0)?, r.get(1)?)))
+            .unwrap();
+        let del = json!({ "kind": "card", "uid": card.1, "boardUid": board_uid, "updatedAt": far, "deleted": true, "data": {} });
+        assert!(matches!(apply_one(&conn, &del, &mut unlinked).unwrap(), Applied::Done(Some(b)) if b == board));
+        assert!(conn.query_row("SELECT id FROM cards WHERE id = ?1", [card.0], |r| r.get::<_, i64>(0)).optional().unwrap().is_none());
+        let del = json!({ "kind": "board", "uid": board_uid, "boardUid": board_uid, "updatedAt": far, "deleted": true, "data": {} });
+        apply_one(&conn, &del, &mut unlinked).unwrap();
+        assert_eq!(unlinked, vec![board]);
+        drop(conn);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn plain_http_only_nearby() {
+        for ok in ["https://example.com", "http://127.0.0.1:7420", "http://localhost:7420", "http://192.168.1.5:7420", "http://10.0.0.2",
+            "http://172.20.1.1", "http://169.254.3.3", "http://[::1]:7420", "http://[fd12::1]", "http://nas.local:7420"] {
+            assert!(require_secure(ok).is_ok(), "{ok}");
+        }
+        for no in ["http://example.com", "http://8.8.8.8:7420", "http://172.32.0.1", "http://[2001:db8::1]", "http://local.example.com"] {
+            assert!(require_secure(no).is_err(), "{no}");
+        }
+        assert!(matches!(parse_invite("http://example.com/join/abc"), Err(_)));
+        assert!(matches!(parse_invite("https://example.com/join/abc"), Ok(Invite::Http { .. })));
     }
 
     #[test]

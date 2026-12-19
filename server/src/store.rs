@@ -182,6 +182,13 @@ fn protect(conn: &Connection, dir: &Path) -> rusqlite::Result<()> {
         forget_smtp_pass(conn)?;
         let _ = conn.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(()));
     }
+    // Older versions kept the first owner's invite in the database.
+    if let Some(code) = meta(conn, "ownerInvite") {
+        if user_count(conn) == 0 && !dir.join(OWNER_INVITE).exists() && write_secret(&dir.join(OWNER_INVITE), &code).is_err() {
+            return Ok(());
+        }
+        conn.execute("DELETE FROM meta WHERE key = 'ownerInvite'", [])?;
+    }
     if meta(conn, "backupsCleaned").is_none() {
         for e in std::fs::read_dir(dir.join("backups")).into_iter().flatten().flatten() {
             if e.path().extension().is_some_and(|x| x == "db") {
@@ -216,9 +223,21 @@ fn clean_backup(path: &Path) -> rusqlite::Result<()> {
 }
 
 const SMTP_SECRET: &str = "smtp.secret";
+/// The first owner's invite code, readable until someone joins. Kept out of the
+/// database so it isn't in backups.
+const OWNER_INVITE: &str = "owner-invite.secret";
+
+/// Log a database error and return a message that doesn't show its text.
+fn dberr(e: rusqlite::Error) -> String {
+    eprintln!("database error: {e}");
+    "Database error. The server's log has the details.".into()
+}
 
 fn save_secret(dir: &Path, pass: &str) -> std::io::Result<()> {
-    let path = dir.join(SMTP_SECRET);
+    write_secret(&dir.join(SMTP_SECRET), pass)
+}
+
+fn write_secret(path: &Path, pass: &str) -> std::io::Result<()> {
     if pass.is_empty() {
         return match std::fs::remove_file(&path) {
             Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e),
@@ -232,7 +251,7 @@ fn save_secret(dir: &Path, pass: &str) -> std::io::Result<()> {
         use std::os::unix::fs::OpenOptionsExt;
         o.mode(0o600);
     }
-    std::io::Write::write_all(&mut o.open(&path)?, pass.as_bytes())
+    std::io::Write::write_all(&mut o.open(path)?, pass.as_bytes())
 }
 
 fn data_dir(conn: &Connection) -> Option<std::path::PathBuf> {
@@ -241,6 +260,21 @@ fn data_dir(conn: &Connection) -> Option<std::path::PathBuf> {
 
 pub fn smtp_pass(conn: &Connection) -> Option<String> {
     std::fs::read_to_string(data_dir(conn)?.join(SMTP_SECRET)).ok().filter(|p| !p.is_empty())
+}
+
+pub fn owner_invite_code(conn: &Connection) -> Option<String> {
+    std::fs::read_to_string(data_dir(conn)?.join(OWNER_INVITE)).ok().map(|c| c.trim().to_string()).filter(|c| !c.is_empty())
+}
+
+pub fn set_owner_invite_code(conn: &Connection, code: &str) -> rusqlite::Result<()> {
+    let dir = data_dir(conn).ok_or(rusqlite::Error::InvalidQuery)?;
+    write_secret(&dir.join(OWNER_INVITE), code).map_err(|e| rusqlite::Error::ToSqlConversionFailure(Box::new(e)))
+}
+
+fn forget_owner_invite(conn: &Connection) {
+    if let Some(dir) = data_dir(conn) {
+        let _ = std::fs::remove_file(dir.join(OWNER_INVITE));
+    }
 }
 
 pub fn set_smtp_pass(conn: &Connection, pass: &str) -> rusqlite::Result<()> {
@@ -296,8 +330,28 @@ pub fn reserve_file(conn: &Connection, user: &User, hash: &str, size: i64) -> Re
     if role_rank(&user.role) < 2 && mine + size > storage_limit_gb(conn).saturating_mul(GB) / 4 {
         return Err("You've used your share of this server's file storage. Its owner can raise the limit in the server panel.".into());
     }
-    conn.execute("INSERT OR IGNORE INTO files (hash, size, user_uid) VALUES (?1, ?2, ?3)", params![hash, size, user.uid]).map_err(|e| e.to_string())?;
+    conn.execute("INSERT OR IGNORE INTO files (hash, size, user_uid) VALUES (?1, ?2, ?3)", params![hash, size, user.uid]).map_err(dberr)?;
     Ok(())
+}
+
+/// Whether a member may download a shared file: it's used (as an attachment or a
+/// wallpaper) on a board they can open, or they uploaded it. Admins see every file.
+pub fn blob_visible(conn: &Connection, user: &User, hash: &str) -> bool {
+    if role_rank(&user.role) >= 2 {
+        return true;
+    }
+    let mine: bool = conn.query_row("SELECT COUNT(*) > 0 FROM files WHERE hash = ?1 AND user_uid = ?2", params![hash, user.uid], |r| r.get(0)).unwrap_or(false);
+    if mine {
+        return true;
+    }
+    let boards: Vec<String> = conn
+        .prepare(
+            "SELECT DISTINCT board_uid FROM entities WHERE deleted = 0 AND \
+               ((kind = 'attachment' AND json_extract(data, '$.blob') = ?1) OR (kind = 'board' AND json_extract(data, '$.wallpaper') = ?1))",
+        )
+        .and_then(|mut st| st.query_map([hash], |r| r.get(0))?.collect())
+        .unwrap_or_default();
+    boards.iter().any(|b| board_access(conn, user, b).is_some())
 }
 
 // ---------------------------------------------------------------------------
@@ -573,6 +627,7 @@ pub fn ban(conn: &Connection, uid: &str, by: &str) -> rusqlite::Result<()> {
     // A new install can't be recognized, so at least the link they came in with stops working.
     tx.execute("DELETE FROM invites WHERE id = (SELECT invite_id FROM users WHERE uid = ?1)", [uid])?;
     tx.execute("DELETE FROM users WHERE uid = ?1", [uid])?;
+    tx.execute("DELETE FROM api_keys WHERE created_by = ?1", [uid])?;
     tx.commit()
 }
 
@@ -598,14 +653,14 @@ pub fn bans(conn: &Connection) -> rusqlite::Result<Vec<Ban>> {
 }
 
 pub fn redeem(conn: &Connection, code: &str, p: &Profile) -> Result<(User, String, bool), String> {
-    drop_orphan_invites(conn).map_err(|e| e.to_string())?;
-    let tx = conn.unchecked_transaction().map_err(|e| e.to_string())?;
+    drop_orphan_invites(conn).map_err(dberr)?;
+    let tx = conn.unchecked_transaction().map_err(dberr)?;
     let inv: Option<(i64, String, i64, Option<i64>)> = tx
         .query_row("SELECT id, role, uses_left, expires_at FROM invites WHERE code_hash = ?1", [hash(code.trim())], |r| {
             Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))
         })
         .optional()
-        .map_err(|e| e.to_string())?;
+        .map_err(dberr)?;
     let Some((id, role, uses, expires)) = inv else { return Err("Invite code is not valid".into()) };
     if uses <= 0 || expires.is_some_and(|e| e < now()) {
         return Err("This invite has expired or was already used".into());
@@ -624,16 +679,15 @@ pub fn redeem(conn: &Connection, code: &str, p: &Profile) -> Result<(User, Strin
     let avatar = if valid_avatar(p.avatar) { p.avatar } else { "" };
     let bio: String = p.bio.chars().take(160).collect();
     let status = if meta(&tx, "requireApproval").as_deref() == Some("1") && user_count(&tx) > 0 { "pending" } else { "active" };
-    // The first owner's code is kept readable only until someone joins.
-    tx.execute("DELETE FROM meta WHERE key = 'ownerInvite'", []).map_err(|e| e.to_string())?;
     tx.execute(
         "INSERT INTO users (uid, name, color, role, token_hash, created_at, last_seen, avatar, avatar_rev, bio, device_hash, status, invite_id) \
          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
         params![uid, name, p.color, role, hash(&token), now(), avatar, if avatar.is_empty() { 0 } else { now() }, bio, device_hash, status, id],
     )
-    .map_err(|e| e.to_string())?;
-    tx.execute("UPDATE invites SET uses_left = uses_left - 1 WHERE id = ?1", [id]).map_err(|e| e.to_string())?;
-    tx.commit().map_err(|e| e.to_string())?;
+    .map_err(dberr)?;
+    tx.execute("UPDATE invites SET uses_left = uses_left - 1 WHERE id = ?1", [id]).map_err(dberr)?;
+    tx.commit().map_err(dberr)?;
+    forget_owner_invite(conn);
     Ok((user(conn, &uid).ok_or("user vanished")?, token, renamed))
 }
 
@@ -820,6 +874,18 @@ pub enum Outcome {
     Rejected(String),
 }
 
+const DATE_FIELDS: &[&str] = &["dueDate", "startDate"];
+
+/// `YYYY-MM-DD`, optionally followed by a time (`T09:30`, `:00.000Z`, `+02:00`...). Empty is allowed.
+pub fn valid_date(s: &str) -> bool {
+    let b = s.as_bytes();
+    s.is_empty()
+        || (b.len() >= 10
+            && b.len() <= 40
+            && b[..10].iter().enumerate().all(|(i, c)| if i == 4 || i == 7 { *c == b'-' } else { c.is_ascii_digit() })
+            && b[10..].iter().all(|c| c.is_ascii_digit() || b"T :.+-Z".contains(c)))
+}
+
 /// Apply one change from `user`, enforcing roles and last-write-wins by `updated_at`.
 pub fn apply(conn: &Connection, user: &User, c: &Change) -> rusqlite::Result<Outcome> {
     match board_access(conn, user, &c.board_uid) {
@@ -859,9 +925,13 @@ pub fn apply(conn: &Connection, user: &User, c: &Change) -> rusqlite::Result<Out
             )?;
         }
         (None, _) => return Ok(Outcome::Rejected("Board is not shared on this server".into())),
-        (Some((_, 1)), "board") if !c.deleted => {
-            // Re-sharing a board that was removed earlier.
-            conn.execute("UPDATE boards SET deleted = 0, created_by = ?1 WHERE uid = ?2", params![user.uid, c.board_uid])?;
+        (Some((creator, 1)), "board") if !c.deleted => {
+            // Re-sharing a board that was removed earlier. It stays its creator's: anyone
+            // else taking it over could then restrict it to themselves.
+            if !is_admin && creator.as_deref() != Some(user.uid.as_str()) {
+                return Ok(Outcome::Rejected("Only admins or the board's owner can share it again".into()));
+            }
+            conn.execute("UPDATE boards SET deleted = 0 WHERE uid = ?1", [&c.board_uid])?;
         }
         (Some((_, 1)), _) => return Ok(Outcome::Rejected("Board was removed from the community".into())),
         (Some((creator, _)), "board") => {
@@ -901,6 +971,10 @@ pub fn apply(conn: &Connection, user: &User, c: &Change) -> rusqlite::Result<Out
     // the sender's name or none (someone else's, copied along when a board is first
     // shared), and an edit never changes whose they are.
     let mut incoming = c.data.clone();
+    // Dates are read by the server (digest, calendar feed): drop ones that aren't dates.
+    if let Some(o) = incoming.as_object_mut() {
+        o.retain(|k, v| !DATE_FIELDS.contains(&k.as_str()) || v.as_str().is_none_or(valid_date));
+    }
     let owner_key = match c.kind.as_str() {
         "comment" => Some("authorUid"),
         "reaction" | "time_entry" => Some("memberUid"),

@@ -47,14 +47,46 @@ fn download(agent: &ureq::Agent, url: &str) -> Result<Vec<u8>, String> {
     Ok(bytes)
 }
 
-/// Check the signature the release workflow made with `tauri signer sign`.
-pub fn verify(bytes: &[u8], sig_file: &str) -> Result<(), String> {
+/// Check the signature the release workflow made with `tauri signer sign`. Returns
+/// the signed ("trusted") comment, which the signature covers too.
+pub fn verify(bytes: &[u8], sig_file: &str) -> Result<String, String> {
     let b64 = base64::engine::general_purpose::STANDARD;
     let pk_text = String::from_utf8(b64.decode(PUBKEY).map_err(|_| "bad key")?).map_err(|_| "bad key")?;
     let pk = minisign_verify::PublicKey::decode(&pk_text).map_err(|e| format!("bad key: {e}"))?;
     let sig_text = String::from_utf8(b64.decode(sig_file.trim()).map_err(|_| "The update's signature is unreadable")?).map_err(|_| "The update's signature is unreadable")?;
     let sig = minisign_verify::Signature::decode(&sig_text).map_err(|_| "The update's signature is unreadable")?;
-    pk.verify(bytes, &sig, true).map_err(|_| "The update's signature doesn't match the release key; not installing it".to_string())
+    pk.verify(bytes, &sig, true).map_err(|_| "The update's signature doesn't match the release key; not installing it".to_string())?;
+    Ok(sig.trusted_comment().to_string())
+}
+
+/// A value from a trusted comment like `timestamp:1700000000\tfile:name`.
+fn comment_field<'a>(comment: &'a str, key: &str) -> Option<&'a str> {
+    comment.split(['\t', ' ']).find_map(|f| f.strip_prefix(key)?.strip_prefix(':'))
+}
+
+/// Tie a correctly signed file to the release it's offered as, so an old signed build
+/// can't be passed off as a new one (a downgrade). `tauri signer sign` signs the
+/// file's name and the signing time, not the version: the name must be this
+/// platform's, and the time must be later than the build installed last. If the
+/// release workflow ever adds `version:<v>` to the comment, it must match the tag.
+fn check_signed_release(comment: &str, asset: &str, tag: &str, last_signed: Option<u64>) -> Result<u64, String> {
+    let refuse = |why: &str| Err(format!("The update's signature {why}; not installing it"));
+    if comment_field(comment, "file").is_some_and(|f| f != asset) {
+        return refuse("is for another file");
+    }
+    if comment_field(comment, "version").is_some_and(|v| parse_version(v) != parse_version(tag)) {
+        return refuse("is for another version");
+    }
+    let Some(at) = comment_field(comment, "timestamp").and_then(|t| t.parse::<u64>().ok()) else { return refuse("has no signing time") };
+    if last_signed.is_some_and(|last| at <= last) {
+        return refuse("is older than the installed version's");
+    }
+    Ok(at)
+}
+
+/// When the installed build was signed, kept next to the program by the updater.
+fn signed_at_path(exe: &Path) -> PathBuf {
+    exe.with_extension("signed-at")
 }
 
 /// Leftover from the last update (Windows can't delete a running program).
@@ -118,8 +150,12 @@ pub fn check_and_install() -> Result<Option<String>, String> {
     let sig_url = url_of(&format!("{asset}.sig")).ok_or_else(|| format!("Release {tag} isn't signed; not installing it"))?;
     let sig = String::from_utf8(download(&agent, &sig_url)?).map_err(|_| "The update's signature is unreadable")?;
     let bytes = download(&agent, &bin_url)?;
-    verify(&bytes, &sig)?;
+    let comment = verify(&bytes, &sig)?;
+    let stamp = std::env::current_exe().map(|e| signed_at_path(&e)).map_err(|e| e.to_string())?;
+    let last = std::fs::read_to_string(&stamp).ok().and_then(|t| t.trim().parse().ok());
+    let at = check_signed_release(&comment, asset, tag, last)?;
     replace_self(bytes)?;
+    let _ = std::fs::write(&stamp, at.to_string());
     Ok(Some(tag.trim_start_matches('v').to_string()))
 }
 
@@ -174,10 +210,24 @@ mod tests {
         let file = std::env::var("TS_VERIFY_FILE").expect("TS_VERIFY_FILE");
         let bytes = std::fs::read(&file).unwrap();
         let sig = std::fs::read_to_string(format!("{file}.sig")).unwrap();
-        verify(&bytes, &sig).expect("signature should verify");
+        let comment = verify(&bytes, &sig).expect("signature should verify");
+        assert!(comment_field(&comment, "timestamp").is_some(), "{comment}");
         let mut tampered = bytes.clone();
         tampered[0] ^= 1;
         assert!(verify(&tampered, &sig).is_err());
+    }
+
+    #[test]
+    fn signed_releases_cannot_go_back() {
+        let c = "timestamp:1700000000\tfile:tallystone-server-linux-x64";
+        assert_eq!(check_signed_release(c, "tallystone-server-linux-x64", "v0.3.0", None), Ok(1_700_000_000));
+        assert_eq!(check_signed_release(c, "tallystone-server-linux-x64", "v0.3.0", Some(1_699_999_999)), Ok(1_700_000_000));
+        assert!(check_signed_release(c, "tallystone-server-linux-x64", "v0.3.0", Some(1_700_000_000)).is_err(), "older build");
+        assert!(check_signed_release(c, "tallystone-server-windows-x64.exe", "v0.3.0", None).is_err(), "other platform");
+        assert!(check_signed_release("file:tallystone-server-linux-x64", "tallystone-server-linux-x64", "v0.3.0", None).is_err(), "no time");
+        let v = "timestamp:1700000000\tfile:tallystone-server-linux-x64\tversion:0.3.0";
+        assert!(check_signed_release(v, "tallystone-server-linux-x64", "v0.3.0", None).is_ok());
+        assert!(check_signed_release(v, "tallystone-server-linux-x64", "v0.4.0", None).is_err(), "other version");
     }
 
     #[test]

@@ -71,7 +71,8 @@ export interface Notification {
   id: number; kind: string; title: string; body: string; boardId: number | null; cardId: number | null;
   memberId: number | null; read: boolean; createdAt: number;
 }
-export interface RunningTimer { cardId: number; title: string; startedAt: number }
+export interface ImportResult { webhooksDisabled: number; automationsDisabled: number; digestDisabled: boolean; notice: string | null }
+export interface RunningTimer { cardId: number; boardId: number; title: string; startedAt: number }
 
 // Automation rule shapes (mirrors src-tauri/src/automation.rs)
 export type Trigger =
@@ -261,6 +262,9 @@ export const api = {
 
   createCard: (listId: number, title: string, top = false, patch?: CardPatch) => call<Card>("create_card", { listId, title, top, patch: patch ?? null }),
   updateCard: (id: number, patch: CardPatch) => call<Card>("update_card", { id, patch }),
+  /** Undo "mark complete": also removes the next occurrence a recurring card scheduled. */
+  uncompleteCard: (id: number) => call<Card>("uncomplete_card", { id }),
+  boardOfList: (listId: number) => call<number | null>("board_of_list", { listId }),
   moveCard: (id: number, listId: number, index: number) => call<void>("move_card", { id, listId, index }),
   duplicateCard: (id: number) => call<number>("duplicate_card", { id }),
   archiveCard: (id: number, archived: boolean) => call<void>("archive_card", { id, archived }),
@@ -341,7 +345,8 @@ export const api = {
   deleteBackup: (name: string) => call<void>("delete_backup", { name }),
   openDataFolder: () => call<void>("open_data_folder"),
   exportAll: (path: string) => call<void>("export_all", { path }),
-  importAll: (path: string) => call<void>("import_all", { path }),
+  /** Replaces all data. Webhooks, automations and the digest from the file arrive switched off; `notice` says so. */
+  importAll: (path: string) => call<ImportResult>("import_all", { path }),
   exportBoard: (boardId: number, path: string) => call<void>("export_board", { boardId, path }),
   importBoard: (workspaceId: number, path: string) => call<number>("import_board", { workspaceId, path }),
   exportBoardCsv: (boardId: number, path: string) => call<void>("export_board_csv", { boardId, path }),

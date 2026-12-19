@@ -2,6 +2,7 @@ import {
   closestCorners,
   DndContext,
   DragOverlay,
+  KeyboardSensor,
   PointerSensor,
   pointerWithin,
   useSensor,
@@ -11,10 +12,10 @@ import {
   type DragOverEvent,
   type DragStartEvent,
 } from "@dnd-kit/core";
-import { arrayMove, horizontalListSortingStrategy, SortableContext } from "@dnd-kit/sortable";
+import { arrayMove, horizontalListSortingStrategy, SortableContext, sortableKeyboardCoordinates } from "@dnd-kit/sortable";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { api, type Card, type List } from "../../lib/api";
-import { matchesFilters, useCanEdit, useStore } from "../../lib/store";
+import { matchesFilters, useCanEdit, useIsLight, useStore } from "../../lib/store";
 import { BOARD_BACKGROUNDS, BOARD_BACKGROUNDS_LIGHT } from "../../lib/utils";
 import { blobUrl, useImage } from "../../lib/images";
 import { SwimlaneView } from "./Swimlanes";
@@ -30,6 +31,7 @@ import { AddListColumn, ListColumn } from "./ListColumn";
 import { ActivityPanel } from "../ActivityPanel";
 import { BoardToolbar } from "../TopBar";
 import { BoardSettings } from "./BoardSettings";
+import { t as tr } from "../../lib/i18n";
 
 type Columns = Record<number, number[]>; // listId -> visible card ids
 
@@ -41,10 +43,9 @@ const parse = (id: string | number) => {
 export function BoardView() {
   const data = useStore((s) => s.board)!;
   const view = useStore((s) => s.boardView);
-  const theme = useStore((s) => s.settings.theme);
   const activityOpen = useStore((s) => s.activityOpen);
   const boardSettings = useStore((s) => s.boardSettings);
-  const light = theme === "light" || (theme === "system" && window.matchMedia("(prefers-color-scheme: light)").matches);
+  const light = useIsLight();
   const bg = (light ? BOARD_BACKGROUNDS_LIGHT : BOARD_BACKGROUNDS)[data.board.background] || undefined;
   const wp = data.board.wallpaper;
   const wallpaper = useImage(wp ? () => blobUrl(wp) : null, wp);
@@ -103,7 +104,14 @@ function KanbanView() {
     setCols(b.cols);
   }, [data, visible]);
 
-  const sensors = useSensors(useSensor(PointerSensor, { activationConstraint: canEdit ? { distance: 5 } : { distance: 100000 } }));
+  const sensors = useSensors(
+    useSensor(PointerSensor, { activationConstraint: canEdit ? { distance: 5 } : { distance: 100000 } }),
+    // Space picks a focused card or list up, arrows move it, Space drops, Escape cancels.
+    useSensor(KeyboardSensor, {
+      coordinateGetter: sortableKeyboardCoordinates,
+      keyboardCodes: { start: canEdit ? ["Space"] : [], cancel: ["Escape"], end: ["Space", "Enter"] },
+    }),
+  );
 
   const findCol = (cardId: number) => {
     for (const k in cols) if (cols[k].includes(cardId)) return Number(k);
@@ -174,7 +182,7 @@ function KanbanView() {
       setOrder(arrayMove(order, oldIndex, newIndex));
       finish(async () => {
         await api.moveList(src.id, newIndex);
-        record({ label: "Move list", undo: () => api.moveList(src.id, oldIndex), redo: () => api.moveList(src.id, newIndex) });
+        record({ label: tr("Move list"), undo: () => api.moveList(src.id, oldIndex), redo: () => api.moveList(src.id, newIndex) });
       });
       return;
     }
@@ -208,7 +216,7 @@ function KanbanView() {
     finish(async () => {
       await api.moveCard(src.id, col, index);
       record({
-        label: "Move card",
+        label: tr("Move card"),
         undo: () => api.moveCard(src.id, fromList, Math.max(0, originalIndex)),
         redo: () => api.moveCard(src.id, col, index),
       });

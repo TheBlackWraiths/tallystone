@@ -1,4 +1,9 @@
-import { DndContext, DragOverlay, PointerSensor, pointerWithin, useDraggable, useDroppable, useSensor, useSensors, type DragEndEvent } from "@dnd-kit/core";
+import {
+  closestCenter, DndContext, DragOverlay, KeyboardSensor, PointerSensor, pointerWithin, useDraggable, useDroppable, useSensor, useSensors,
+  type CollisionDetection, type DragEndEvent,
+} from "@dnd-kit/core";
+import { sortableKeyboardCoordinates } from "@dnd-kit/sortable";
+import { t as tr, tf } from "../../lib/i18n";
 import { useDragScroll } from "../../lib/dragScroll";
 import { ChevronRight } from "lucide-react";
 import { useMemo, useState } from "react";
@@ -21,9 +26,7 @@ export function SwimlaneView() {
   const data = useStore((s) => s.board)!;
   const filters = useStore((s) => s.filters);
   const canEdit = useCanEdit();
-  const run = useStore((s) => s.run);
-  const reloadBoard = useStore((s) => s.reloadBoard);
-  const editCard = useStore((s) => s.editCard);
+  const changeCards = useStore((s) => s.changeCards);
   const [closed, setClosed] = useState<Set<string>>(new Set());
   const [dragging, setDragging] = useState<Card | null>(null);
   const mode = data.board.swimlanes;
@@ -32,17 +35,17 @@ export function SwimlaneView() {
 
   const lanes: Lane[] = useMemo(() => {
     if (mode === "priority") {
-      return [4, 3, 2, 1, 0].map((p) => ({ key: `p${p}`, title: p ? `${PRIORITIES[p]} priority` : "No priority", has: (c: Card) => c.priority === p }));
+      return [4, 3, 2, 1, 0].map((p) => ({ key: `p${p}`, title: p ? tf("{level} priority", { level: tr(PRIORITIES[p]) }) : tr("No priority"), has: (c: Card) => c.priority === p }));
     }
     if (mode === "label") {
       return [
         ...data.labels.map((l) => ({
           key: `l${l.id}`,
-          title: l.name || "Unnamed label",
+          title: l.name || tr("Unnamed label"),
           icon: <span className={cn("h-2.5 w-2.5 rounded-full", labelColor(l.color).dot)} />,
           has: (c: Card) => c.labelIds.includes(l.id),
         })),
-        { key: "l0", title: "No label", has: (c: Card) => c.labelIds.length === 0 },
+        { key: "l0", title: tr("No label"), has: (c: Card) => c.labelIds.length === 0 },
       ];
     }
     const people = data.members.map((m) => m.member);
@@ -53,11 +56,19 @@ export function SwimlaneView() {
         icon: <Avatar name={m.name} color={m.color} src={m.avatar || undefined} size={20} />,
         has: (c: Card) => c.memberIds.includes(m.id),
       })),
-      { key: "m0", title: "Unassigned", has: (c: Card) => c.memberIds.length === 0 },
+      { key: "m0", title: tr("Unassigned"), has: (c: Card) => c.memberIds.length === 0 },
     ];
   }, [mode, data.labels, data.members]);
 
-  const sensors = useSensors(useSensor(PointerSensor, { activationConstraint: canEdit ? { distance: 5 } : { distance: 100000 } }));
+  const sensors = useSensors(
+    useSensor(PointerSensor, { activationConstraint: canEdit ? { distance: 5 } : { distance: 100000 } }),
+    useSensor(KeyboardSensor, { coordinateGetter: sortableKeyboardCoordinates, keyboardCodes: { start: canEdit ? ["Space"] : [], cancel: ["Escape"], end: ["Space", "Enter"] } }),
+  );
+  // Keyboard drags have no pointer position, so fall back to the nearest cell.
+  const collision: CollisionDetection = (args) => {
+    const hits = pointerWithin(args);
+    return hits.length ? hits : closestCenter(args);
+  };
 
   const onEnd = async ({ active, over }: DragEndEvent) => {
     setDragging(null);
@@ -67,21 +78,23 @@ export function SwimlaneView() {
     const card = data.cards.find((c) => c.id === Number(cardId));
     if (!card) return;
     const targetList = Number(listId);
-    if (targetList !== card.listId) await run(() => api.moveCard(card.id, targetList, 1_000_000));
-    if (toLane !== fromLane) {
+    if (targetList === card.listId && toLane === fromLane) return;
+    // One undoable step for the move and the lane change together.
+    await changeCards(tr("Move card"), [card.id], async () => {
+      if (targetList !== card.listId) await api.moveCard(card.id, targetList, 1_000_000);
+      if (toLane === fromLane) return;
       const kind = toLane[0];
       const to = Number(toLane.slice(1));
       const from = Number(fromLane.slice(1));
-      if (kind === "p") await editCard(card, { priority: to }, "Change priority");
+      if (kind === "p") await api.updateCard(card.id, { priority: to });
       else if (kind === "m") {
-        if (from) await run(() => api.toggleCardMember(card.id, from));
-        if (to && !card.memberIds.includes(to)) await run(() => api.toggleCardMember(card.id, to));
+        if (from) await api.toggleCardMember(card.id, from);
+        if (to && !card.memberIds.includes(to)) await api.toggleCardMember(card.id, to);
       } else if (kind === "l") {
-        if (from) await run(() => api.toggleCardLabel(card.id, from));
-        if (to && !card.labelIds.includes(to)) await run(() => api.toggleCardLabel(card.id, to));
+        if (from) await api.toggleCardLabel(card.id, from);
+        if (to && !card.labelIds.includes(to)) await api.toggleCardLabel(card.id, to);
       }
-    }
-    await reloadBoard();
+    });
   };
 
   const panRef = useDragScroll<HTMLDivElement>();
@@ -90,7 +103,7 @@ export function SwimlaneView() {
     <div ref={panRef} className="min-h-0 flex-1 overflow-auto">
       <DndContext
         sensors={sensors}
-        collisionDetection={pointerWithin}
+        collisionDetection={collision}
         onDragStart={(e) => setDragging(data.cards.find((c) => c.id === Number(String(e.active.id).split("|")[1])) ?? null)}
         onDragEnd={onEnd}
         onDragCancel={() => setDragging(null)}
@@ -111,6 +124,7 @@ export function SwimlaneView() {
               return (
                 <section key={lane.key} className="rounded-xl border border-line bg-panel/70 backdrop-blur">
                   <button
+                    aria-expanded={open}
                     onClick={() => setClosed((s) => {
                       const n = new Set(s);
                       if (n.has(lane.key)) n.delete(lane.key);
@@ -171,8 +185,13 @@ function DraggableCard({ id, card }: { id: string; card: Card }) {
       ref={setNodeRef}
       {...attributes}
       {...listeners}
-      className={cn("outline-none", isDragging && "opacity-30")}
+      className={cn("rounded-lg outline-none focus-visible:ring-2 focus-visible:ring-accent", isDragging && "opacity-30")}
+      aria-label={card.title}
       onClick={() => set({ openCardId: card.id })}
+      onKeyDown={(e) => {
+        if (e.key === "Enter") set({ openCardId: card.id });
+        else listeners?.onKeyDown?.(e);
+      }}
       onContextMenu={(e) => ctx(e, cardMenuItems(card, data.lists))}
     >
       <CardView card={card} labels={data.labels} />

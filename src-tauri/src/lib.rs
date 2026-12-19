@@ -122,7 +122,7 @@ pub fn run() {
             // lists
             create_list, rename_list, update_list, move_list, archive_list, list_archived_lists, sort_list, move_all_cards, delete_list,
             // cards
-            create_card, update_card, move_card, duplicate_card, archive_card, list_archived_cards, delete_card, get_card, get_card_detail,
+            create_card, update_card, uncomplete_card, board_of_list, move_card, duplicate_card, archive_card, list_archived_cards, delete_card, get_card, get_card_detail,
             create_label, update_label, delete_label, toggle_card_label,
             add_checklist_item, update_checklist_item, delete_checklist_item, convert_checklist_item,
             add_attachment, open_attachment, delete_attachment,

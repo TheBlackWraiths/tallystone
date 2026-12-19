@@ -214,6 +214,7 @@ pub fn stop_timer(db: State<'_, Db>) -> AppResult<()> {
 #[serde(rename_all = "camelCase")]
 pub struct RunningTimer {
     card_id: i64,
+    board_id: i64,
     title: String,
     started_at: i64,
 }
@@ -223,9 +224,9 @@ pub fn running_timer(db: State<'_, Db>) -> AppResult<Option<RunningTimer>> {
     Ok(db
         .conn()?
         .query_row(
-            "SELECT t.card_id, c.title, t.started_at FROM time_entries t JOIN cards c ON c.id = t.card_id WHERE t.ended_at IS NULL LIMIT 1",
+            "SELECT t.card_id, l.board_id, c.title, t.started_at FROM time_entries t JOIN cards c ON c.id = t.card_id JOIN lists l ON l.id = c.list_id WHERE t.ended_at IS NULL LIMIT 1",
             [],
-            |r| Ok(RunningTimer { card_id: r.get(0)?, title: r.get(1)?, started_at: r.get(2)? }),
+            |r| Ok(RunningTimer { card_id: r.get(0)?, board_id: r.get(1)?, title: r.get(2)?, started_at: r.get(3)? }),
         )
         .optional()?)
 }

@@ -3,6 +3,7 @@ import { useEffect, useState } from "react";
 import { createPortal } from "react-dom";
 import { attachmentUrl, useImage } from "../../lib/images";
 import { cn } from "../../lib/utils";
+import { useEscapeLayer } from "./index";
 
 export interface ViewerImage {
   id: number;
@@ -24,19 +25,17 @@ export function ImageViewer({ images, start, onClose, onOpenFile, onMakeCover, c
   const step = (d: number) => setI((x) => (x + d + images.length) % images.length);
   useEffect(() => {
     const key = (e: KeyboardEvent) => {
-      if (e.key === "Escape") {
-        e.stopPropagation();
-        onClose();
-      } else if (e.key === "ArrowRight" && many) step(1);
+      if (e.key === "ArrowRight" && many) step(1);
       else if (e.key === "ArrowLeft" && many) step(-1);
     };
-    // Capture, so Escape closes the viewer before the card window behind it.
     window.addEventListener("keydown", key, true);
     return () => window.removeEventListener("keydown", key, true);
   }, [many, images.length]);
+  // Escape closes the viewer, not the card window behind it.
+  useEscapeLayer(true, onClose, "float");
   if (!cur) return null;
   return createPortal(
-    <div className="anim-fade fixed inset-0 z-[70] flex flex-col bg-black/85 backdrop-blur-sm" onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
+    <div role="dialog" aria-modal="true" aria-label={cur.name} className="anim-fade fixed inset-0 z-[70] flex flex-col bg-black/85 backdrop-blur-sm" onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
       <div className="flex items-center gap-3 px-5 py-3 text-white/90">
         <span className="min-w-0 flex-1 truncate text-[13px] font-medium">
           {cur.name}

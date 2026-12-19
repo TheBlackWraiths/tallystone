@@ -5,25 +5,29 @@ use crate::models::*;
 use crate::{commands::workspace, ops};
 use rusqlite::Connection;
 use serde::Serialize;
-use std::collections::hash_map::RandomState;
-use std::hash::{BuildHasher, Hasher};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tauri::State;
 
 static RUNNING: Mutex<Option<(u16, Arc<AtomicBool>)>> = Mutex::new(None);
 
+/// Requests handled at once; more wait their turn in the OS queue.
+const MAX_CLIENTS: usize = 8;
+
+/// 32 bytes from the operating system's secure random source, as hex.
 pub fn new_token() -> String {
-    let mut out = String::new();
-    for _ in 0..2 {
-        let mut h = RandomState::new().build_hasher();
-        h.write_u128(db::now() as u128);
-        out.push_str(&format!("{:016x}", h.finish()));
-    }
-    out
+    let mut bytes = [0u8; 32];
+    getrandom::fill(&mut bytes).expect("the system random source is unavailable");
+    bytes.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+/// Compare without stopping at the first difference, so timing doesn't reveal
+/// how much of a guessed token was right.
+fn same(a: &[u8], b: &[u8]) -> bool {
+    a.len() == b.len() && a.iter().zip(b).fold(0u8, |acc, (x, y)| acc | (x ^ y)) == 0
 }
 
 #[derive(Serialize)]
@@ -112,7 +116,7 @@ fn route(conn: &Connection, method: &str, path: &str, body: &str) -> (u16, Strin
     }
 }
 
-fn handle(mut s: TcpStream, conn: &Connection, token: &str) {
+fn handle(mut s: TcpStream, conn: &Mutex<Connection>, token: &str) {
     let _ = s.set_read_timeout(Some(Duration::from_secs(5)));
     let mut reader = BufReader::new(match s.try_clone() {
         Ok(c) => c,
@@ -136,7 +140,7 @@ fn handle(mut s: TcpStream, conn: &Connection, token: &str) {
             len = v.trim().parse().unwrap_or(0).min(1_000_000);
         }
         if let Some(v) = h.split_once(':').filter(|(k, _)| k.eq_ignore_ascii_case("authorization")).map(|(_, v)| v.trim()) {
-            auth = v == format!("Bearer {token}");
+            auth = same(v.as_bytes(), format!("Bearer {token}").as_bytes());
         }
     }
     let mut body = vec![0u8; len];
@@ -147,7 +151,12 @@ fn handle(mut s: TcpStream, conn: &Connection, token: &str) {
         respond(&mut s, 401, r#"{"error":"Missing or invalid bearer token"}"#);
         return;
     }
-    let (code, out) = route(conn, &method, &path, &String::from_utf8_lossy(&body));
+    // Only the database work is one at a time; reading and writing happen per client.
+    let (code, out) = match conn.lock() {
+        Ok(c) => route(&c, &method, &path, &String::from_utf8_lossy(&body)),
+        Err(_) => (500, r#"{"error":"Database unavailable"}"#.into()),
+    };
+    let _ = s.set_write_timeout(Some(Duration::from_secs(5)));
     respond(&mut s, code, &out);
 }
 
@@ -164,11 +173,24 @@ fn start(port: u16, token: String) -> AppResult<()> {
     std::thread::spawn(move || {
         let Ok(conn) = db::open(&path) else { return };
         let _ = conn.busy_timeout(Duration::from_secs(5));
+        let conn = Arc::new(Mutex::new(conn));
+        let token = Arc::new(token);
+        let busy = Arc::new(AtomicUsize::new(0));
         while !flag.load(Ordering::Relaxed) {
+            // A slow client gets its own thread, so it can't hold up the others.
+            if busy.load(Ordering::SeqCst) >= MAX_CLIENTS {
+                std::thread::sleep(Duration::from_millis(20));
+                continue;
+            }
             match listener.accept() {
                 Ok((s, _)) => {
                     let _ = s.set_nonblocking(false);
-                    handle(s, &conn, &token);
+                    let (conn, token, busy) = (conn.clone(), token.clone(), busy.clone());
+                    busy.fetch_add(1, Ordering::SeqCst);
+                    std::thread::spawn(move || {
+                        handle(s, &conn, &token);
+                        busy.fetch_sub(1, Ordering::SeqCst);
+                    });
                 }
                 Err(_) => std::thread::sleep(Duration::from_millis(150)),
             }
@@ -235,4 +257,19 @@ pub fn regenerate_api_token(db: State<'_, Db>) -> AppResult<ApiStatus> {
         start(s.port, s.token)?;
     }
     status(&conn)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn tokens_are_random_and_compared_fully() {
+        let (a, b) = (new_token(), new_token());
+        assert_eq!(a.len(), 64);
+        assert_ne!(a, b);
+        assert!(same(a.as_bytes(), a.clone().as_bytes()));
+        assert!(!same(a.as_bytes(), b.as_bytes()));
+        assert!(!same(b"abc", b"ab"));
+    }
 }

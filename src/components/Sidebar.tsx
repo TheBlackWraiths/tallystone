@@ -28,6 +28,7 @@ import { openSettingsPage } from "./SettingsView";
 import { communityTabRequest } from "./Community";
 import { api } from "../lib/api";
 import { useStore } from "../lib/store";
+import { useShallow } from "zustand/react/shallow";
 import { cn, swatch } from "../lib/utils";
 import { Avatar, IconButton, InlineEdit, MenuItem, Popover, MenuSeparator, Input, useContextMenu } from "./ui";
 import { t as tr } from "../lib/i18n";
@@ -71,7 +72,16 @@ function NavItem({
 }
 
 export function Sidebar() {
-  const s = useStore();
+  // Actions plus only the data the sidebar shows, so card edits and toasts don't re-render it.
+  const s = {
+    ...useStore.getState(),
+    ...useStore(
+      useShallow((x) => ({
+        view: x.view, workspaces: x.workspaces, community: x.community, workspaceId: x.workspaceId, boards: x.boards, boardId: x.boardId,
+        unread: x.unread, sidebarCollapsed: x.sidebarCollapsed, members: x.members, currentMemberId: x.currentMemberId,
+      })),
+    ),
+  };
   const ctx = useContextMenu((c) => c.open);
   const collapsed = s.sidebarCollapsed;
   const ws = s.workspaces.find((w) => w.id === s.workspaceId);
@@ -104,6 +114,7 @@ export function Sidebar() {
       title: "Delete workspace",
       message: `"${ws.name}" and all of its boards, lists and cards will be permanently deleted.`,
       action: "Delete workspace",
+      always: true,
       onConfirm: async () => {
         await s.run(() => api.deleteWorkspace(ws.id));
         await s.refreshNav();
@@ -143,6 +154,7 @@ export function Sidebar() {
             title: "Delete board",
             message: "This board and all of its lists and cards will be permanently deleted.",
             action: "Delete board",
+            always: true,
             onConfirm: async () => {
               await s.run(() => api.deleteBoard(id));
               s.refreshNav();

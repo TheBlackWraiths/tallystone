@@ -5,7 +5,7 @@ import { useStore } from "../lib/store";
 import { cn, formatDue, swatch, SWATCH_NAMES } from "../lib/utils";
 import { Button, EmptyState, Field, IconButton, Input, MenuItem, Modal, Popover, Select, Textarea } from "./ui";
 import { DateInput } from "./ui/pickers";
-import { t as tr } from "../lib/i18n";
+import { t as tr, tf } from "../lib/i18n";
 
 const RING: Record<string, string> = {
   slate: "#737373", red: "#ef4444", amber: "#f59e0b", emerald: "#10b981", sky: "#0ea5e9", violet: "#8b5cf6", rose: "#f43f5e", teal: "#14b8a6",
@@ -126,7 +126,14 @@ export function GoalsView() {
                     onEdit={() => setEditKr({ goal: g, kr })}
                     onLink={() => setLinkKr(kr)}
                     onValue={(v) => after(() => api.setKeyResultValue(kr.id, v))}
-                    onDelete={() => after(() => api.deleteKeyResult(kr.id))}
+                    onDelete={() =>
+                      s.ask({
+                        title: tr("Delete key result"),
+                        message: tf("\"{title}\" will be deleted. Linked cards stay.", { title: kr.title }),
+                        action: tr("Delete"),
+                        onConfirm: () => after(() => api.deleteKeyResult(kr.id)),
+                      })
+                    }
                   />
                 ))}
                 <button
@@ -162,17 +169,17 @@ function KeyResultRow({ kr, color, onEdit, onLink, onValue, onDelete }: {
           </button>
         ) : (
           <span className="inline-flex items-center gap-1">
-            <IconButton icon={Minus} label="Decrease" size={12} className="h-6 w-6 opacity-0 group-hover:opacity-100" onClick={() => onValue(kr.current - step)} />
+            <IconButton icon={Minus} label="Decrease" size={12} className="h-6 w-6 opacity-0 group-focus-within:opacity-100 group-hover:opacity-100" onClick={() => onValue(kr.current - step)} />
             <span className="min-w-20 text-center text-xs tabular-nums text-muted">
               {kr.current}
               {kr.unit} / {kr.target}
               {kr.unit}
             </span>
-            <IconButton icon={Plus} label="Increase" size={12} className="h-6 w-6 opacity-0 group-hover:opacity-100" onClick={() => onValue(kr.current + step)} />
+            <IconButton icon={Plus} label="Increase" size={12} className="h-6 w-6 opacity-0 group-focus-within:opacity-100 group-hover:opacity-100" onClick={() => onValue(kr.current + step)} />
           </span>
         )}
         <span className="w-10 text-right text-xs font-medium tabular-nums">{pct(kr.progress)}</span>
-        <IconButton icon={Trash2} label="Delete key result" size={12} className="h-6 w-6 opacity-0 group-hover:opacity-100" onClick={onDelete} />
+        <IconButton icon={Trash2} label="Delete key result" size={12} className="h-6 w-6 opacity-0 group-focus-within:opacity-100 group-hover:opacity-100" onClick={onDelete} />
       </div>
       <div className="mt-2 pl-[26px]">
         <Bar value={kr.progress} color={color} />

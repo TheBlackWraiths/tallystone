@@ -803,3 +803,208 @@ fn server_api_for_code_and_web_pages() {
     // The key also works in the X-Api-Key header.
     assert_eq!(s.raw("GET", "/api/ext/v1/boards", None, None, &[("X-Api-Key", &key)]).0, 200);
 }
+
+#[test]
+fn only_owners_hold_api_keys() {
+    let (s, code, _dir) = server();
+    let owner = tok(&s.join(&code, "Olive"));
+    let admin = tok(&s.join(&s.invite(&owner, "admin"), "Ada"));
+    let editor = tok(&s.join(&s.invite(&owner, "member"), "Eve"));
+    let make = |t: &str, name: &str| s.call("POST", "/api/v1/server/api-keys", Some(json!({ "name": name, "access": "write" })), Some(t));
+    // Nobody but an owner makes, lists or revokes keys.
+    for t in [&admin, &editor] {
+        assert_eq!(make(t, "nope").0, 403);
+        assert_eq!(s.call("GET", "/api/v1/server/api-keys", None, Some(t)).0, 403);
+        assert_eq!(s.call("DELETE", "/api/v1/server/api-keys/1", None, Some(t)).0, 403);
+    }
+    let works = |key: &str| s.call("GET", "/api/ext/v1/boards", None, Some(key)).0;
+
+    // A second owner's key stops working when they stop being an owner, and stays revoked.
+    let co = s.join(&s.invite(&owner, "owner"), "Cora");
+    let (co_uid, co_tok) = (co["user"]["uid"].as_str().unwrap().to_string(), tok(&co));
+    let key = make(&co_tok, "co bot").1["key"].as_str().unwrap().to_string();
+    assert_eq!(works(&key), 200);
+    let role = |r: &str| s.call("PATCH", &format!("/api/v1/members/{co_uid}"), Some(json!({ "role": r })), Some(&owner)).0;
+    assert_eq!(role("admin"), 200);
+    assert_eq!(works(&key), 401, "demoted owner's key is dead");
+    assert_eq!(role("owner"), 200);
+    assert_eq!(works(&key), 401, "promoting again doesn't bring it back");
+
+    // Even a key left in the database is refused once its maker isn't an active owner.
+    let key = make(&co_tok, "co bot 2").1["key"].as_str().unwrap().to_string();
+    let conn = tallystone_server::store::open(&_dir).unwrap();
+    conn.execute("UPDATE users SET role = 'admin' WHERE uid = ?1", [&co_uid]).unwrap();
+    assert_eq!(works(&key), 401);
+    conn.execute("UPDATE users SET role = 'owner' WHERE uid = ?1", [&co_uid]).unwrap();
+    assert_eq!(works(&key), 200);
+
+    // Removed or banned owners take their keys with them.
+    let keys = |n: i64| conn.query_row("SELECT COUNT(*) FROM api_keys WHERE created_by = ?1", [&co_uid], |r| r.get::<_, i64>(0)).unwrap() == n;
+    assert!(keys(1));
+    assert_eq!(s.call("POST", &format!("/api/v1/members/{co_uid}/ban"), Some(json!({})), Some(&owner)).0, 200);
+    assert!(keys(0));
+    assert_eq!(works(&key), 401);
+    let dee = s.join(&s.invite(&owner, "owner"), "Dee");
+    let dkey = make(&tok(&dee), "dee bot").1["key"].as_str().unwrap().to_string();
+    assert_eq!(works(&dkey), 200);
+    assert_eq!(s.call("DELETE", &format!("/api/v1/members/{}", dee["user"]["uid"].as_str().unwrap()), None, Some(&owner)).0, 200);
+    assert_eq!(works(&dkey), 401);
+    assert_eq!(conn.query_row("SELECT COUNT(*) FROM api_keys", [], |r| r.get::<_, i64>(0)).unwrap(), 0);
+}
+
+#[test]
+fn removed_boards_stay_their_creators() {
+    let (s, code, _dir) = server();
+    let owner = tok(&s.join(&code, "Olive"));
+    let mel = s.join(&s.invite(&owner, "member"), "Mel");
+    let (mt, mel_uid) = (tok(&mel), mel["user"]["uid"].as_str().unwrap().to_string());
+    let zoe = tok(&s.join(&s.invite(&owner, "member"), "Zoe"));
+    let b = "b".repeat(32);
+    let board = |t: &str, at: i64, deleted: bool| s.sync(t, json!({}), json!([{ "kind": "board", "uid": b, "boardUid": b, "data": { "name": "Mine" }, "updatedAt": at, "deleted": deleted }]))["results"][0].clone();
+    assert_eq!(board(&mt, 1, false)["ok"], true);
+    assert_eq!(board(&mt, 2, true)["ok"], true);
+    assert_eq!(board(&zoe, 3, false)["ok"], false, "someone else can't take it over");
+    assert_eq!(board(&mt, 4, false)["ok"], true, "its creator can share it again");
+    let (_, access) = s.call("GET", &format!("/api/v1/boards/{b}/access"), None, Some(&owner));
+    assert_eq!(access["createdBy"], mel_uid.as_str());
+    assert_eq!(s.call("PUT", &format!("/api/v1/boards/{b}/access"), Some(json!({ "access": "restricted", "members": [] })), Some(&zoe)).0, 403);
+}
+
+#[test]
+fn bad_dates_are_dropped_and_cannot_stop_the_server() {
+    let (s, code, dir) = server();
+    let owner = tok(&s.join(&code, "Olive"));
+    let b = "b".repeat(32);
+    let r = s.sync(&owner, json!({}), json!([
+        { "kind": "board", "uid": b, "boardUid": b, "data": { "name": "B" }, "updatedAt": 1 },
+        { "kind": "card", "uid": "c1", "boardUid": b, "data": { "title": "Bad", "dueDate": "000000000é", "startDate": "soon" }, "updatedAt": 1 },
+        { "kind": "card", "uid": "c2", "boardUid": b, "data": { "title": "Good", "dueDate": "2027-01-05T09:30" }, "updatedAt": 1 },
+    ]));
+    assert!(r["results"].as_array().unwrap().iter().all(|x| x["ok"] == true));
+    let all = s.sync(&owner, json!({ &b: 0 }), json!([]));
+    let card = |uid: &str| all["changes"].as_array().unwrap().iter().find(|c| c["uid"] == uid).unwrap()["data"].clone();
+    assert!(card("c1").get("dueDate").is_none() && card("c1").get("startDate").is_none());
+    assert_eq!(card("c2")["dueDate"], "2027-01-05T09:30");
+    // Even if a bad date got stored (an older server let them in), the server keeps answering.
+    let conn = tallystone_server::store::open(&dir).unwrap();
+    conn.execute("UPDATE entities SET data = json_set(data, '$.dueDate', '000000000é') WHERE uid = 'c2'", []).unwrap();
+    assert_eq!(s.call("GET", "/api/v1/info", None, None).0, 200);
+}
+
+#[test]
+fn files_only_reach_people_who_can_open_their_board() {
+    let (s, code, _dir) = server();
+    let owner = tok(&s.join(&code, "Olive"));
+    let mel = tok(&s.join(&s.invite(&owner, "member"), "Mel"));
+    let (open, secret) = ("a".repeat(32), "b".repeat(32));
+    let (pic, doc) = ("wallpaper bytes", "secret plans");
+    let hash = tallystone_server::store::hash;
+    assert_eq!(put_blob(&s, &owner, pic), 200);
+    assert_eq!(put_blob(&s, &owner, doc), 200);
+    s.sync(&owner, json!({}), json!([
+        { "kind": "board", "uid": open, "boardUid": open, "data": { "name": "Open", "wallpaper": hash(pic) }, "updatedAt": 1 },
+        { "kind": "board", "uid": secret, "boardUid": secret, "data": { "name": "Secret" }, "updatedAt": 1 },
+        { "kind": "attachment", "uid": "a1", "boardUid": secret, "data": { "cardUid": "c1", "blob": hash(doc) }, "updatedAt": 1 },
+    ]));
+    s.call("PUT", &format!("/api/v1/boards/{secret}/access"), Some(json!({ "access": "restricted", "members": [] })), Some(&owner));
+    let get = |t: &str, h: &str| s.raw("GET", &format!("/api/v1/blobs/{h}"), None, Some(t), &[]);
+    assert_eq!(get(&mel, &hash(pic)), (200, pic.to_string()));
+    assert_eq!(get(&mel, &hash(doc)).0, 404, "not on a board Mel can open");
+    assert_eq!(get(&owner, &hash(doc)).1, doc);
+    // Uploaders can always check their own files (apps do before sharing them).
+    assert_eq!(put_blob(&s, &mel, "draft"), 200);
+    assert_eq!(s.raw("HEAD", &format!("/api/v1/blobs/{}", hash("draft")), None, Some(&mel), &[]).0, 200);
+    let mut c = TcpStream::connect(("127.0.0.1", s.port)).unwrap();
+    write!(c, "GET /api/v1/blobs/{} HTTP/1.1\r\nHost: x\r\nConnection: close\r\nAuthorization: Bearer {mel}\r\n\r\n", hash(pic)).unwrap();
+    let mut out = String::new();
+    c.read_to_string(&mut out).unwrap();
+    assert!(out.to_ascii_lowercase().contains("x-content-type-options: nosniff"));
+}
+
+#[test]
+fn restoring_keeps_bans_and_revocations() {
+    let (s, code, dir) = server();
+    let owner = tok(&s.join(&code, "Olive"));
+    let mel = s.join(&s.invite(&owner, "member"), "Mel");
+    let zoe = s.join(&s.invite(&owner, "member"), "Zoe");
+    let key = s.call("POST", "/api/v1/server/api-keys", Some(json!({ "name": "bot" })), Some(&owner)).1["key"].as_str().unwrap().to_string();
+    s.sync(&owner, json!({}), json!([{ "kind": "board", "uid": "w1", "boardUid": "w1", "data": { "name": "W" }, "updatedAt": 1 }]));
+    let hook = s.call("POST", "/api/v1/hooks", Some(json!({ "kind": "incoming", "boardUid": "w1" })), Some(&owner)).1["secret"].as_str().unwrap().to_string();
+    let name = s.call("POST", "/api/v1/server/backups", Some(json!({})), Some(&owner)).1["name"].as_str().unwrap().to_string();
+
+    // After the backup: Mel is banned, Zoe removed, the key and the webhook revoked.
+    s.call("POST", &format!("/api/v1/members/{}/ban", mel["user"]["uid"].as_str().unwrap()), Some(json!({})), Some(&owner));
+    s.call("DELETE", &format!("/api/v1/members/{}", zoe["user"]["uid"].as_str().unwrap()), None, Some(&owner));
+    let kid = s.call("GET", "/api/v1/server/api-keys", None, Some(&owner)).1["keys"][0]["id"].as_i64().unwrap();
+    s.call("DELETE", &format!("/api/v1/server/api-keys/{kid}"), None, Some(&owner));
+    let hid = s.call("GET", "/api/v1/hooks", None, Some(&owner)).1["hooks"][0]["id"].as_i64().unwrap();
+    s.call("DELETE", &format!("/api/v1/hooks/{hid}"), None, Some(&owner));
+
+    assert_eq!(s.call("POST", &format!("/api/v1/server/backups/{name}/restore"), Some(json!({})), Some(&owner)).0, 200);
+    assert_eq!(s.call("GET", "/api/v1/me", None, Some(&tok(&mel))).0, 401);
+    assert_eq!(s.call("GET", "/api/v1/me", None, Some(&tok(&zoe))).0, 401);
+    assert_eq!(s.call("GET", "/api/ext/v1", None, Some(&key)).0, 401);
+    assert_eq!(s.raw("POST", &format!("/hooks/{hook}"), Some(json!({ "text": "x" }).to_string()), None, &[]).0, 404);
+    assert_eq!(s.call("GET", "/api/v1/bans", None, Some(&owner)).1["bans"].as_array().unwrap().len(), 1);
+    assert_eq!(s.call("GET", "/api/v1/me", None, Some(&owner)).0, 200, "nobody is signed out");
+    let _ = dir;
+}
+
+#[test]
+fn one_member_cannot_take_every_wait_slot() {
+    let (s, code, _dir) = server();
+    let owner = tok(&s.join(&code, "Olive"));
+    let mel = tok(&s.join(&s.invite(&owner, "member"), "Mel"));
+    let v = s.call("GET", "/api/v1/wait?since=0", None, Some(&owner)).1["version"].as_u64().unwrap();
+    let held: Vec<_> = (0..8)
+        .map(|_| {
+            let mut c = TcpStream::connect(("127.0.0.1", s.port)).unwrap();
+            write!(c, "GET /api/v1/wait?since={v} HTTP/1.1\r\nHost: x\r\nAuthorization: Bearer {owner}\r\n\r\n").unwrap();
+            c
+        })
+        .collect();
+    std::thread::sleep(std::time::Duration::from_millis(500));
+    assert_eq!(s.call("GET", &format!("/api/v1/wait?since={v}"), None, Some(&owner)).0, 429);
+    // Others still wait as usual (a change wakes them).
+    let t = std::time::Instant::now();
+    assert_eq!(s.call("GET", "/api/v1/wait?since=0", None, Some(&mel)).0, 200);
+    assert!(t.elapsed() < std::time::Duration::from_secs(5));
+    drop(held);
+}
+
+#[test]
+fn sync_takes_a_bounded_number_of_changes() {
+    let (s, code, _dir) = server();
+    let owner = tok(&s.join(&code, "Olive"));
+    let many: Vec<Value> = (0..20_001).map(|n| json!({ "kind": "card", "uid": format!("c{n}"), "boardUid": "", "data": {}, "updatedAt": 1, "deleted": true })).collect();
+    assert_eq!(s.call("POST", "/api/v1/sync", Some(json!({ "boards": {}, "changes": many })), Some(&owner)).0, 413);
+}
+
+#[test]
+fn discord_bridge_is_for_owners() {
+    let (s, code, _dir) = server();
+    let owner = tok(&s.join(&code, "Olive"));
+    let admin = tok(&s.join(&s.invite(&owner, "admin"), "Ada"));
+    assert_eq!(s.call("PATCH", "/api/v1/extras", Some(json!({ "discordBoard": "x" })), Some(&admin)).0, 403);
+    assert_eq!(s.call("PATCH", "/api/v1/extras", Some(json!({ "digestHour": "7" })), Some(&admin)).0, 200);
+    assert_eq!(s.call("PATCH", "/api/v1/extras", Some(json!({ "discordBoard": "x" })), Some(&owner)).0, 200);
+}
+
+#[test]
+fn first_owner_invite_stays_out_of_the_database() {
+    use tallystone_server::store;
+    let dir = std::env::temp_dir().join(format!("tallystone-owner-{}", store::random_hex(4)));
+    let cfg = Config { data_dir: dir.clone(), bind: "127.0.0.1:0".into(), name: None, public_url: None };
+    let code = tallystone_server::init(&cfg).unwrap().expect("owner invite");
+    assert_eq!(tallystone_server::init(&cfg).unwrap().as_deref(), Some(code.as_str()), "the same code after a restart");
+    let conn = store::open(&dir).unwrap();
+    assert!(store::meta(&conn, "ownerInvite").is_none());
+    let _ = conn.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(()));
+    let has = |p: &std::path::Path| std::fs::read(p).unwrap_or_default().windows(code.len()).any(|w| w == code.as_bytes());
+    assert!(!has(&dir.join("community.db")) && !has(&dir.join("community.db-wal")));
+    store::redeem(&conn, &code, &store::Profile { device: "d", name: "Olive", color: "sky", avatar: "", bio: "" }).unwrap();
+    assert!(tallystone_server::init(&cfg).unwrap().is_none());
+    assert!(std::fs::read_dir(&dir).unwrap().flatten().all(|e| !has(&e.path())));
+    drop(conn);
+    let _ = std::fs::remove_dir_all(&dir);
+}

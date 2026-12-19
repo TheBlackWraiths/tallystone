@@ -2,7 +2,7 @@ import { useEffect, useLayoutEffect, useState } from "react";
 import { createPortal } from "react-dom";
 import { t as tr } from "../lib/i18n";
 import { useStore } from "../lib/store";
-import { Button } from "./ui";
+import { Button, useEscapeLayer } from "./ui";
 
 const STEPS: { target: string; title: string; text: string }[] = [
   { target: "sidebar", title: "Welcome to Tallystone", text: "Your boards, tasks, planner and goals live here. Everything is saved on this computer." },
@@ -49,13 +49,13 @@ export function Tour() {
   useEffect(() => {
     if (step === null) return;
     const key = (e: KeyboardEvent) => {
-      if (e.key === "Escape") finish();
       if (e.key === "ArrowRight") next();
       if (e.key === "ArrowLeft") setStep((s) => Math.max(0, (s ?? 0) - 1));
     };
     window.addEventListener("keydown", key, true);
     return () => window.removeEventListener("keydown", key, true);
   });
+  useEscapeLayer(step !== null && !!cur, () => finish());
 
   if (step === null || !cur) return null;
   const finish = () => {

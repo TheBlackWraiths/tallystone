@@ -5,7 +5,8 @@ import { type ReactNode, useEffect, useLayoutEffect, useMemo, useRef, useState }
 import { createPortal } from "react-dom";
 import { useStore } from "../../lib/store";
 import { cn, dateStr, parseDate, todayStr } from "../../lib/utils";
-import { useContextMenu } from "./index";
+import { useContextMenu, useEscapeLayer } from "./index";
+import { locale } from "../../lib/i18n";
 
 // ---------- Floating panel (portal, flips to stay on screen) ----------
 
@@ -49,23 +50,17 @@ export function Floating({
       const t = e.target as Node;
       if (!ref.current?.contains(t) && !anchor.current?.contains(t)) onClose();
     };
-    const key = (e: KeyboardEvent) => {
-      if (e.key === "Escape") {
-        e.stopPropagation();
-        onClose();
-      }
-    };
     // Scrolling the page underneath would leave the panel behind.
     const scroll = (e: Event) => !ref.current?.contains(e.target as Node) && onClose();
     document.addEventListener("mousedown", down);
-    window.addEventListener("keydown", key, true);
     window.addEventListener("scroll", scroll, true);
     return () => {
       document.removeEventListener("mousedown", down);
-      window.removeEventListener("keydown", key, true);
       window.removeEventListener("scroll", scroll, true);
     };
   }, [open, onClose, anchor]);
+  // Escape closes just this picker, not the dialog it sits in.
+  useEscapeLayer(open, onClose, "float");
   if (!open) return null;
   return createPortal(
     <div
@@ -92,7 +87,7 @@ const dayNames = (weekStart: number) => {
   return Array.from({ length: 7 }, (_, i) => {
     const d = new Date(base);
     d.setDate(7 + ((i + weekStart) % 7));
-    return d.toLocaleDateString(undefined, { weekday: "narrow" });
+    return d.toLocaleDateString(locale(), { weekday: "narrow" });
   });
 };
 
@@ -143,7 +138,7 @@ export function Calendar({ value, onPick }: { value: string; onPick: (v: string)
       }}
     >
       <div className="mb-1.5 flex items-center gap-1 px-0.5">
-        <span className="flex-1 pl-1 text-[13px] font-semibold">{month.toLocaleDateString(undefined, { month: "long", year: "numeric" })}</span>
+        <span className="flex-1 pl-1 text-[13px] font-semibold">{month.toLocaleDateString(locale(), { month: "long", year: "numeric" })}</span>
         <button type="button" aria-label="Previous month" onClick={() => shift(-1)} className="press flex h-7 w-7 items-center justify-center rounded-md text-muted hover:bg-hover hover:text-fg">
           <ChevronLeft size={15} />
         </button>
@@ -195,10 +190,10 @@ export const formatDateLabel = (v: string, withTime = false) => {
   const [d, t] = v.split("T");
   const date = parseDate(d);
   const sameYear = date.getFullYear() === new Date().getFullYear();
-  const label = date.toLocaleDateString(undefined, { weekday: "short", month: "short", day: "numeric", ...(sameYear ? {} : { year: "numeric" }) });
+  const label = date.toLocaleDateString(locale(), { weekday: "short", month: "short", day: "numeric", ...(sameYear ? {} : { year: "numeric" }) });
   if (!withTime || !t) return label;
   const [h, m] = t.split(":").map(Number);
-  return `${label}, ${new Date(2000, 0, 1, h, m).toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" })}`;
+  return `${label}, ${new Date(2000, 0, 1, h, m).toLocaleTimeString(locale(), { hour: "numeric", minute: "2-digit" })}`;
 };
 
 /**
@@ -273,7 +268,7 @@ export function DateInput({
               onChange("");
               setOpen(false);
             }}
-            className="hidden shrink-0 rounded p-0.5 text-subtle hover:bg-hover hover:text-fg group-hover/di:block"
+            className="shrink-0 rounded p-0.5 text-subtle opacity-0 hover:bg-hover hover:text-fg focus-visible:opacity-100 group-focus-within/di:opacity-100 group-hover/di:opacity-100"
           >
             <X size={12} />
           </span>

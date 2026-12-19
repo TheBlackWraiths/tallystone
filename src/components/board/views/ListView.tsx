@@ -10,7 +10,7 @@ import { Assignees, BulkBar, LabelChips, SelectBox, useVisibleCards } from "./sh
 export function ListView() {
   const s = useStore();
   const board = s.board!;
-  const cards = useVisibleCards();
+  const cards = useVisibleCards(true);
   const canEdit = useCanEdit();
   const ctx = useContextMenu((c) => c.open);
   const [collapsed, setCollapsed] = useState<Set<number>>(new Set());

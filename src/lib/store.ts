@@ -1,3 +1,4 @@
+import { useSyncExternalStore } from "react";
 import { create } from "zustand";
 import {
   api, type Board, type BoardData, type BoardViewKind, type Card, type CardPatch, type CommunityStatus, type Member, type Role,
@@ -18,6 +19,7 @@ export function usePresence(boardId: number | null | undefined, cardId?: number 
   return useStore((s) => s.presence).filter((p) => p.boardId === boardId && (cardId === undefined || p.cardId === cardId));
 }
 import { dueState, errMsg, todayStr } from "./utils";
+import { t, tf } from "./i18n";
 
 export type View = "home" | "board" | "templates" | "settings" | "mytasks" | "planner" | "inbox" | "analytics" | "search" | "workspace" | "goals";
 export type DueFilter = "any" | "overdue" | "today" | "week" | "none";
@@ -129,15 +131,66 @@ export interface Confirm {
   message: string;
   action: string;
   onConfirm: () => void | Promise<void>;
+  /** Ask even when "Confirm before deleting" is off (for things that can't be undone at all). */
+  always?: boolean;
 }
 
-interface HistoryEntry {
+export interface HistoryEntry {
   label: string;
   undo: () => Promise<unknown>;
   redo: () => Promise<unknown>;
 }
-const undoStack: HistoryEntry[] = [];
-const redoStack: HistoryEntry[] = [];
+/** Undo history, kept separately for each board (key 0 is everything outside a board). */
+const histories = new Map<number, { undo: HistoryEntry[]; redo: HistoryEntry[] }>();
+function history(boardId: number | null) {
+  const key = boardId ?? 0;
+  let h = histories.get(key);
+  if (!h) histories.set(key, (h = { undo: [], redo: [] }));
+  return h;
+}
+const historyKey = (s: { view: View; boardId: number | null }) => (s.view === "board" ? s.boardId : null);
+
+/** What a card looked like, so bulk changes, sorting and reassignment can be undone. */
+export interface CardSnap {
+  id: number; listId: number; index: number; priority: number; dueDate: string | null; startDate: string | null;
+  milestoneId: number | null; completed: boolean; archived: boolean; labelIds: number[]; memberIds: number[];
+}
+
+/** Snapshot cards on the open board (by id) before changing them. */
+export function snapCards(ids: number[]): CardSnap[] {
+  const board = useStore.getState().board;
+  if (!board) return [];
+  const want = new Set(ids);
+  const order = new Map<number, number>();
+  for (const l of board.lists) board.cards.filter((c) => c.listId === l.id).sort((a, b) => a.position - b.position).forEach((c, i) => order.set(c.id, i));
+  return board.cards.filter((c) => want.has(c.id)).map((c) => ({
+    id: c.id, listId: c.listId, index: order.get(c.id) ?? 0, priority: c.priority, dueDate: c.dueDate, startDate: c.startDate,
+    milestoneId: c.milestoneId, completed: c.completed, archived: c.archived, labelIds: [...c.labelIds], memberIds: [...c.memberIds],
+  }));
+}
+
+/** Put cards back the way a snapshot recorded them. Cards deleted since are skipped. */
+export async function restoreCards(snaps: CardSnap[]) {
+  const sorted = [...snaps].sort((a, b) => a.listId - b.listId || a.index - b.index);
+  for (const s of sorted) {
+    const cur = await api.getCard(s.id).catch(() => null);
+    if (!cur) continue;
+    if (cur.archived !== s.archived) await api.archiveCard(s.id, s.archived);
+    await api.moveCard(s.id, s.listId, s.index);
+    const patch: CardPatch = {};
+    if (cur.priority !== s.priority) patch.priority = s.priority;
+    if (cur.dueDate !== s.dueDate) patch.dueDate = s.dueDate ?? "";
+    if (cur.startDate !== s.startDate) patch.startDate = s.startDate ?? "";
+    if (cur.milestoneId !== s.milestoneId) patch.milestoneId = s.milestoneId ?? 0;
+    if (Object.keys(patch).length) await api.updateCard(s.id, patch);
+    // Moving can change completion (done lists), so compare again afterwards.
+    const now = await api.getCard(s.id);
+    if (now.completed && !s.completed) await api.uncompleteCard(s.id);
+    else if (!now.completed && s.completed) await api.updateCard(s.id, { completed: true });
+    for (const l of new Set([...now.labelIds, ...s.labelIds])) if (now.labelIds.includes(l) !== s.labelIds.includes(l)) await api.toggleCardLabel(s.id, l);
+    for (const m of new Set([...now.memberIds, ...s.memberIds])) if (now.memberIds.includes(m) !== s.memberIds.includes(m)) await api.toggleCardMember(s.id, m);
+  }
+}
 
 export interface Pomodoro {
   mode: "work" | "break";
@@ -202,6 +255,12 @@ interface State {
   setFilters: (p: Partial<Filters>) => void;
   notify: (msg: string) => void;
   run: <T>(fn: () => Promise<T>) => Promise<T | undefined>;
+  /** Like run, but says whether it worked, so callers only report success when it did. */
+  runOk: (fn: () => Promise<unknown>) => Promise<boolean>;
+  /** Run a change on cards of the open board, and record it so it can be undone. */
+  changeCards: (label: string, ids: number[], fn: () => Promise<unknown>) => Promise<boolean>;
+  toggleCardLabel: (cardId: number, labelId: number) => Promise<boolean>;
+  toggleCardMember: (cardId: number, memberId: number) => Promise<boolean>;
   ask: (c: Confirm) => void;
   record: (e: HistoryEntry) => void;
   undo: () => Promise<void>;
@@ -346,9 +405,10 @@ export const useStore = create<State>((set, get) => ({
 
   openCard: async (cardId, boardId) => {
     try {
-      if (get().board?.board.id !== boardId) {
-        const board = await api.getBoardData(boardId);
-        set({ board, boardId });
+      // Show the card over its own board, so lists, labels and fields match the card.
+      if (get().board?.board.id !== boardId || get().view !== "board") {
+        await get().openBoard(boardId);
+        if (get().board?.board.id !== boardId) return;
       }
       set({ openCardId: cardId });
     } catch (e) {
@@ -360,7 +420,11 @@ export const useStore = create<State>((set, get) => ({
     const id = get().boardId;
     if (id === null) return;
     try {
-      set({ board: await api.getBoardData(id) });
+      const board = await api.getBoardData(id);
+      // Drop selected cards that were archived, deleted or moved away.
+      const sel = get().selected;
+      const live = sel.filter((x) => board.cards.some((c) => c.id === x && !c.archived));
+      set({ board, ...(live.length !== sel.length ? { selected: live } : {}) });
     } catch (e) {
       get().notify(errMsg(e));
     }
@@ -375,7 +439,8 @@ export const useStore = create<State>((set, get) => ({
   },
 
   set: (p) => set(p),
-  setFilters: (p) => set({ filters: { ...get().filters, ...p } }),
+  // A selection made before filtering could include cards you can no longer see.
+  setFilters: (p) => set({ filters: { ...get().filters, ...p }, selected: [] }),
 
   notify: (msg) => {
     window.clearTimeout(toastTimer);
@@ -392,25 +457,57 @@ export const useStore = create<State>((set, get) => ({
     }
   },
 
+  runOk: async (fn) => {
+    try {
+      await fn();
+      return true;
+    } catch (e) {
+      get().notify(errMsg(e));
+      return false;
+    }
+  },
+
+  changeCards: async (label, ids, fn) => {
+    const before = snapCards(ids);
+    const ok = await get().runOk(fn);
+    if (ok && before.length) get().record({ label, undo: () => restoreCards(before), redo: fn });
+    await get().reloadBoard();
+    return ok;
+  },
+
+  toggleCardLabel: async (cardId, labelId) => {
+    const ok = await get().runOk(() => api.toggleCardLabel(cardId, labelId));
+    if (ok) get().record({ label: t("Change labels"), undo: () => api.toggleCardLabel(cardId, labelId), redo: () => api.toggleCardLabel(cardId, labelId) });
+    return ok;
+  },
+
+  toggleCardMember: async (cardId, memberId) => {
+    const ok = await get().runOk(() => api.toggleCardMember(cardId, memberId));
+    if (ok) get().record({ label: t("Change assignees"), undo: () => api.toggleCardMember(cardId, memberId), redo: () => api.toggleCardMember(cardId, memberId) });
+    return ok;
+  },
+
   ask: (c) => {
-    if (get().settings.confirmDelete) set({ confirm: c });
+    if (get().settings.confirmDelete || c.always) set({ confirm: c });
     else Promise.resolve(c.onConfirm()).catch((e) => get().notify(errMsg(e)));
   },
 
   record: (e) => {
-    undoStack.push(e);
-    if (undoStack.length > 100) undoStack.shift();
-    redoStack.length = 0;
+    const h = history(historyKey(get()));
+    h.undo.push(e);
+    if (h.undo.length > 100) h.undo.shift();
+    h.redo.length = 0;
     set({ historyVersion: get().historyVersion + 1 });
   },
 
   undo: async () => {
-    const e = undoStack.pop();
-    if (!e) return get().notify("Nothing to undo");
+    const h = history(historyKey(get()));
+    const e = h.undo.pop();
+    if (!e) return get().notify(t("Nothing to undo"));
     try {
       await e.undo();
-      redoStack.push(e);
-      get().notify(`Undid: ${e.label}`);
+      h.redo.push(e);
+      get().notify(tf("Undid: {what}", { what: e.label }));
     } catch (err) {
       get().notify(errMsg(err));
     }
@@ -419,12 +516,13 @@ export const useStore = create<State>((set, get) => ({
   },
 
   redo: async () => {
-    const e = redoStack.pop();
-    if (!e) return get().notify("Nothing to redo");
+    const h = history(historyKey(get()));
+    const e = h.redo.pop();
+    if (!e) return get().notify(t("Nothing to redo"));
     try {
       await e.redo();
-      undoStack.push(e);
-      get().notify(`Redid: ${e.label}`);
+      h.undo.push(e);
+      get().notify(tf("Redid: {what}", { what: e.label }));
     } catch (err) {
       get().notify(errMsg(err));
     }
@@ -440,11 +538,17 @@ export const useStore = create<State>((set, get) => ({
       const v = cur[k];
       inv[k] = k === "dueDate" || k === "startDate" ? (v ?? "") : k === "milestoneId" ? (v ?? 0) : v;
     }
+    // Completing a recurring card schedules the next one: undo removes it again.
+    const completing = patch.completed === true && !card.completed;
+    if (completing) delete inv.completed;
     try {
       const updated = await api.updateCard(card.id, patch);
       get().record({
-        label: label ?? "Edit card",
-        undo: () => api.updateCard(card.id, inverse),
+        label: label ?? t("Edit card"),
+        undo: async () => {
+          if (completing) await api.uncompleteCard(card.id);
+          if (Object.keys(inverse).length) await api.updateCard(card.id, inverse);
+        },
         redo: () => api.updateCard(card.id, patch),
       });
       await get().reloadBoard();
@@ -462,7 +566,7 @@ export const useStore = create<State>((set, get) => ({
     try {
       await api.moveCard(card.id, listId, index);
       get().record({
-        label: "Move card",
+        label: t("Move card"),
         undo: () => api.moveCard(card.id, from, Math.max(0, fromIndex)),
         redo: () => api.moveCard(card.id, listId, index),
       });
@@ -476,11 +580,11 @@ export const useStore = create<State>((set, get) => ({
     try {
       await api.archiveCard(card.id, true);
       get().record({
-        label: "Archive card",
+        label: t("Archive card"),
         undo: () => api.archiveCard(card.id, false),
         redo: () => api.archiveCard(card.id, true),
       });
-      get().notify("Card archived · Ctrl+Z to undo");
+      get().notify(t("Card archived · Ctrl+Z to undo"));
     } catch (e) {
       get().notify(errMsg(e));
     }
@@ -539,4 +643,18 @@ export function matchesFilters(card: Card, f: Filters): boolean {
     if (f.due === "week" && (!card.dueDate || card.dueDate > todayStr(7))) return false;
   }
   return true;
+}
+
+const darkQuery = window.matchMedia("(prefers-color-scheme: dark)");
+const subscribeScheme = (cb: () => void) => {
+  darkQuery.addEventListener("change", cb);
+  return () => darkQuery.removeEventListener("change", cb);
+};
+
+/** Whether the app is showing a light theme (custom themes use their base; "system" follows Windows live). */
+export function useIsLight(): boolean {
+  const systemDark = useSyncExternalStore(subscribeScheme, () => darkQuery.matches);
+  const theme = useStore((s) => s.settings.theme);
+  const base = useStore((s) => s.settings.customTheme.base);
+  return theme === "custom" ? base === "light" : theme === "light" || (theme === "system" && !systemDark);
 }

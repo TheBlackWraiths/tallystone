@@ -8,12 +8,17 @@
 use iroh::{endpoint::presets, Endpoint, SecretKey};
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::Arc;
 use std::time::Duration;
 use tokio::io::AsyncWriteExt;
 use tokio::net::TcpStream;
 
 /// Must match the app's tunnel protocol.
 const ALPN: &[u8] = b"tallystone/tunnel/1";
+/// Streams one peer may have open at once. An app uses a handful (sync, long-poll,
+/// file transfers); this leaves plenty of room.
+const MAX_STREAMS_PER_PEER: usize = 64;
 
 pub fn key_file(data_dir: &Path) -> PathBuf {
     data_dir.join("peer.key")
@@ -102,11 +107,21 @@ pub fn start(data_dir: &Path, forward: SocketAddr) -> Result<Peer, String> {
         while let Some(incoming) = accept.accept().await {
             tokio::spawn(async move {
                 let Ok(conn) = incoming.await else { return };
+                // Each stream is a connection to the local server: one peer can't open
+                // more than its share of them.
+                let open = Arc::new(AtomicUsize::new(0));
                 while let Ok((send, recv)) = conn.accept_bi().await {
+                    if open.fetch_add(1, Ordering::SeqCst) >= MAX_STREAMS_PER_PEER {
+                        open.fetch_sub(1, Ordering::SeqCst);
+                        drop((send, recv)); // refused: the app retries later
+                        continue;
+                    }
+                    let open = open.clone();
                     tokio::spawn(async move {
                         if let Ok(tcp) = TcpStream::connect(forward).await {
                             pipe(tcp, send, recv).await;
                         }
+                        open.fetch_sub(1, Ordering::SeqCst);
                     });
                 }
             });
@@ -128,7 +143,6 @@ pub fn id_from(target: &str) -> Result<iroh::EndpointId, String> {
 /// needs port forwarding. Runs until the program is stopped.
 pub fn connect(peer: iroh::EndpointId, listen: SocketAddr, ready: impl FnOnce(SocketAddr) + Send + 'static) -> Result<(), String> {
     use iroh::endpoint::Connection;
-    use std::sync::Arc;
     let rt = tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build().map_err(|e| e.to_string())?;
     rt.block_on(async move {
         let listener = tokio::net::TcpListener::bind(listen).await.map_err(|e| format!("Couldn't use {listen}: {e}. Pick another with --port."))?;

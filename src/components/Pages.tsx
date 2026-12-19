@@ -15,7 +15,7 @@ import {
 import { AnalyticsPanel } from "./Analytics";
 import { PriorityBars } from "./board/CardItem";
 import { Avatar, Button, EmptyState, Field, IconButton, Input, MenuItem, Popover, Select, Tabs, Textarea } from "./ui";
-import { t as tr } from "../lib/i18n";
+import { t as tr, locale } from "../lib/i18n";
 
 const Page = ({ children, wide }: { children: React.ReactNode; wide?: boolean }) => (
   <div className="min-h-0 flex-1 overflow-y-auto">
@@ -25,8 +25,8 @@ const Page = ({ children, wide }: { children: React.ReactNode; wide?: boolean })
 const Heading = ({ title, desc, actions }: { title: string; desc?: string; actions?: React.ReactNode }) => (
   <div className="mb-6 flex items-end justify-between gap-4">
     <div>
-      <h1 className="text-xl font-semibold">{title}</h1>
-      {desc && <p className="mt-1 text-[13px] text-muted">{desc}</p>}
+      <h1 className="text-xl font-semibold">{tr(title)}</h1>
+      {desc && <p className="mt-1 text-[13px] text-muted">{tr(desc)}</p>}
     </div>
     {actions && <div className="flex items-center gap-2">{actions}</div>}
   </div>
@@ -34,15 +34,24 @@ const Heading = ({ title, desc, actions }: { title: string; desc?: string; actio
 
 /** A card row usable outside its board. */
 export function TaskItem({ t, onChanged, extra }: { t: TaskRow; onChanged: () => void; extra?: React.ReactNode }) {
-  const s = useStore();
+  const s = useStore.getState();
   const c = t.card;
   const due = dueState(c);
   return (
     <div className="group flex min-h-11 items-center gap-3 border-b border-line px-3 last:border-b-0 hover:bg-hover/50">
       <button
-        title={c.completed ? "Mark incomplete" : "Mark complete"}
+        title={tr(c.completed ? "Mark incomplete" : "Mark complete")}
+        aria-label={tr(c.completed ? "Mark incomplete" : "Mark complete")}
         onClick={async () => {
-          await s.run(() => api.updateCard(c.id, { completed: !c.completed }));
+          const done = !c.completed;
+          const ok = await s.runOk(() => api.updateCard(c.id, { completed: done }));
+          if (ok)
+            s.record({
+              label: tr(done ? "Mark complete" : "Mark incomplete"),
+              // Undoing a completion also removes the next occurrence of a recurring card.
+              undo: () => (done ? api.uncompleteCard(c.id) : api.updateCard(c.id, { completed: true })),
+              redo: () => api.updateCard(c.id, { completed: done }),
+            });
           onChanged();
           s.reloadBoard();
         }}
@@ -75,7 +84,7 @@ export function MyTasksView() {
     s.run(() => (scope === "mine" ? api.myTasks(showDone) : api.upcomingTasks(14))).then((r) => r && setRows(r));
   useEffect(() => {
     load();
-  }, [scope, showDone, s.currentMemberId, s.board]);
+  }, [scope, showDone, s.currentMemberId, s.board, s.historyVersion]);
   const today = todayStr();
   const groups = useMemo(() => {
     const g: [string, TaskRow[]][] = [["Overdue", []], ["Today", []], ["Next 7 days", []], ["Later", []], ["No date", []], ["Completed this week", []]];
@@ -124,12 +133,11 @@ export function MyTasksView() {
                   extra={
                     <IconButton
                       icon={CalendarCheck}
-                      label="Plan for today"
+                      label={tr("Plan for today")}
                       size={14}
-                      className="h-7 w-7 opacity-0 group-hover:opacity-100"
+                      className="h-7 w-7 opacity-0 group-focus-within:opacity-100 group-hover:opacity-100"
                       onClick={async () => {
-                        await s.run(() => api.planAdd(today, t.card.id));
-                        s.notify("Added to today's plan");
+                        if (await s.runOk(() => api.planAdd(today, t.card.id))) s.notify(tr("Added to today's plan"));
                       }}
                     />
                   }
@@ -172,7 +180,7 @@ export function PlannerView() {
   const planned = plan.reduce((a, t) => a + (t.card.completed ? 0 : Math.max(0, t.card.estimate - t.card.timeSpent)), 0);
   const done = plan.filter((t) => t.card.completed).length;
   const isToday = date === todayStr();
-  const label = isToday ? "Today" : parseDate(date).toLocaleDateString(undefined, { weekday: "long", month: "long", day: "numeric" });
+  const label = isToday ? "Today" : parseDate(date).toLocaleDateString(locale(), { weekday: "long", month: "long", day: "numeric" });
   return (
     <Page wide>
       <Heading
@@ -242,7 +250,7 @@ export function PlannerView() {
                   t={t}
                   onChanged={load}
                   extra={
-                    <span className="flex opacity-0 group-hover:opacity-100">
+                    <span className="flex opacity-0 group-focus-within:opacity-100 group-hover:opacity-100">
                       <IconButton icon={ArrowUp} label={tr("Move up")} size={13} className="h-7 w-7" onClick={() => reorder(i, -1)} />
                       <IconButton icon={ArrowDown} label={tr("Move down")} size={13} className="h-7 w-7" onClick={() => reorder(i, 1)} />
                       <IconButton icon={Play} label={tr("Focus")} size={13} className="h-7 w-7" onClick={() => s.set({ focusOpen: true, pomodoro: { ...s.pomodoro, cardId: t.card.id } })} />
@@ -537,7 +545,7 @@ export function SearchView() {
                   <button className="min-w-0 flex-1 truncate text-left text-[13px]" onClick={() => { try { setQ({ ...EMPTY_Q, ...JSON.parse(x.query) }); } catch { s.notify("This saved search is invalid"); } }}>
                     {x.name}
                   </button>
-                  <IconButton icon={Trash2} label="Delete saved search" size={12} className="h-6 w-6 opacity-0 group-hover:opacity-100"
+                  <IconButton icon={Trash2} label="Delete saved search" size={12} className="h-6 w-6 opacity-0 group-focus-within:opacity-100 group-hover:opacity-100"
                     onClick={async () => { await s.run(() => api.deleteSavedSearch(x.id)); setSaved(await api.listSavedSearches()); }} />
                 </div>
               ))}

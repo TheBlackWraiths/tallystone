@@ -3,6 +3,7 @@ import type { LucideIcon } from "lucide-react";
 import type { ReactNode } from "react";
 import { useStore, type Settings } from "../../lib/store";
 import { cn } from "../../lib/utils";
+import { t as tr, tNode } from "../../lib/i18n";
 import { Input, Toggle } from "../ui";
 
 /** A settings page: big header, then cards. */
@@ -14,8 +15,8 @@ export function Page({ icon: Icon, title, description, actions, children }: { ic
           <Icon size={20} strokeWidth={1.75} />
         </div>
         <div className="min-w-0 flex-1">
-          <h1 className="text-[22px] font-semibold tracking-tight">{title}</h1>
-          <p className="mt-0.5 text-[13px] text-muted">{description}</p>
+          <h1 className="text-[22px] font-semibold tracking-tight">{tr(title)}</h1>
+          <p className="mt-0.5 text-[13px] text-muted">{tr(description)}</p>
         </div>
         {actions}
       </header>
@@ -31,8 +32,8 @@ export function Card({ title, description, children, className, actions, padded 
       {(title || actions) && (
         <div className="flex items-start gap-4 px-5 pb-1 pt-4">
           <div className="min-w-0 flex-1">
-            {title && <h2 className="text-[13.5px] font-semibold">{title}</h2>}
-            {description && <p className="mt-0.5 text-xs leading-5 text-muted">{description}</p>}
+            {title && <h2 className="text-[13.5px] font-semibold">{tr(title)}</h2>}
+            {description && <p className="mt-0.5 text-xs leading-5 text-muted">{tNode(description)}</p>}
           </div>
           {actions}
         </div>

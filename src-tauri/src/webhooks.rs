@@ -46,16 +46,30 @@ fn sentence(event: &str, card: &str, board: &str, extra: &str) -> String {
     }
 }
 
+/// Slack reads `<...>` as links and mentions (`<!channel>`, `<@U123>`), so text
+/// from cards has its control characters escaped.
+fn slack_escape(text: &str) -> String {
+    text.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;")
+}
+
+/// A Discord message that can't ping anyone, whatever a card title says
+/// (`@everyone`, `@here`, user and role mentions).
+fn discord_body(content: &str) -> String {
+    json!({ "username": "Tallystone", "content": content, "allowed_mentions": { "parse": [] } }).to_string()
+}
+
 /// Build the request body for a webhook's format.
 fn body(format: &str, event: &str, data: &Value) -> String {
     let card = data["card"]["title"].as_str().unwrap_or("A card");
     let board = data["boardName"].as_str().unwrap_or("a board");
     let extra = data["listName"].as_str().or(data["comment"]["body"].as_str()).unwrap_or("");
-    let text = sentence(event, card, board, extra);
     match format {
-        "discord" => json!({ "username": "Tallystone", "content": text }).to_string(),
+        "discord" => discord_body(&sentence(event, card, board, extra)),
         // Slack uses *bold*, not **bold**.
-        "slack" => json!({ "text": text.replace("**", "*") }).to_string(),
+        "slack" => {
+            let text = sentence(event, &slack_escape(card), &slack_escape(board), &slack_escape(extra));
+            json!({ "text": text.replace("**", "*") }).to_string()
+        }
         _ => data.to_string(),
     }
 }
@@ -105,9 +119,9 @@ pub fn text_body(url: &str, text: &str) -> String {
     let u = url.to_lowercase();
     if u.contains("discord.com/api/webhooks") || u.contains("discordapp.com/api/webhooks") {
         let content: String = text.chars().take(1990).collect();
-        json!({ "username": "Tallystone", "content": content }).to_string()
+        discord_body(&content)
     } else if u.contains("hooks.slack.com") {
-        json!({ "text": text.replace("**", "*") }).to_string()
+        json!({ "text": slack_escape(text).replace("**", "*") }).to_string()
     } else {
         json!({ "text": text }).to_string()
     }
@@ -289,4 +303,23 @@ pub fn preview_webhook(db: State<'_, Db>, format: String, event: String) -> AppR
     };
     let b = body(&format, &event, &data);
     Ok(serde_json::from_str::<Value>(&b).map(|v| serde_json::to_string_pretty(&v).unwrap_or(b.clone())).unwrap_or(b))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn chat_messages_cant_ping() {
+        let data = json!({ "card": { "title": "@everyone <!channel> & <@U1>" }, "boardName": "B" });
+        let d: Value = serde_json::from_str(&body("discord", "card.created", &data)).unwrap();
+        assert_eq!(d["allowed_mentions"]["parse"], json!([]));
+        let sl: Value = serde_json::from_str(&body("slack", "card.created", &data)).unwrap();
+        let t = sl["text"].as_str().unwrap();
+        assert!(!t.contains('<') && t.contains("&lt;!channel&gt;") && t.contains("&amp;"));
+        let d: Value = serde_json::from_str(&text_body("https://discord.com/api/webhooks/1/x", "@here")).unwrap();
+        assert_eq!(d["allowed_mentions"]["parse"], json!([]));
+        let sl: Value = serde_json::from_str(&text_body("https://hooks.slack.com/services/x", "<!here>")).unwrap();
+        assert_eq!(sl["text"], "&lt;!here&gt;");
+    }
 }

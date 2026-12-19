@@ -5,7 +5,7 @@ import { useStore } from "../../lib/store";
 import { cn, timeAgo } from "../../lib/utils";
 import { Button, IconButton, Input, Modal, Toggle } from "../ui";
 import { Card, Dot, Page, Row } from "./kit";
-import { t as tr } from "../../lib/i18n";
+import { t as tr, locale } from "../../lib/i18n";
 
 const EVENTS: [string, string, string][] = [
   ["card.created", "Card created", "A new card is added"],
@@ -346,7 +346,7 @@ function LocalApi() {
       </Row>
       <Row title="Token" desc="Send it as a Bearer token with every request.">
         <code className="max-w-[240px] truncate rounded bg-app px-2 py-1 font-mono text-xs">{st.token}</code>
-        <IconButton icon={Copy} label="Copy token" size={13} className="h-7 w-7" onClick={() => navigator.clipboard.writeText(st.token).then(() => s.notify("Token copied"))} />
+        <IconButton icon={Copy} label="Copy token" size={13} className="h-7 w-7" onClick={() => navigator.clipboard.writeText(st.token).then(() => s.notify("Token copied"), () => s.notify("Couldn't copy to the clipboard"))} />
         <IconButton icon={RefreshCw} label="Regenerate token" size={13} className="h-7 w-7" onClick={async () => { const x = await s.run(() => api.regenerateApiToken()); if (x) setSt(x); }} />
       </Row>
       <div className="py-3">
@@ -405,7 +405,7 @@ function DigestCard() {
           <option value="weekly">Every Monday</option>
         </select>
         <select value={cfg.hour} onChange={(e) => save({ ...cfg, hour: Number(e.target.value) })} className={sel}>
-          {Array.from({ length: 24 }, (_, h) => <option key={h} value={h}>{new Date(2000, 0, 1, h).toLocaleTimeString([], { hour: "numeric" })}</option>)}
+          {Array.from({ length: 24 }, (_, h) => <option key={h} value={h}>{new Date(2000, 0, 1, h).toLocaleTimeString(locale(), { hour: "numeric" })}</option>)}
         </select>
       </Row>
       <Row title="Include">

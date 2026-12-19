@@ -78,7 +78,7 @@ fn buckets(conn: &Connection, sql: &str, scope: &str, p: &[&dyn rusqlite::ToSql]
 pub fn get_analytics(db: State<'_, Db>, workspace_id: Option<i64>, board_id: Option<i64>, days: Option<i64>) -> AppResult<Analytics> {
     let conn = db.conn()?;
     // Scope: cards c joined with lists l. ?1 = board id, ?2 = workspace id (NULL means "any").
-    let scope = "c.archived = 0 AND l.archived = 0 AND (?1 IS NULL OR l.board_id = ?1) \
+    let scope = "c.archived = 0 AND c.is_template = 0 AND l.archived = 0 AND (?1 IS NULL OR l.board_id = ?1) \
         AND l.board_id IN (SELECT id FROM boards WHERE archived = 0 AND (?2 IS NULL OR workspace_id = ?2))";
     let p: [&dyn rusqlite::ToSql; 2] = [&board_id, &workspace_id];
     let base = "FROM cards c JOIN lists l ON l.id = c.list_id";
@@ -122,7 +122,7 @@ pub fn get_analytics(db: State<'_, Db>, workspace_id: Option<i64>, board_id: Opt
     let by_list = if board_id.is_some() {
         buckets(
             &conn,
-            "SELECT l.id, l.name, l.color, {B} FROM lists l LEFT JOIN cards c ON c.list_id = l.id AND c.archived = 0 \
+            "SELECT l.id, l.name, l.color, {B} FROM lists l LEFT JOIN cards c ON c.list_id = l.id AND c.archived = 0 AND c.is_template = 0 \
              WHERE l.archived = 0 AND l.board_id = ?1 AND (?2 IS NULL OR 1) GROUP BY l.id ORDER BY l.position",
             scope,
             &p,

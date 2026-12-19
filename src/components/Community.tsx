@@ -9,7 +9,7 @@ import { ServerExtras } from "./ServerExtras";
 import { ServerPanel } from "./ServerPanel";
 import { TeamsPanel } from "./TeamsPanel";
 import { Avatar, Button, IconButton, Input, MenuItem, MenuSeparator, Popover, Select, Toggle } from "./ui";
-import { t as tr } from "../lib/i18n";
+import { t as tr, locale } from "../lib/i18n";
 
 const ROLES: [CommunityRole, string][] = [["owner", "Owner"], ["admin", "Admin"], ["member", "Member"], ["viewer", "Viewer"]];
 const RANK: Record<CommunityRole, number> = { owner: 3, admin: 2, member: 1, viewer: 0 };
@@ -24,7 +24,42 @@ export function communityTabRequest(t: Tab) {
 }
 
 function copy(text: string, notify: (m: string) => void, what = "Copied") {
-  navigator.clipboard.writeText(text).then(() => notify(what));
+  navigator.clipboard.writeText(text).then(
+    () => notify(tr(what)),
+    () => notify(tr("Couldn't copy to the clipboard")),
+  );
+}
+
+/** Opt-in: let devices on the local network reach in-app hosting (it listens on this computer only by default). */
+function LanToggle() {
+  const notify = useStore((s) => s.notify);
+  const [on, setOn] = useState<boolean | null>(null);
+  useEffect(() => {
+    api.getSettings().then((r) => setOn(r.hostLan === "1" || r.hostLan === "true")).catch(() => setOn(false));
+  }, []);
+  if (on === null) return null;
+  return (
+    <label className="mt-2 flex items-center gap-2 text-[12.5px]">
+      <Toggle
+        checked={on}
+        label={tr("Also allow devices on my local network")}
+        onChange={(v) => {
+          setOn(v);
+          api.setSetting("hostLan", v ? "1" : "0").then(
+            () => notify(tr("Saved. This takes effect the next time hosting starts.")),
+            (e) => {
+              setOn(!v);
+              notify(errMsg(e));
+            },
+          );
+        }}
+      />
+      <span>
+        {tr("Also allow devices on my local network")}
+        <span className="block text-[11px] text-subtle">{tr("Off: only peer-to-peer invite links work. Takes effect the next time hosting starts.")}</span>
+      </span>
+    </label>
+  );
 }
 
 export function CommunitySettings() {
@@ -154,6 +189,7 @@ function NotConnected() {
           </Button>
         </div>
         <p className="mt-2 text-[11.5px] text-subtle">Others can only sync while this app is open.</p>
+        <LanToggle />
       </Card>
       <Card>
         <Row
@@ -737,7 +773,7 @@ function Invites({ myRole }: { myRole: CommunityRole }) {
           key={i.id}
           lead={<Link2 size={15} className="shrink-0 text-muted" />}
           title={<span className="capitalize">{i.role} invite</span>}
-          meta={`${i.usesLeft} use${i.usesLeft === 1 ? "" : "s"} left · ${i.expiresAt ? `expires ${new Date(i.expiresAt).toLocaleString()}` : "never expires"}`}
+          meta={`${i.usesLeft} use${i.usesLeft === 1 ? "" : "s"} left · ${i.expiresAt ? `expires ${new Date(i.expiresAt).toLocaleString(locale())}` : "never expires"}`}
         >
           <IconButton
             icon={revoking === i.id ? Loader2 : Trash2}
@@ -890,6 +926,7 @@ function HostPanel() {
       actions={<Button size="sm" variant="ghost" onClick={() => setAdvanced(!advanced)}>{advanced ? "Hide addresses" : "Addresses"}</Button>}
     >
       <div className="py-3">
+        <div className="mb-2"><LanToggle /></div>
         {h.publicId ? (
           reach === null ? (
             <Notice icon={Loader2}>Checking that friends can reach you…</Notice>

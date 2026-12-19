@@ -36,6 +36,7 @@ const SETTINGS: &[&str] = &[
     "discordPublicKey", "discordBoard", "discordList", "smtpHost", "smtpPort", "smtpUser", "smtpPass", "smtpFrom", "digestHour",
 ];
 const SECRET_SETTINGS: &[&str] = &["smtpPass"];
+const DISCORD_SETTINGS: &[&str] = &["discordPublicKey", "discordBoard", "discordList"];
 
 pub fn settings_json(conn: &Connection) -> Value {
     let mut m = serde_json::Map::new();
@@ -250,6 +251,10 @@ pub fn route(ctx: &Ctx, conn: &Connection, req: &Request, method: &Method, seg: 
         (Method::Patch, ["api", "v1", "extras"]) => (|| {
             let u = admin(conn, req)?;
             let r: Value = serde_json::from_str(body).map_err(|_| err(400, "Invalid request"))?;
+            // The Discord bridge adds cards as the first owner, so only owners set it up.
+            if u.role != "owner" && DISCORD_SETTINGS.iter().any(|k| r.get(*k).is_some()) {
+                return Err(err(403, "Only owners can set up the Discord bridge"));
+            }
             save_settings(conn, &r).map_err(super::db)?;
             store::log(conn, &u, "changed server extras", "", "");
             Ok(ok(settings_json(conn)))
@@ -409,6 +414,9 @@ fn card_codes(text: &str) -> Vec<String> {
 fn github(conn: &Connection, req: &Request, secret: &str, body: &str) -> Result<Reply, Reply> {
     let hook = hook_by_secret(conn, secret).filter(|h| h.kind == "github").ok_or_else(|| err(404, "Unknown webhook"))?;
     // GitHub signs each delivery with the webhook secret (the last part of the URL).
+    // That's the same secret as in the URL, so the signature only proves the sender
+    // knows the URL. A separate signing secret would break every GitHub hook already
+    // set up (they were told to use this one), so it stays until hooks can be migrated.
     let sig = header(req, "X-Hub-Signature-256").unwrap_or_default();
     let want = format!("sha256={}", hex(&hmac_sha256(secret.as_bytes(), body.as_bytes())));
     if !same(sig.as_bytes(), want.as_bytes()) {
@@ -591,7 +599,8 @@ fn digest_for(conn: &Connection, user: &User) -> Option<String> {
     if !due.is_empty() {
         text.push_str("Your cards that are due:\n");
         for (_, title, d, board) in &due {
-            let when = if d[..10.min(d.len())] < *today { "overdue" } else if d.starts_with(&today) { "today" } else { "tomorrow" };
+            // A member's app sends this text: cut it by characters, never mid-character.
+            let when = if d.get(..10).unwrap_or(d) < today.as_str() { "overdue" } else if d.starts_with(&today) { "today" } else { "tomorrow" };
             text.push_str(&format!("  • {title} ({board}, {when})\n"));
         }
         text.push('\n');
@@ -625,7 +634,7 @@ pub fn digest_loop(ctx: std::sync::Arc<Ctx>) {
         if ctx.stopped.load(std::sync::atomic::Ordering::SeqCst) {
             return;
         }
-        let Ok(conn) = ctx.conn.lock() else { continue };
+        let conn = ctx.db();
         let Some(hour) = store::meta(&conn, "digestHour").and_then(|h| h.parse::<i64>().ok()) else { continue };
         if store::meta(&conn, "smtpHost").unwrap_or_default().is_empty() {
             continue;
@@ -673,6 +682,22 @@ mod tests {
     fn finds_card_codes() {
         assert_eq!(card_codes("Fix login (TS-1a2b3c4d) and ts-ABCDEF12"), vec!["1a2b3c4d", "abcdef12"]);
         assert!(card_codes("ts-12 is too short").is_empty());
+    }
+
+    #[test]
+    fn digest_survives_odd_dates() {
+        let dir = std::env::temp_dir().join(format!("tallystone-digest-{}", store::random_hex(4)));
+        let conn = store::open(&dir).unwrap();
+        let u = User { uid: "u1".into(), name: "U".into(), color: "sky".into(), role: "owner".into(), created_at: 0, last_seen: 0, avatar_rev: 0, bio: String::new(), status: "active".into() };
+        conn.execute("INSERT INTO boards (uid, name, created_by, created_at) VALUES ('b', 'B', 'u1', 0)", []).unwrap();
+        for (uid, due) in [("c1", "000000000é"), ("c2", "é"), ("c3", "2000-01-01")] {
+            let data = json!({ "title": uid, "dueDate": due, "memberUids": ["u1"] }).to_string();
+            conn.execute("INSERT INTO entities (kind, uid, board_uid, data, updated_at, rev) VALUES ('card', ?1, 'b', ?2, 0, 1)", params![uid, data]).unwrap();
+        }
+        let text = digest_for(&conn, &u).expect("a digest");
+        assert!(text.contains("c3 (B, overdue)"), "{text}");
+        drop(conn);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

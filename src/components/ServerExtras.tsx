@@ -43,7 +43,7 @@ function PersonalExtras() {
   useEffect(() => {
     api.communityExtra("GET", "/api/v1/me").then((r: { email: string }) => setEmail(r.email ?? ""));
   }, []);
-  const copy = (text: string, what: string) => navigator.clipboard.writeText(text).then(() => s.notify(what));
+  const copy = (text: string, what: string) => navigator.clipboard.writeText(text).then(() => s.notify(what), () => s.notify("Couldn't copy to the clipboard"));
   return (
     <Card title={tr("Your extras")} description="Personal links for you. They work because this community's server has a public web address.">
       <Row icon={CalendarDays} title="Calendar feed" desc="Due dates from shared boards in Google Calendar, Outlook or Apple Calendar. Making a new link turns off the old one.">
@@ -141,7 +141,7 @@ function Integrations() {
     api.communityExtra<typeof discord>("GET", "/api/v1/extras").then((r) => setDiscord({ discordPublicKey: r.discordPublicKey, discordBoard: r.discordBoard, discordList: r.discordList }));
   }, []);
   const boardName = (uid: string) => boards.find((b) => b.uid === uid)?.name ?? "a removed board";
-  const copy = (text: string) => navigator.clipboard.writeText(text).then(() => s.notify("Copied"));
+  const copy = (text: string) => navigator.clipboard.writeText(text).then(() => s.notify("Copied"), () => s.notify("Couldn't copy to the clipboard"));
   return (
     <Card title={tr("Integrations")} description="Let other tools add cards to shared boards. Only admins see this.">
       <Row icon={Webhook} title="Webhooks and GitHub" desc="Incoming webhooks add a card for every message. GitHub links pull requests to cards by their code and moves them when merged." stack>

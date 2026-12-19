@@ -8,7 +8,7 @@ import { useStore } from "../../lib/store";
 import { cn, formatSize, timeAgo } from "../../lib/utils";
 import { Button, IconButton, Kbd, Select, Toggle } from "../ui";
 import { BoolSetting, Card, NumberSetting, Page, Row, Segmented } from "./kit";
-import { language, LANGUAGES, setLanguage, t as tr } from "../../lib/i18n";
+import { language, LANGUAGES, setLanguage, t as tr, tf } from "../../lib/i18n";
 
 export function BehaviorPage() {
   return (
@@ -284,7 +284,7 @@ export function DataPage() {
       <Card
         title={tr("Backups")}
         description="Point-in-time copies of your data."
-        actions={<Button size="sm" variant="primary" icon={Database} className="press" onClick={async () => { const n = await s.run(() => api.createBackup()); if (n) s.notify(`Backup created: ${n}`); load(); }}>Back up now</Button>}
+        actions={<Button size="sm" variant="primary" icon={Database} className="press" onClick={async () => { const n = await s.run(() => api.createBackup()); if (n) s.notify(tf("Backup created: {name}", { name: n })); load(); }}>Back up now</Button>}
       >
         <Row title="Daily automatic backup" desc="Made at startup once a day. The latest 7 are kept.">
           <Toggle checked={auto} onChange={async (v) => { setAuto(v); await s.run(() => api.setSetting("autoBackup", String(v))); }} />
@@ -301,22 +301,36 @@ export function DataPage() {
                   variant="ghost"
                   onClick={() =>
                     s.ask({
-                      title: "Restore backup",
-                      message: `All current data will be replaced with "${b.name}". A safety backup of the current data is made first.`,
-                      action: "Restore",
+                      title: tr("Restore backup"),
+                      message: tf("All current data will be replaced with \"{name}\". A safety backup of the current data is made first.", { name: b.name }),
+                      action: tr("Restore"),
+                      always: true,
                       onConfirm: async () => {
-                        const ok = await s.run(() => api.restoreBackup(b.name).then(() => true));
+                        const ok = await s.runOk(() => api.restoreBackup(b.name));
                         if (ok) {
-                          s.notify("Backup restored");
+                          s.notify(tr("Backup restored"));
                           await afterRestore();
                         }
                       },
                     })
                   }
                 >
-                  Restore
+                  {tr("Restore")}
                 </Button>
-                <IconButton icon={X} label="Delete backup" size={13} className="h-7 w-7 opacity-0 group-hover:opacity-100" onClick={async () => { await s.run(() => api.deleteBackup(b.name)); load(); }} />
+                <IconButton
+                  icon={X}
+                  label={tr("Delete backup")}
+                  size={13}
+                  className="h-7 w-7 opacity-0 group-focus-within:opacity-100 group-hover:opacity-100"
+                  onClick={() =>
+                    s.ask({
+                      title: tr("Delete backup"),
+                      message: tf("\"{name}\" will be permanently deleted.", { name: b.name }),
+                      action: tr("Delete"),
+                      onConfirm: async () => { await s.run(() => api.deleteBackup(b.name)); load(); },
+                    })
+                  }
+                />
               </div>
             ))}
           </div>
@@ -329,7 +343,7 @@ export function DataPage() {
             icon={Download}
             onClick={async () => {
               const path = await saveDialog({ defaultPath: "tallystone-export.json", filters: [{ name: "JSON", extensions: ["json"] }] });
-              if (path && (await s.run(() => api.exportAll(path).then(() => true)))) s.notify(`Exported to ${path}`);
+              if (path && (await s.run(() => api.exportAll(path).then(() => true)))) s.notify(tf("Exported to {path}", { path }));
             }}
           >
             Export
@@ -343,14 +357,16 @@ export function DataPage() {
               const path = await openDialog({ multiple: false, directory: false, filters: [{ name: "JSON", extensions: ["json"] }] });
               if (!path || Array.isArray(path)) return;
               s.ask({
-                title: "Replace all data",
-                message: "Everything in the app will be replaced with the contents of this file. A backup of the current data is made first.",
-                action: "Import and replace",
+                title: tr("Replace all data"),
+                message: tr("Everything in the app will be replaced with the contents of this file. A backup of the current data is made first."),
+                action: tr("Import and replace"),
+                always: true,
                 onConfirm: async () => {
-                  const ok = await s.run(() => api.importAll(path).then(() => true));
-                  if (ok) {
-                    s.notify("Import complete");
+                  const res = await s.run(() => api.importAll(path));
+                  if (res) {
                     await afterRestore();
+                    // Imported webhooks/automations stay off until you review them: say so.
+                    s.notify(res.notice ? `${tr("Import complete")}. ${res.notice}` : tr("Import complete"));
                   }
                 },
               });

@@ -28,6 +28,7 @@ tauri-plugin-updater = "2"
 tauri-plugin-process = "2"
 sha2 = "0.10"
 base64 = "0.22"
+getrandom = "0.3"
 
 [profile.release]
 # No link-time optimization: it doubled the build time to save about 2% in size.

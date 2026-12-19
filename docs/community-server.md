@@ -84,6 +84,12 @@ docker compose logs tallystone   # copy the owner invite link
 
 Edit `docker-compose.yml` to set the community name and public URL. Data is kept in the `tallystone-data` volume.
 
+The container runs as an ordinary user (uid 10001), not root. A volume made by an older image belongs to root; hand it over once before starting the new image:
+
+```sh
+docker run --rm -u 0 -v tallystone-data:/data --entrypoint chown tallystone-server -R 10001:10001 /data
+```
+
 > The Dockerfile and compose file are provided as a starting point and were not tested as part of this release.
 
 ## Server owner panel
@@ -92,10 +98,10 @@ The person who joins with the first (owner) invite becomes the community's **own
 
 - **Server**: rename the community, see the version and update status, **Check now** for updates, turn automatic updates on or off, and **Restart** the server.
 - **Connections** (standalone server only): turn `tallystone://` links on or off, change the port, set a public address, and turn the public-IP lookup on or off. These apply after a restart, and the panel offers one.
-- **Backups**: the server makes a copy of the whole community once a day and keeps the last 7 (change the number, or turn daily backups off). **Back up now** makes one by hand; those are never deleted automatically. Each backup can be downloaded to your computer, restored or deleted. Restoring first saves the current state as a new backup, so you can undo it.
+- **Backups**: the server makes a copy of the whole community once a day and keeps the last 7 (change the number, or turn daily backups off). **Back up now** makes one by hand; those are never deleted automatically. Each backup can be downloaded to your computer, restored or deleted. Restoring first saves the current state as a new backup, so you can undo it. Restoring brings back boards and their contents; who can sign in stays as it is now. Members, bans, invites, phone sign-ins, API keys and webhooks are kept from the live server, so a restore never brings back someone you banned or removed, or a key or webhook you revoked, and nobody is signed out.
 - **Data**: counts of members, shared boards, cards, comments and invites; how much space the database, attachments and backups take; **Compact** to reclaim free space; the data folder's location; and **Export everything** as one JSON file (members, boards, lists, cards and comments, without access tokens).
 
-Backups are plain SQLite files in the `backups` folder inside the data folder, named `community-<date>-<time>.db`. To move a community to another computer, stop the server and copy its whole data folder. Backups don't contain shared files or the email password (that's in `smtp.secret` in the data folder).
+Backups are plain SQLite files in the `backups` folder inside the data folder, named `community-<date>-<time>.db`. To move a community to another computer, stop the server and copy its whole data folder. Backups don't contain shared files, the email password (that's in `smtp.secret` in the data folder) or the first owner invite (in `owner-invite.secret` until someone uses it).
 
 **Storage limit.** The database and shared files can use up to 20 GB, and one member's files up to a quarter of that. The owner can change the limit in **Settings → Community → Server**.
 
@@ -103,7 +109,7 @@ Changes made from the panel are written to the moderation log.
 
 ## HTTPS
 
-The server speaks plain HTTP. When it's reachable from the internet, put it behind a reverse proxy that adds HTTPS, and set `TALLYSTONE_PUBLIC_URL` to the HTTPS address. Example with [Caddy](https://caddyserver.com):
+The server speaks plain HTTP. When it's reachable from the internet, put it behind a reverse proxy that adds HTTPS, and set `TALLYSTONE_PUBLIC_URL` to the HTTPS address. Over plain HTTP, invite codes, sign-in tokens and API keys can be read by anyone on the network path, so the standalone server prints a warning when it listens beyond this computer without an `https://` public address. `tallystone://` links are always encrypted; when they're on, the server doesn't hand out `http://<public IP>` join links (the tray menu's **Copy web link** still makes one if you ask). Example with [Caddy](https://caddyserver.com):
 
 ```
 boards.example.com {
@@ -154,7 +160,7 @@ These work when your server can be reached from the internet at a web address. S
 - **Phone page**: `/m` is a small web page for viewing shared boards, ticking cards off and adding cards. The link from the app signs in as you (the token is in the `#` part of the address, which browsers never send to servers).
 - **Incoming webhooks**: `POST` JSON like `{"title": "…", "description": "…"}` (or Slack/Discord-style `{"text": "…"}`) to the hook's URL to add a card.
 - **GitHub pull requests**: add the URL as a repository webhook (content type `application/json`, the secret shown when you create it, *Pull requests* events). Put a card's code (for example `TS-1a2b3c4d`, shown on each shared card) in a pull request's title, description or branch. Opening and merging the pull request comments on the card, and merging moves it to the list you picked.
-- **Discord**: set your Discord application's *Interactions Endpoint URL* to `https://your-domain/discord`, paste its public key in the app, and use **Add /tally command** once (the bot token is sent straight to Discord and not stored). Members get `/tally add` and `/tally list`.
+- **Discord** (owners only, since its cards are added as the first owner): set your Discord application's *Interactions Endpoint URL* to `https://your-domain/discord`, paste its public key in the app, and use **Add /tally command** once (the bot token is sent straight to Discord and not stored). Members get `/tally add` and `/tally list`.
 - **Email digest**: enter your mail provider's SMTP settings and pick an hour (UTC). Members who add an email address get a daily summary of cards assigned to them that are due. Port 465 uses TLS, port 25 plain SMTP (for local relays), anything else STARTTLS. The SMTP password is stored in the server's database and never sent back to apps.
 - **Crash reports**: members can turn on crash reports in the app; crashes are sent to this server and admins can read them in Settings → Community.
 
@@ -162,7 +168,7 @@ These work when your server can be reached from the internet at a web address. S
 
 Scripts and other programs can read the community's shared boards, and add and change cards, through a small REST API. It belongs to your server: keys made on one server don't work on another.
 
-**Make a key.** The owner opens **Settings → Community → Server → API**, names the key after what will use it, and picks *Read only* or *Read and write*. The key is shown once, so copy it then. The same section shows the API's address and a short guide, and lists every key with when it was last used. Revoking a key stops it at once. Making and revoking keys is written to the moderation log.
+**Make a key.** Only owners can make, list and revoke keys. An owner opens **Settings → Community → Server → API**, names the key after what will use it, and picks *Read only* or *Read and write*. The key is shown once, so copy it then. The same section shows the API's address and a short guide, and lists every key with when it was last used. Revoking a key stops it at once. A key only works while the owner who made it is still an owner: it stops when they're made an admin or member, and their keys are deleted when they leave, are removed or are banned. Making and revoking keys is written to the moderation log.
 
 **What a key can do.** It can see every shared board, including restricted ones. A write key can also add, change and delete cards and add comments. Changes reach members right away, and the community's activity list shows them under the key's name. A key can't see or change members' accounts, invites, settings or the server itself, and it can't be used to sign in to the app. Each key can make 240 requests a minute.
 
@@ -246,7 +252,9 @@ $boards = (Invoke-RestMethod "$api/boards" -Headers $auth).boards
 - Invite links are random, expire (default 3 days), and have a limited number of uses. Revoke unused ones under **Invite people**.
 - Access tokens are random and stored hashed on the server. Removing a member revokes their access immediately.
 - The server keeps its own daily backups (see [Server owner panel](#server-owner-panel)). Copy one somewhere else from time to time, too. Every member also keeps a full local copy of each shared board.
-- Automatic updates are verified with a signature before they're installed; an update that fails the check is ignored.
+- Automatic updates are verified with a signature before they're installed; an update that fails the check is ignored. The signature must be for this platform's file and newer than the one the installed update had, so an old signed build can't be passed off as a new release.
+- Limits keep one client from tying up the server: 1024 open connections, 8 instant-sync connections per member, 64 streams per peer-to-peer connection and 20,000 changes per sync request.
+- Shared files are only served to members who can open a board that uses them (admins see all). Database errors are logged on the server, not sent to apps.
 
 ## App protocol
 

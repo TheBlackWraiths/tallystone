@@ -133,6 +133,7 @@ export function InlineEdit({
         e.stopPropagation();
         if (e.key === "Enter") commit();
         if (e.key === "Escape") {
+          e.preventDefault();
           setDraft(value);
           setEditing(false);
           onCancel?.();
@@ -143,12 +144,64 @@ export function InlineEdit({
   );
 }
 
+// ---------- Escape layers ----------
+
+interface Layer { kind: "dialog" | "float"; skipInputs: boolean; onEscape: () => void }
+const layers: Layer[] = [];
+
+const editable = (t: EventTarget | null) => {
+  const el = t as HTMLElement | null;
+  return !!el && (el.tagName === "INPUT" || el.tagName === "TEXTAREA" || el.tagName === "SELECT" || el.isContentEditable);
+};
+
+/**
+ * Escape closes only the top-most open layer: a picker or popover inside a
+ * dialog closes on its own, leaving the dialog (and what you typed) alone.
+ * Floating layers take Escape first; dialogs only when nothing inside handled it.
+ */
+export function useEscapeLayer(active: boolean, onEscape: () => void, kind: "dialog" | "float" = "dialog", skipInputs = false) {
+  const cb = useRef(onEscape);
+  cb.current = onEscape;
+  useEffect(() => {
+    if (!active) return;
+    const layer: Layer = { kind, skipInputs, onEscape: () => cb.current() };
+    layers.push(layer);
+    return () => {
+      const i = layers.indexOf(layer);
+      if (i >= 0) layers.splice(i, 1);
+    };
+  }, [active]);
+}
+
+/** True while any dialog, popover or picker is open. */
+export const anyLayerOpen = () => layers.length > 0 || !!document.querySelector("[role=dialog], [aria-modal=true]");
+
+window.addEventListener(
+  "keydown",
+  (e) => {
+    const top = layers[layers.length - 1];
+    if (e.key !== "Escape" || !top) return;
+    if (top.kind === "float") {
+      e.stopPropagation();
+      e.preventDefault();
+      top.onEscape();
+      return;
+    }
+    if (top.skipInputs && editable(e.target)) return;
+    // Let fields inside the dialog handle Escape first (cancel an edit): they mark it handled with preventDefault.
+    window.setTimeout(() => {
+      if (!e.defaultPrevented && layers[layers.length - 1] === top) top.onEscape();
+    }, 0);
+  },
+  true,
+);
+
 // ---------- Modal ----------
 
 const FOCUSABLE = "a[href], button:not([disabled]), input:not([disabled]), textarea:not([disabled]), select:not([disabled]), [tabindex]:not([tabindex='-1'])";
 
 /** Keep keyboard focus inside a dialog while it's open, and give it back afterwards. */
-export function useFocusTrap(ref: React.RefObject<HTMLElement | null>, active: boolean) {
+export function useFocusTrap(ref: React.RefObject<HTMLElement | null>, active: boolean, focusContainer = false) {
   useEffect(() => {
     if (!active) return;
     const before = document.activeElement as HTMLElement | null;
@@ -156,6 +209,7 @@ export function useFocusTrap(ref: React.RefObject<HTMLElement | null>, active: b
     // Focus the first field (or the dialog) unless something inside already has focus.
     const t = window.setTimeout(() => {
       if (!el || el.contains(document.activeElement)) return;
+      if (focusContainer) return el.focus({ preventScroll: true });
       const first = el.querySelector<HTMLElement>("input:not([disabled]), textarea:not([disabled]), select:not([disabled])") ?? el.querySelector<HTMLElement>(FOCUSABLE);
       (first ?? el).focus({ preventScroll: true });
     }, 0);
@@ -197,17 +251,7 @@ export function Modal({
   footer?: ReactNode;
 }) {
   const box = useRef<HTMLDivElement>(null);
-  useEffect(() => {
-    if (!open) return;
-    const h = (e: KeyboardEvent) => {
-      if (e.key === "Escape") {
-        e.stopPropagation();
-        onClose();
-      }
-    };
-    window.addEventListener("keydown", h, true);
-    return () => window.removeEventListener("keydown", h, true);
-  }, [open, onClose]);
+  useEscapeLayer(open, onClose);
   useFocusTrap(box, open);
   if (!open) return null;
   // Drawn at the top of the window: an animated or scrolling container around
@@ -291,23 +335,16 @@ export function Popover({
     if (!open) return;
     const inside = (t: EventTarget | null) => !!t && (ref.current?.contains(t as Node) || panel.current?.contains(t as Node));
     const down = (e: MouseEvent) => !inside(e.target) && setOpen(false);
-    const key = (e: KeyboardEvent) => {
-      if (e.key === "Escape") {
-        e.stopPropagation();
-        setOpen(false);
-      }
-    };
     // Scrolling the page underneath would leave the panel floating in place.
     const scroll = (e: Event) => !inside(e.target) && setOpen(false);
     document.addEventListener("mousedown", down);
-    window.addEventListener("keydown", key, true);
     window.addEventListener("scroll", scroll, true);
     return () => {
       document.removeEventListener("mousedown", down);
-      window.removeEventListener("keydown", key, true);
       window.removeEventListener("scroll", scroll, true);
     };
   });
+  useEscapeLayer(open, () => setOpen(false), "float");
   const close = () => setOpen(false);
   return (
     <div className={cn("relative", className)} ref={ref}>
@@ -348,9 +385,10 @@ export function MenuItem({
 }) {
   return (
     <button
+      type="button"
       onClick={onClick}
       className={cn(
-        "flex h-8 w-full items-center gap-2 rounded-md px-2 text-left text-[13px] transition-colors",
+        "flex h-8 w-full items-center gap-2 rounded-md px-2 text-left text-[13px] transition-colors outline-none focus-visible:bg-hover",
         danger ? "text-rose-300 light:text-rose-700 hover:bg-rose-500/10" : "text-fg hover:bg-hover",
         active && "bg-hover",
       )}
@@ -403,23 +441,16 @@ export function ContextMenuHost() {
   useEffect(() => {
     if (!menu) return;
     const down = (e: MouseEvent) => !ref.current?.contains(e.target as Node) && close();
-    const key = (e: KeyboardEvent) => {
-      if (e.key === "Escape") {
-        e.stopPropagation();
-        close();
-      }
-    };
     document.addEventListener("mousedown", down);
-    window.addEventListener("keydown", key, true);
     window.addEventListener("blur", close);
     window.addEventListener("resize", close);
     return () => {
       document.removeEventListener("mousedown", down);
-      window.removeEventListener("keydown", key, true);
       window.removeEventListener("blur", close);
       window.removeEventListener("resize", close);
     };
   }, [menu, close]);
+  useEscapeLayer(!!menu, close, "float");
   if (!menu) return null;
   return (
     <div
@@ -536,13 +567,27 @@ export function Field({ label, hint, children }: { label: string; hint?: ReactNo
 
 export function Tabs<T extends string>({ value, onChange, items, className }: { value: T; onChange: (v: T) => void; items: { id: T; label: string; icon?: LucideIcon }[]; className?: string }) {
   return (
-    <div className={cn("flex items-center gap-0.5 rounded-lg border border-line bg-app p-0.5", className)}>
+    <div role="tablist" className={cn("flex items-center gap-0.5 rounded-lg border border-line bg-app p-0.5", className)}>
       {items.map((it) => (
         <button
           key={it.id}
+          type="button"
+          role="tab"
+          aria-selected={value === it.id}
+          tabIndex={value === it.id ? 0 : -1}
           onClick={() => onChange(it.id)}
+          onKeyDown={(e) => {
+            // Arrow keys move between tabs, like other tab strips.
+            if (e.key !== "ArrowRight" && e.key !== "ArrowLeft") return;
+            e.preventDefault();
+            const i = items.findIndex((x) => x.id === value);
+            const next = items[(i + (e.key === "ArrowRight" ? 1 : -1) + items.length) % items.length];
+            onChange(next.id);
+            const btns = e.currentTarget.parentElement?.querySelectorAll<HTMLButtonElement>("[role=tab]");
+            btns?.[items.indexOf(next)]?.focus();
+          }}
           className={cn(
-            "inline-flex h-7 items-center gap-1.5 rounded-md px-2.5 text-[12.5px] transition-colors",
+            "inline-flex h-7 items-center gap-1.5 rounded-md px-2.5 text-[12.5px] transition-colors outline-none focus-visible:ring-2 focus-visible:ring-line-strong",
             value === it.id ? "bg-card text-fg shadow-sm shadow-black/10 ring-1 ring-line-strong" : "text-muted hover:text-fg",
           )}
         >

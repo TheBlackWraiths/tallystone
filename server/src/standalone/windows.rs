@@ -373,6 +373,9 @@ pub fn run_tray() -> ! {
             };
             if web {
                 msg.push_str(&format!("\n\nThis web link only works if port {port} is forwarded to this computer on your router."));
+                if l.web_needs_forwarding {
+                    msg.push_str(" It isn't encrypted (plain HTTP), so prefer the regular invite link.");
+                }
             }
             info(&msg);
         } else if &e.id == details_id {

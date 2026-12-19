@@ -7,7 +7,7 @@ import { useCanEdit, useStore } from "../../lib/store";
 import { cn, swatch, SWATCH_NAMES } from "../../lib/utils";
 import { Button, Field, IconButton, InlineEdit, Input, MenuItem, Modal, Popover, Toggle, useContextMenu, type CtxItem } from "../ui";
 import { SortableCard } from "./CardItem";
-import { t as tr } from "../../lib/i18n";
+import { t as tr, tf } from "../../lib/i18n";
 
 interface Props {
   list: List;
@@ -19,12 +19,14 @@ interface Props {
 }
 
 export function ListColumn({ list, cards, labels, lists, index, totalInList }: Props) {
-  const s = useStore();
+  const s = useStore.getState();
+  const width = useStore((x) => x.board?.board.listWidth ?? 272);
+  const composing = useStore((x) => x.composeListId === list.id);
+  const newCardPosition = useStore((x) => x.settings.newCardPosition);
   const ctx = useContextMenu((c) => c.open);
   const [renaming, setRenaming] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const canEdit = useCanEdit();
-  const width = s.board?.board.listWidth ?? 272;
   const { setNodeRef, attributes, listeners, transform, transition, isDragging } = useSortable({
     id: `l${list.id}`,
     data: { type: "list", list },
@@ -35,7 +37,6 @@ export function ListColumn({ list, cards, labels, lists, index, totalInList }: P
     await s.run(fn);
     s.reloadBoard();
   };
-  const composing = s.composeListId === list.id;
 
   const move = async (dir: -1 | 1) => {
     await s.run(() => api.moveList(list.id, index + dir));
@@ -43,9 +44,9 @@ export function ListColumn({ list, cards, labels, lists, index, totalInList }: P
   };
   const remove = () =>
     s.ask({
-      title: "Delete list",
-      message: `"${list.name}" and its ${totalInList} card${totalInList === 1 ? "" : "s"} will be permanently deleted.`,
-      action: "Delete list",
+      title: tr("Delete list"),
+      message: tf(totalInList === 1 ? "\"{name}\" and its {n} card will be permanently deleted." : "\"{name}\" and its {n} cards will be permanently deleted.", { name: list.name, n: totalInList }),
+      action: tr("Delete list"),
       onConfirm: async () => {
         await s.run(() => api.deleteList(list.id));
         s.reloadBoard();
@@ -54,24 +55,26 @@ export function ListColumn({ list, cards, labels, lists, index, totalInList }: P
 
   const sorts: [string, string][] = [["priority", "Priority"], ["due", "Due date"], ["title", "Title"], ["created", "Newest first"], ["oldest", "Oldest first"]];
   const others = lists.filter((l) => l.id !== list.id);
+  /** Every card in this list (including filtered-out ones), so sorting and moving can be undone. */
+  const listCardIds = () => (useStore.getState().board?.cards ?? []).filter((c) => c.listId === list.id).map((c) => c.id);
   const menu: CtxItem[] = !canEdit
     ? []
     : [
-        { label: "Add card", icon: Plus, onClick: () => s.set({ composeListId: list.id }) },
-        { label: "Rename", icon: Pencil, onClick: () => setRenaming(true) },
-        { label: "List settings…", icon: Settings2, onClick: () => setSettingsOpen(true), hint: list.wipLimit ? `WIP ${list.wipLimit}` : undefined },
-        ...(index > 0 ? [{ label: "Move left", icon: ArrowLeft, onClick: () => move(-1) }] : []),
-        ...(index < lists.length - 1 ? [{ label: "Move right", icon: ArrowRight, onClick: () => move(1) }] : []),
-        { heading: "Sort cards by" },
-        ...sorts.map(([by, label]) => ({ label, icon: ArrowDownUp, onClick: () => after(() => api.sortList(list.id, by)) })),
+        { label: tr("Add card"), icon: Plus, onClick: () => s.set({ composeListId: list.id }) },
+        { label: tr("Rename"), icon: Pencil, onClick: () => setRenaming(true) },
+        { label: tr("List settings…"), icon: Settings2, onClick: () => setSettingsOpen(true), hint: list.wipLimit ? `WIP ${list.wipLimit}` : undefined },
+        ...(index > 0 ? [{ label: tr("Move left"), icon: ArrowLeft, onClick: () => move(-1) }] : []),
+        ...(index < lists.length - 1 ? [{ label: tr("Move right"), icon: ArrowRight, onClick: () => move(1) }] : []),
+        { heading: tr("Sort cards by") },
+        ...sorts.map(([by, label]) => ({ label: tr(label), icon: ArrowDownUp, onClick: () => void s.changeCards(tr("Sort list"), listCardIds(), () => api.sortList(list.id, by)) })),
         ...(others.length && totalInList
-          ? ([{ heading: "Move all cards to" }] as CtxItem[]).concat(
-              others.map((o) => ({ label: o.name, icon: ArrowRight, onClick: () => after(() => api.moveAllCards(list.id, o.id)) })),
+          ? ([{ heading: tr("Move all cards to") }] as CtxItem[]).concat(
+              others.map((o) => ({ label: o.name, icon: ArrowRight, onClick: () => void s.changeCards(tr("Move all cards"), listCardIds(), () => api.moveAllCards(list.id, o.id)) })),
             )
           : []),
         { separator: true },
-        { label: "Archive list", icon: Archive, onClick: () => after(() => api.archiveList(list.id, true)) },
-        { label: "Delete list", icon: Trash2, danger: true, onClick: remove },
+        { label: tr("Archive list"), icon: Archive, onClick: () => after(() => api.archiveList(list.id, true)) },
+        { label: tr("Delete list"), icon: Trash2, danger: true, onClick: remove },
       ];
 
   return (
@@ -88,7 +91,7 @@ export function ListColumn({ list, cards, labels, lists, index, totalInList }: P
         onDoubleClick={() => canEdit && setRenaming(true)}
       >
         {list.color && <span className={cn("h-2 w-2 shrink-0 rounded-full", swatch(list.color))} />}
-        {list.isDone && <CheckCheck size={14} className="shrink-0 text-emerald-300/80 light:text-emerald-700" aria-label="Done list" />}
+        {list.isDone && <CheckCheck size={14} className="shrink-0 text-emerald-300/80 light:text-emerald-700" aria-label={tr("Done list")} />}
         <div className="min-w-0 flex-1">
           {renaming ? (
             <InlineEdit
@@ -108,7 +111,7 @@ export function ListColumn({ list, cards, labels, lists, index, totalInList }: P
         </div>
         <span
           className={cn("px-1 text-xs tabular-nums", overLimit ? "font-semibold text-rose-300 light:text-rose-700" : "text-subtle")}
-          title={list.wipLimit ? `WIP limit ${list.wipLimit}` : undefined}
+          title={list.wipLimit ? tf("WIP limit {n}", { n: list.wipLimit }) : undefined}
         >
           {cards.length !== totalInList ? `${cards.length}/${totalInList}` : totalInList}
           {list.wipLimit > 0 && ` / ${list.wipLimit}`}
@@ -126,7 +129,7 @@ export function ListColumn({ list, cards, labels, lists, index, totalInList }: P
       </div>
 
       <div className="flex min-h-2 flex-1 flex-col gap-2 overflow-y-auto px-2 pb-2">
-        {composing && s.settings.newCardPosition === "top" && <Composer listId={list.id} top />}
+        {composing && newCardPosition === "top" && <Composer listId={list.id} top />}
         <SortableContext items={cards.map((c) => `c${c.id}`)} strategy={verticalListSortingStrategy}>
           {cards.map((c) => (
             <SortableCard key={c.id} card={c} labels={labels} lists={lists} disabled={!canEdit} />
@@ -137,7 +140,7 @@ export function ListColumn({ list, cards, labels, lists, index, totalInList }: P
             {totalInList > 0 ? tr("No cards match the filters") : tr("Drop cards here")}
           </div>
         )}
-        {composing && s.settings.newCardPosition === "bottom" && <Composer listId={list.id} />}
+        {composing && newCardPosition === "bottom" && <Composer listId={list.id} />}
       </div>
 
       {settingsOpen && <ListSettings list={list} onClose={() => setSettingsOpen(false)} />}
@@ -178,7 +181,8 @@ function Composer({ listId, top }: { listId: number; top?: boolean }) {
         ref={ref}
         value={title}
         rows={2}
-        placeholder="Card title…"
+        placeholder={tr("Card title…")}
+        aria-label={tr("Card title…")}
         onChange={(e) => setTitle(e.target.value)}
         onKeyDown={(e) => {
           e.stopPropagation();
@@ -217,9 +221,9 @@ function TemplateMenu({ listId, top }: { listId: number; top?: boolean }) {
     >
       {(closeP) => (
         <div className="p-1" onMouseDown={(e) => e.preventDefault()}>
-          <div className="px-2 pb-1 pt-1.5 text-[11px] font-semibold uppercase tracking-wide text-subtle">Templates</div>
+          <div className="px-2 pb-1 pt-1.5 text-[11px] font-semibold uppercase tracking-wide text-subtle">{tr("Templates")}</div>
           {templates.length === 0 && (
-            <p className="px-2 pb-2 text-xs text-muted">No templates yet. Open a card and choose “Make template”.</p>
+            <p className="px-2 pb-2 text-xs text-muted">{tr("No templates yet. Open a card and choose “Make template”.")}</p>
           )}
           {templates.map((t) => (
             <MenuItem
@@ -275,7 +279,8 @@ export function AddListColumn({ boardId }: { boardId: number }) {
       <input
         autoFocus
         value={name}
-        placeholder="List name…"
+        placeholder={tr("List name…")}
+        aria-label={tr("List name…")}
         onChange={(e) => setName(e.target.value)}
         onKeyDown={(e) => {
           e.stopPropagation();
@@ -302,7 +307,7 @@ function ListSettings({ list, onClose }: { list: List; onClose: () => void }) {
   const [isDone, setIsDone] = useState(list.isDone);
   const save = async () => {
     const n = wip.trim() ? Number(wip) : 0;
-    if (!Number.isInteger(n) || n < 0) return s.notify("WIP limit must be a whole number");
+    if (!Number.isInteger(n) || n < 0) return s.notify(tr("WIP limit must be a whole number"));
     await s.run(() => api.updateList(list.id, n, color, isDone));
     await s.reloadBoard();
     onClose();
@@ -311,7 +316,7 @@ function ListSettings({ list, onClose }: { list: List; onClose: () => void }) {
     <Modal
       open
       onClose={onClose}
-      title={`List settings · ${list.name}`}
+      title={`${tr("List settings")} · ${list.name}`}
       footer={
         <>
           <Button variant="ghost" onClick={onClose}>{tr("Cancel")}</Button>

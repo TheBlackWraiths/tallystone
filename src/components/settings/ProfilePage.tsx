@@ -101,7 +101,7 @@ function MyProfile() {
             }}
           >
             <Avatar key={avatar} name={name || "?"} color={color} src={avatar || undefined} size={96} className="anim-pop ring-4" />
-            <span className="absolute inset-0 flex items-center justify-center rounded-full bg-black/50 text-white opacity-0 transition-opacity group-hover:opacity-100">
+            <span className="absolute inset-0 flex items-center justify-center rounded-full bg-black/50 text-white opacity-0 transition-opacity group-focus-within:opacity-100 group-hover:opacity-100">
               <Camera size={20} />
             </span>
           </button>
@@ -232,12 +232,12 @@ function LocalProfiles() {
             </div>
             {m.id !== s.currentMemberId && (
               <>
-                <IconButton icon={Pencil} label={tr("Edit profile")} size={13} className="h-7 w-7 opacity-0 group-hover:opacity-100" onClick={() => start(m)} />
+                <IconButton icon={Pencil} label={tr("Edit profile")} size={13} className="h-7 w-7 opacity-0 group-focus-within:opacity-100 group-hover:opacity-100" onClick={() => start(m)} />
                 <IconButton
                   icon={Trash2}
                   label="Delete profile"
                   size={13}
-                  className="h-7 w-7 opacity-0 group-hover:opacity-100"
+                  className="h-7 w-7 opacity-0 group-focus-within:opacity-100 group-hover:opacity-100"
                   onClick={() =>
                     s.ask({
                       title: "Delete profile",

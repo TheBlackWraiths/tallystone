@@ -101,6 +101,7 @@ export function HomeView() {
                           title: "Delete board",
                           message: `"${b.name}" and all of its lists and cards will be permanently deleted.`,
                           action: "Delete board",
+                          always: true,
                           onConfirm: async () => {
                             await s.run(() => api.deleteBoard(b.id));
                             s.refreshNav();
@@ -156,6 +157,7 @@ export function HomeView() {
                         title: "Delete board",
                         message: `"${b.name}" and all of its lists and cards will be permanently deleted.`,
                         action: "Delete board",
+                        always: true,
                         onConfirm: async () => {
                           await s.run(() => api.deleteBoard(b.id));
                           s.refreshNav();
@@ -434,7 +436,8 @@ export function ShortcutsModal() {
 }
 
 export function ConfirmDialog() {
-  const { confirm, set, run } = useStore();
+  const confirm = useStore((s) => s.confirm);
+  const { set, run } = useStore.getState();
   const [busy, setBusy] = useState(false);
   if (!confirm) return null;
   const close = () => set({ confirm: null });
@@ -442,16 +445,16 @@ export function ConfirmDialog() {
     <Modal
       open
       onClose={close}
-      title={confirm.title}
+      title={tr(confirm.title)}
       width="max-w-sm"
       footer={
         <>
-          <Button variant="ghost" onClick={close}>
-            Cancel
+          {/* Cancel has focus, so pressing Enter by accident doesn't delete anything. */}
+          <Button variant="ghost" autoFocus onClick={close}>
+            {tr("Cancel")}
           </Button>
           <Button
             variant="danger"
-            autoFocus
             disabled={busy}
             onClick={async () => {
               setBusy(true);
@@ -460,12 +463,12 @@ export function ConfirmDialog() {
               close();
             }}
           >
-            {confirm.action}
+            {tr(confirm.action)}
           </Button>
         </>
       }
     >
-      <p className="px-5 py-4 text-[13px] leading-5 text-muted">{confirm.message}</p>
+      <p className="px-5 py-4 text-[13px] leading-5 text-muted">{tr(confirm.message)}</p>
     </Modal>
   );
 }

@@ -22,9 +22,14 @@ import {
   UserPlus,
 } from "lucide-react";
 import { memo } from "react";
+import { useShallow } from "zustand/react/shallow";
+import { t as tr, tf } from "../../lib/i18n";
 import { api, type Card, type Label, type List } from "../../lib/api";
 import { canEditBoard, useStore } from "../../lib/store";
 import { cn, DUE_STYLES, dueState, formatDue, formatMinutes, labelColor, PRIORITIES, swatch, todayStr } from "../../lib/utils";
+
+/** Readable name for a label color, e.g. "sky" → "Sky". */
+const labelColorName = (c: string) => (c ? c[0].toUpperCase() + c.slice(1) : "");
 import { attachmentUrl, useImage } from "../../lib/images";
 import { AvatarStack, MemberAvatar, useContextMenu, type CtxItem } from "../ui";
 
@@ -43,7 +48,7 @@ export function TypingDots() {
 export function PriorityBars({ level, className }: { level: number; className?: string }) {
   if (!level) return null;
   return (
-    <span className={cn("inline-flex items-end gap-[2px]", className)} title={`${PRIORITIES[level]} priority`}>
+    <span className={cn("inline-flex items-end gap-[2px]", className)} title={tf("{level} priority", { level: tr(PRIORITIES[level]) })}>
       {[1, 2, 3, 4].map((i) => (
         <span
           key={i}
@@ -59,52 +64,61 @@ export function PriorityBars({ level, className }: { level: number; className?: 
 export function cardMenuItems(card: Card, lists: List[]): CtxItem[] {
   const s = useStore.getState();
   const done = async (fn: () => Promise<unknown>) => {
-    await s.run(fn);
+    const ok = await s.runOk(fn);
     await useStore.getState().reloadBoard();
     useStore.getState().refreshTimer();
+    return ok;
   };
   const others = lists.filter((l) => l.id !== card.listId);
   const me = s.currentMemberId;
   const canEdit = canEditBoard(s);
-  const open: CtxItem = { label: "Open card", icon: ExternalLink, onClick: () => s.set({ openCardId: card.id }), hint: "Enter" };
+  const open: CtxItem = { label: tr("Open card"), icon: ExternalLink, onClick: () => s.set({ openCardId: card.id }), hint: "Enter" };
   if (!canEdit) return [open];
   return [
     open,
     {
-      label: card.completed ? "Mark incomplete" : "Mark complete",
+      label: tr(card.completed ? "Mark incomplete" : "Mark complete"),
       icon: CheckCircle2,
-      onClick: () => s.editCard(card, { completed: !card.completed }, card.completed ? "Mark incomplete" : "Mark complete"),
+      onClick: () => s.editCard(card, { completed: !card.completed }, tr(card.completed ? "Mark incomplete" : "Mark complete")),
     },
     ...(me
       ? [
           {
-            label: card.memberIds.includes(me) ? "Leave card" : "Assign to me",
+            label: tr(card.memberIds.includes(me) ? "Leave card" : "Assign to me"),
             icon: UserPlus,
-            onClick: () => done(() => api.toggleCardMember(card.id, me)),
+            onClick: () => done(() => s.toggleCardMember(card.id, me)),
           } as CtxItem,
         ]
       : []),
-    { label: "Plan for today", icon: CalendarPlus, onClick: () => done(() => api.planAdd(todayStr(), card.id)).then(() => s.notify("Added to today's plan")) },
-    { label: card.timerStarted ? "Stop timer" : "Start timer", icon: Timer, onClick: () => done(() => (card.timerStarted ? api.stopTimer() : api.startTimer(card.id))) },
-    { label: "Focus on this", icon: Play, onClick: () => s.set({ focusOpen: true, pomodoro: { ...s.pomodoro, cardId: card.id } }) },
-    { label: "Duplicate", icon: Copy, onClick: () => done(() => api.duplicateCard(card.id)) },
+    { label: tr("Plan for today"), icon: CalendarPlus, onClick: () => done(() => api.planAdd(todayStr(), card.id)).then((ok) => ok && s.notify(tr("Added to today's plan"))) },
+    { label: tr(card.timerStarted ? "Stop timer" : "Start timer"), icon: Timer, onClick: () => done(() => (card.timerStarted ? api.stopTimer() : api.startTimer(card.id))) },
+    { label: tr("Focus on this"), icon: Play, onClick: () => s.set({ focusOpen: true, pomodoro: { ...useStore.getState().pomodoro, cardId: card.id } }) },
+    {
+      label: tr("Duplicate"),
+      icon: Copy,
+      onClick: async () => {
+        let id = 0;
+        if (await done(async () => { id = await api.duplicateCard(card.id); }))
+          s.record({ label: tr("Duplicate card"), undo: () => api.deleteCard(id), redo: async () => { id = await api.duplicateCard(card.id); } });
+      },
+    },
     ...(others.length
-      ? ([{ separator: true }, { heading: "Move to" }] as CtxItem[]).concat(
+      ? ([{ separator: true }, { heading: tr("Move to") }] as CtxItem[]).concat(
           others.map((l) => ({ label: l.name, icon: ArrowRight, onClick: () => s.moveCardTo(card, l.id, 1_000_000) })),
         )
       : []),
     { separator: true },
-    { label: "Archive", icon: Archive, onClick: () => s.archiveCard(card) },
+    { label: tr("Archive"), icon: Archive, onClick: () => s.archiveCard(card) },
     {
-      label: "Delete",
+      label: tr("Delete"),
       icon: Trash2,
       danger: true,
       onClick: () =>
         s.ask({
-          title: "Delete card",
-          message: `"${card.title}" will be permanently deleted. Archive it instead if you may need it later.`,
-          action: "Delete card",
-          onConfirm: () => done(() => api.deleteCard(card.id)),
+          title: tr("Delete card"),
+          message: tf("\"{title}\" will be permanently deleted. Archive it instead if you may need it later.", { title: card.title }),
+          action: tr("Delete card"),
+          onConfirm: () => void done(() => api.deleteCard(card.id)),
         }),
     },
   ];
@@ -125,9 +139,9 @@ export function CardBadges({ card, compact }: { card: Card; compact?: boolean })
     <div className={cn("flex flex-wrap items-center gap-x-2.5 gap-y-1 text-[11px] text-muted", compact ? "mt-1" : "mt-2")}>
       {card.priority > 0 && <PriorityBars level={card.priority} />}
       {card.blockedBy > 0 && (
-        <span className="inline-flex items-center gap-1 rounded bg-rose-400/15 px-1 py-px text-rose-300 light:text-rose-700" title="Blocked by unfinished cards">
+        <span className="inline-flex items-center gap-1 rounded bg-rose-400/15 px-1 py-px text-rose-300 light:text-rose-700" title={tr("Blocked by unfinished cards")}>
           <Ban size={11} />
-          Blocked
+          {tr("Blocked")}
         </span>
       )}
       {card.dueDate && (
@@ -137,9 +151,9 @@ export function CardBadges({ card, compact }: { card: Card; compact?: boolean })
           {formatDue(card.dueDate)}
         </span>
       )}
-      {card.recurrence && <Repeat size={12} aria-label={`Repeats ${card.recurrence}`} />}
-      {card.remindAt && !card.completed && <BellRing size={12} className="text-accent" aria-label="Has a reminder" />}
-      {card.description && <AlignLeft size={12} aria-label="Has description" />}
+      {card.recurrence && <Repeat size={12} aria-label={tr("Repeats")} />}
+      {card.remindAt && !card.completed && <BellRing size={12} className="text-accent" aria-label={tr("Has a reminder")} />}
+      {card.description && <AlignLeft size={12} aria-label={tr("Has description")} />}
       {card.checklistTotal > 0 && (
         <span className={cn("inline-flex items-center gap-1", card.checklistDone === card.checklistTotal && "text-emerald-300/90 light:text-emerald-700")}>
           <ListChecks size={12} />
@@ -203,8 +217,8 @@ export const CardView = memo(function CardView({ card, labels, overlay }: Omit<P
   const board = useStore((s) => s.board?.board);
   const solid = board?.labelStyle === "solid";
   const fade = board?.cardAging ? agingOpacity(card) : 1;
-  const presence = useStore((s) => s.presence);
-  const viewers = presence.length ? presence.filter((p) => p.cardId === card.id) : NO_VIEWERS;
+  // Only this card's viewers: other presence updates don't re-render every card.
+  const viewers = useStore(useShallow((s) => (s.presence.length ? s.presence.filter((p) => p.cardId === card.id) : NO_VIEWERS)));
   const members = useStore((s) => s.board?.members);
   const compact = settings.density === "compact";
   const cardLabels = labels.filter((l) => card.labelIds.includes(l.id));
@@ -223,13 +237,13 @@ export const CardView = memo(function CardView({ card, labels, overlay }: Omit<P
         card.timerStarted && "border-accent/60",
         card.isTemplate && "border-dashed",
       )}
-      title={fade < 1 ? "Not updated in a while" : undefined}
+      title={fade < 1 ? tr("Not updated in a while") : undefined}
     >
       <CardCover cover={card.cover} compact={compact} />
       {viewers.length > 0 && !overlay && (
         <span
           className="anim-pop absolute right-1.5 top-1.5 z-[1] flex items-center gap-1 rounded-full bg-panel/90 py-0.5 pl-0.5 pr-1.5 text-[10px] text-muted shadow ring-1 ring-line-strong"
-          title={`${viewers.map((v) => v.name).join(", ")} ${viewers.some((v) => v.typing) ? "typing" : "viewing"}`}
+          title={`${viewers.map((v) => v.name).join(", ")} ${tr(viewers.some((v) => v.typing) ? "typing" : "viewing")}`}
         >
           <MemberAvatar memberId={viewers[0].memberId} name={viewers[0].name} size={16} />
           {viewers.some((v) => v.typing) ? <TypingDots /> : viewers.length > 1 ? `+${viewers.length - 1}` : null}
@@ -237,13 +251,20 @@ export const CardView = memo(function CardView({ card, labels, overlay }: Omit<P
       )}
       <div className={compact ? "px-2.5 py-1.5" : "px-3 py-2.5"}>
       {card.isTemplate && (
-        <span className="mb-1.5 inline-flex items-center gap-1 rounded bg-hover px-1.5 py-px text-[10px] font-semibold uppercase tracking-wide text-muted">Template</span>
+        <span className="mb-1.5 inline-flex items-center gap-1 rounded bg-hover px-1.5 py-px text-[10px] font-semibold uppercase tracking-wide text-muted">{tr("Template")}</span>
       )}
       {cardLabels.length > 0 && (
         <div className={cn("flex flex-wrap gap-1", compact ? "mb-1" : "mb-1.5")}>
           {cardLabels.map((l) =>
             compact || !l.name ? (
-              <span key={l.id} className={cn("w-7 rounded-full", solid ? "h-2" : "h-1.5", labelColor(l.color).dot)} title={l.name} />
+              // Color alone isn't enough: name the label for screen readers and in the tooltip.
+              <span
+                key={l.id}
+                role="img"
+                aria-label={tf("Label: {name}", { name: l.name || tr(labelColorName(l.color)) })}
+                className={cn("w-7 rounded-full", solid ? "h-2" : "h-1.5", labelColor(l.color).dot)}
+                title={l.name ? `${l.name} (${tr(labelColorName(l.color))})` : tr(labelColorName(l.color))}
+              />
             ) : solid ? (
               <span key={l.id} className={cn("rounded px-1.5 py-px text-[11px] font-semibold text-white [text-shadow:0_1px_1px_rgb(0_0_0/0.25)]", labelColor(l.color).dot)}>
                 {l.name}
@@ -289,14 +310,18 @@ export function SortableCard({ card, labels, lists, disabled }: Props) {
     <div
       ref={setNodeRef}
       style={{ transform: CSS.Translate.toString(transform), transition }}
-      className={cn("outline-none", isDragging && "opacity-30")}
+      className={cn("rounded-lg outline-none focus-visible:ring-2 focus-visible:ring-accent focus-visible:ring-offset-2 focus-visible:ring-offset-app", isDragging && "opacity-30")}
       {...attributes}
       {...listeners}
       tabIndex={0}
+      aria-label={card.title}
+      aria-roledescription={tr("card")}
       data-card-id={card.id}
       onClick={() => set({ openCardId: card.id })}
       onKeyDown={(e) => {
+        // Enter opens the card; Space picks it up to move with the arrow keys.
         if (e.key === "Enter") set({ openCardId: card.id });
+        else listeners?.onKeyDown?.(e);
       }}
       onContextMenu={(e) => ctx(e, cardMenuItems(card, lists))}
     >
@@ -304,13 +329,16 @@ export function SortableCard({ card, labels, lists, disabled }: Props) {
         <CardView card={card} labels={labels} />
         {!disabled && (
           <button
-            title={card.completed ? "Mark incomplete" : "Mark complete"}
+            title={tr(card.completed ? "Mark incomplete" : "Mark complete")}
+            aria-label={tr(card.completed ? "Mark incomplete" : "Mark complete")}
+            tabIndex={-1}
             onPointerDown={(e) => e.stopPropagation()}
+            onKeyDown={(e) => e.stopPropagation()}
             onClick={(e) => {
               e.stopPropagation();
-              useStore.getState().editCard(card, { completed: !card.completed }, card.completed ? "Mark incomplete" : "Mark complete");
+              useStore.getState().editCard(card, { completed: !card.completed }, tr(card.completed ? "Mark incomplete" : "Mark complete"));
             }}
-            className="absolute right-1.5 top-1.5 hidden h-6 w-6 items-center justify-center rounded text-subtle hover:bg-hover hover:text-fg group-hover/card:flex"
+            className="absolute right-1.5 top-1.5 flex h-6 w-6 items-center justify-center rounded text-subtle opacity-0 hover:bg-hover hover:text-fg in-focus-visible:opacity-100 group-hover/card:opacity-100"
           >
             {card.completed ? <CheckCircle2 size={14} /> : <Circle size={14} />}
           </button>

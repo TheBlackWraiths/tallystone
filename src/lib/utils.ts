@@ -1,4 +1,5 @@
 import type { Card } from "./api";
+import { locale } from "./i18n";
 
 export const cn = (...c: (string | number | false | null | undefined)[]) => c.filter((x) => typeof x === "string" && x).join(" ");
 
@@ -46,7 +47,7 @@ export function formatDue(date: string) {
   const [y, m, d] = date.split("-").map(Number);
   const dt = new Date(y, m - 1, d);
   const sameYear = y === new Date().getFullYear();
-  return dt.toLocaleDateString(undefined, { month: "short", day: "numeric", ...(sameYear ? {} : { year: "numeric" }) });
+  return dt.toLocaleDateString(locale(), { month: "short", day: "numeric", ...(sameYear ? {} : { year: "numeric" }) });
 }
 
 export function timeAgo(ms: number) {
@@ -58,7 +59,7 @@ export function timeAgo(ms: number) {
   if (h < 24) return `${h}h ago`;
   const d = Math.floor(h / 24);
   if (d < 7) return `${d}d ago`;
-  return new Date(ms).toLocaleDateString(undefined, { month: "short", day: "numeric", year: "numeric" });
+  return new Date(ms).toLocaleDateString(locale(), { month: "short", day: "numeric", year: "numeric" });
 }
 
 export function formatSize(b: number) {
@@ -86,7 +87,7 @@ export function snoozeTimes(now = new Date()): [string, number][] {
 }
 
 export const formatWhen = (ms: number) =>
-  new Date(ms).toLocaleString(undefined, { weekday: "short", month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });
+  new Date(ms).toLocaleString(locale(), { weekday: "short", month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });
 
 export const errMsg = (e: unknown) => (typeof e === "string" ? e : e instanceof Error ? e.message : "Something went wrong");
 

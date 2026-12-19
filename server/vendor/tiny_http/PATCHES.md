@@ -19,5 +19,8 @@ signing in. They can't be worked around from outside the library.
   longer ends the accept loop.
 - `client.rs`: request lines and headers have size limits, and a client that is gone
   before its address is read no longer causes a panic.
+- `lib.rs`: at most `MAX_CONNECTIONS` (1024) connections are served at once, each on
+  its own thread. Further connections are closed as soon as they're accepted, so
+  opening many idle connections can't use up the machine's threads or memory.
 
 If a release fixes these, go back to the version from crates.io.

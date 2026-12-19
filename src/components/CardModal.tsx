@@ -8,6 +8,7 @@ import {
   ExternalLink,
 } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useShallow } from "zustand/react/shallow";
 import { api, type CardDetail, type CardPatch, type CardRef, type ChecklistItem, type CustomField, type Label } from "../lib/api";
 import { Markdown, toggleTaskLine } from "../lib/markdown";
 import { reportTyping, useCanEdit, usePresence, useStore } from "../lib/store";
@@ -18,16 +19,22 @@ import {
 import { attachmentUrl, useImage } from "../lib/images";
 import { ActivityItem } from "./ActivityPanel";
 import { PriorityBars, TypingDots } from "./board/CardItem";
-import { Avatar, Button, MemberAvatar, IconButton, Input, MenuItem, MenuSeparator, Popover, Select, Tabs, Textarea } from "./ui";
+import { Avatar, Button, MemberAvatar, IconButton, Input, MenuItem, MenuSeparator, Popover, Select, Tabs, Textarea, useEscapeLayer, useFocusTrap } from "./ui";
 import { AttachmentThumb, ImageViewer } from "./ui/ImageViewer";
 import { DateInput } from "./ui/pickers";
-import { t as tr } from "../lib/i18n";
+import { t as tr, tf, locale } from "../lib/i18n";
 
 export function CardModal() {
-  const s = useStore();
-  const id = s.openCardId;
+  // Actions only: data the modal shows is subscribed to below, so unrelated updates don't re-render it.
+  const s = useStore.getState();
+  const id = useStore((x) => x.openCardId);
+  const board = useStore((x) => x.board);
+  const currentMemberId = useStore((x) => x.currentMemberId);
   const canEdit = useCanEdit();
   const [d, setD] = useState<CardDetail | null>(null);
+  const box = useRef<HTMLDivElement>(null);
+  /** Unsaved description text, so closing or leaving the card can ask first. */
+  const dirty = useRef(false);
   /** Index into the card's pictures shown in the full-window viewer. */
   const [viewing, setViewing] = useState<number | null>(null);
 
@@ -52,25 +59,38 @@ export function CardModal() {
     if (d) load();
   }, [hv]);
 
-  const close = useCallback(() => s.set({ openCardId: null }), []);
-  useEffect(() => {
-    if (id === null) return;
-    const h = (e: KeyboardEvent) => {
-      if (e.key === "Escape" && !e.defaultPrevented) {
-        const t = e.target as HTMLElement;
-        if (t.tagName === "INPUT" || t.tagName === "TEXTAREA") return;
-        close();
-      }
-    };
-    window.addEventListener("keydown", h);
-    return () => window.removeEventListener("keydown", h);
-  }, [id, close]);
+  /** Run `fn` now, or after confirming that an unsaved description can be thrown away. */
+  const guard = useCallback((fn: () => void) => {
+    if (!dirty.current) return fn();
+    useStore.getState().ask({
+      title: tr("Discard description changes?"),
+      message: tr("You have unsaved changes to this card's description. They will be lost."),
+      action: tr("Discard"),
+      always: true,
+      onConfirm: () => {
+        dirty.current = false;
+        fn();
+      },
+    });
+  }, []);
+  const close = useCallback(() => guard(() => useStore.getState().set({ openCardId: null })), [guard]);
+  const goTo = useCallback((cardId: number, boardId?: number) => guard(() => {
+    dirty.current = false;
+    if (boardId === undefined) useStore.getState().set({ openCardId: cardId });
+    else useStore.getState().openCard(cardId, boardId);
+  }), [guard]);
+  // Escape closes the card unless you're typing in one of its fields.
+  useEscapeLayer(id !== null, close, "dialog", true);
+  // Focus the card window itself (not the title), so Escape closes it straight away.
+  useFocusTrap(box, id !== null && !!d, true);
 
   if (id === null) return null;
 
+  /** Run a change, then refresh. Resolves to whether it worked. */
   const act = async (fn: () => Promise<unknown>) => {
-    await s.run(fn);
+    const ok = await s.runOk(fn);
     await Promise.all([load(), s.reloadBoard(), s.refreshTimer()]);
+    return ok;
   };
   const patch = async (p: CardPatch, label?: string) => {
     if (!d) return;
@@ -79,7 +99,6 @@ export function CardModal() {
   };
 
   const card = d?.card;
-  const board = s.board;
   const labels = board?.labels ?? [];
   const lists = board?.lists ?? [];
   const members = board?.members ?? [];
@@ -91,7 +110,7 @@ export function CardModal() {
       className="fixed inset-0 z-40 flex items-start justify-center overflow-y-auto bg-overlay px-4 py-[5vh]"
       onMouseDown={(e) => e.target === e.currentTarget && close()}
     >
-      <div role="dialog" aria-modal="true" aria-label={card ? `Card: ${card.title}` : "Card"} className="w-full max-w-4xl rounded-xl border border-line-strong bg-panel shadow-xl shadow-black/25">
+      <div ref={box} tabIndex={-1} role="dialog" aria-modal="true" aria-label={card ? tf("Card: {title}", { title: card.title }) : tr("Card")} className="outline-none w-full max-w-4xl rounded-xl border border-line-strong bg-panel shadow-xl shadow-black/25">
         {!card || !d || !board ? (
           <div className="h-64" />
         ) : (
@@ -117,18 +136,19 @@ export function CardModal() {
             <div className="flex items-start gap-3 border-b border-line px-6 pb-4 pt-5">
               <button
                 disabled={!canEdit}
-                title={card.completed ? "Mark incomplete" : "Mark complete"}
-                onClick={() => patch({ completed: !card.completed }, card.completed ? "Mark incomplete" : "Mark complete")}
+                title={tr(card.completed ? "Mark incomplete" : "Mark complete")}
+                aria-label={tr(card.completed ? "Mark incomplete" : "Mark complete")}
+                onClick={() => patch({ completed: !card.completed }, tr(card.completed ? "Mark incomplete" : "Mark complete"))}
                 className="mt-1 text-muted hover:text-fg"
               >
                 {card.completed ? <CheckCircle2 size={20} className="text-emerald-300/90 light:text-emerald-700" /> : <Circle size={20} />}
               </button>
               <div className="min-w-0 flex-1">
-                <TitleEditor value={card.title} disabled={!canEdit} onSave={(title) => patch({ title }, "Rename card")} />
+                <TitleEditor value={card.title} disabled={!canEdit} onSave={(title) => patch({ title }, tr("Rename card"))} />
                 <p className="mt-1 text-xs text-muted">
-                  in <span className="font-medium text-fg">{board.board.name}</span> / <span className="font-medium text-fg">{d.listName}</span>
-                  {card.archived && <span className="ml-2 rounded bg-hover px-1.5 py-0.5">Archived</span>}
-                  {!canEdit && <span className="ml-2 rounded bg-hover px-1.5 py-0.5">View only</span>}
+                  {tr("in")} <span className="font-medium text-fg">{board.board.name}</span> / <span className="font-medium text-fg">{d.listName}</span>
+                  {card.archived && <span className="ml-2 rounded bg-hover px-1.5 py-0.5">{tr("Archived")}</span>}
+                  {!canEdit && <span className="ml-2 rounded bg-hover px-1.5 py-0.5">{tr("View only")}</span>}
                   <CardCode boardId={board.board.id} cardId={card.id} />
                 </p>
               </div>
@@ -136,12 +156,13 @@ export function CardModal() {
               <IconButton icon={X} label={tr("Close (Esc)")} onClick={close} />
             </div>
 
-            <fieldset disabled={!canEdit} className="contents">
+            {/* Viewers can read everything (tabs, attachments, linked cards); only editing controls are disabled. */}
+            <div className="contents">
               <div className="flex gap-6 px-6 py-5">
                 <div className="min-w-0 flex-1 space-y-6">
                   <div className="flex flex-wrap gap-x-6 gap-y-3">
                     {card.labelIds.length > 0 && (
-                      <Meta title="Labels">
+                      <Meta title={tr("Labels")}>
                         <div className="flex flex-wrap gap-1">
                           {labels.filter((l) => card.labelIds.includes(l.id)).map((l) => (
                             <span key={l.id} className={cn("rounded px-2 py-0.5 text-xs font-medium", labelColor(l.color).chip)}>{l.name || "   "}</span>
@@ -150,7 +171,7 @@ export function CardModal() {
                       </Meta>
                     )}
                     {card.memberIds.length > 0 && (
-                      <Meta title="Assignees">
+                      <Meta title={tr("Assignees")}>
                         <div className="flex flex-wrap gap-1.5">
                           {members.filter((m) => card.memberIds.includes(m.member.id)).map((m) => (
                             <span key={m.member.id} className="inline-flex items-center gap-1.5 rounded-full bg-hover py-0.5 pl-0.5 pr-2 text-xs">
@@ -162,45 +183,45 @@ export function CardModal() {
                       </Meta>
                     )}
                     {card.priority > 0 && (
-                      <Meta title="Priority">
+                      <Meta title={tr("Priority")}>
                         <span className="inline-flex items-center gap-1.5 text-[13px]"><PriorityBars level={card.priority} />{PRIORITIES[card.priority]}</span>
                       </Meta>
                     )}
                     {(card.dueDate || card.startDate) && (
-                      <Meta title="Dates">
+                      <Meta title={tr("Dates")}>
                         <span className={cn("rounded px-1.5 py-0.5 text-[13px]", due && DUE_STYLES[due])}>
                           {card.startDate && `${fmtLong(card.startDate)} → `}
-                          {card.dueDate ? fmtLong(card.dueDate) : "no due date"}
-                          {due === "overdue" && " · overdue"}
+                          {card.dueDate ? fmtLong(card.dueDate) : tr("no due date")}
+                          {due === "overdue" && ` · ${tr("overdue")}`}
                         </span>
                       </Meta>
                     )}
                     {card.recurrence && (
-                      <Meta title="Repeats">
-                        <span className="inline-flex items-center gap-1 text-[13px]"><Repeat size={13} />{RECURRENCES.find((r) => r[0] === card.recurrence)?.[1]}</span>
+                      <Meta title={tr("Repeats")}>
+                        <span className="inline-flex items-center gap-1 text-[13px]"><Repeat size={13} />{tr(RECURRENCES.find((r) => r[0] === card.recurrence)?.[1] ?? "")}</span>
                       </Meta>
                     )}
                     {milestone && (
-                      <Meta title="Milestone">
+                      <Meta title={tr("Milestone")}>
                         <span className="inline-flex items-center gap-1 text-[13px]"><Diamond size={12} />{milestone.name}</span>
                       </Meta>
                     )}
                     {card.blockedBy > 0 && (
-                      <Meta title="Status">
+                      <Meta title={tr("Status")}>
                         <span className="inline-flex items-center gap-1 rounded bg-rose-400/15 px-1.5 py-0.5 text-[13px] text-rose-300 light:text-rose-700">
-                          <Ban size={13} /> Blocked by {card.blockedBy}
+                          <Ban size={13} /> {tf("Blocked by {n}", { n: card.blockedBy })}
                         </span>
                       </Meta>
                     )}
                   </div>
 
                   <Section icon={AlignLeft} title={tr("Description")}>
-                    <DescriptionEditor value={card.description} readOnly={!canEdit} onSave={(description) => patch({ description }, "Edit description")} />
+                    <DescriptionEditor key={card.id} value={card.description} readOnly={!canEdit} dirtyRef={dirty} confirmDiscard={guard} onSave={(description) => patch({ description }, tr("Edit description"))} />
                   </Section>
 
                   {board.fields.length > 0 && (
                     <Section icon={SlidersHorizontal} title={tr("Custom fields")}>
-                      <div className="grid grid-cols-2 gap-3">
+                      <fieldset disabled={!canEdit} className="grid grid-cols-2 gap-3">
                         {board.fields.map((f) => (
                           <FieldInput
                             key={f.id}
@@ -209,19 +230,21 @@ export function CardModal() {
                             onSave={(v) => act(() => api.setFieldValue(card.id, f.id, v))}
                           />
                         ))}
-                      </div>
+                      </fieldset>
                     </Section>
                   )}
 
-                  <Checklist items={d.checklist} cardId={card.id} act={act} onOpenCard={(cid) => s.set({ openCardId: cid })} />
+                  <fieldset disabled={!canEdit} className="contents">
+                    <Checklist items={d.checklist} cardId={card.id} act={act} onOpenCard={(cid) => goTo(cid)} />
+                  </fieldset>
 
-                  <Relations d={d} act={act} />
+                  <Relations d={d} act={act} canEdit={canEdit} onOpen={(r) => goTo(r.id, r.boardId)} />
 
                   <Section
                     icon={Paperclip}
                     title={tr("Attachments")}
                     aside={
-                      <Button
+                      canEdit && <Button
                         size="sm"
                         variant="ghost"
                         icon={Plus}
@@ -234,12 +257,12 @@ export function CardModal() {
                           });
                         }}
                       >
-                        Add
+                        {tr("Add")}
                       </Button>
                     }
                   >
                     {d.attachments.length === 0 ? (
-                      <p className="text-[13px] text-subtle">No attachments</p>
+                      <p className="text-[13px] text-subtle">{tr("No attachments")}</p>
                     ) : (
                       <div className="space-y-1">
                         {d.attachments.map((a) => {
@@ -250,7 +273,7 @@ export function CardModal() {
                           return (
                           <div key={a.id} className="anim-drop group flex items-center gap-3 rounded-md border border-line px-2 py-2 transition-colors hover:bg-hover/50">
                             {pic >= 0 ? (
-                              <button type="button" onClick={view} title="View picture" className="shrink-0 overflow-hidden rounded-md transition-transform hover:scale-[1.04]">
+                              <button type="button" onClick={view} title={tr("View picture")} className="shrink-0 overflow-hidden rounded-md transition-transform hover:scale-[1.04]">
                                 <AttachmentThumb id={a.id} className="h-10 w-14" />
                               </button>
                             ) : (
@@ -260,29 +283,31 @@ export function CardModal() {
                               <div className="truncate text-[13px] hover:underline">{a.name}</div>
                               <div className="flex items-center gap-1.5 text-[11px] text-subtle">
                                 {formatSize(a.size)} · {timeAgo(a.createdAt)}
-                                {isCover && <span className="inline-flex items-center gap-1 rounded bg-hover px-1.5 text-muted"><ImageIcon size={10} /> Cover</span>}
+                                {isCover && <span className="inline-flex items-center gap-1 rounded bg-hover px-1.5 text-muted"><ImageIcon size={10} /> {tr("Cover")}</span>}
                               </div>
                             </button>
                             {pic >= 0 && !isCover && canEdit && (
-                              <Button size="sm" variant="ghost" className="opacity-0 group-hover:opacity-100" onClick={() => act(() => api.setCardCover(card.id, `image:${a.id}`))}>
-                                Make cover
+                              <Button size="sm" variant="ghost" className="opacity-0 group-focus-within:opacity-100 group-hover:opacity-100" onClick={() => act(() => api.setCardCover(card.id, `image:${a.id}`))}>
+                                {tr("Make cover")}
                               </Button>
                             )}
-                            <IconButton icon={ExternalLink} label="Open file" className="h-7 w-7 opacity-0 group-hover:opacity-100" size={14} onClick={() => s.run(() => api.openAttachment(a.id))} />
-                            <IconButton
-                              icon={Trash2}
-                              label="Remove attachment"
-                              className="h-7 w-7 opacity-0 group-hover:opacity-100"
-                              size={14}
-                              onClick={() =>
-                                s.ask({
-                                  title: "Remove attachment",
-                                  message: `"${a.name}" will be removed from this card and deleted from app storage.`,
-                                  action: "Remove",
-                                  onConfirm: () => act(() => api.deleteAttachment(a.id)),
-                                })
-                              }
-                            />
+                            <IconButton icon={ExternalLink} label={tr("Open file")} className="h-7 w-7 opacity-0 group-focus-within:opacity-100 group-hover:opacity-100" size={14} onClick={() => s.run(() => api.openAttachment(a.id))} />
+                            {canEdit && (
+                              <IconButton
+                                icon={Trash2}
+                                label={tr("Remove attachment")}
+                                className="h-7 w-7 opacity-0 group-focus-within:opacity-100 group-hover:opacity-100"
+                                size={14}
+                                onClick={() =>
+                                  s.ask({
+                                    title: tr("Remove attachment"),
+                                    message: tf("\"{name}\" will be removed from this card and deleted from app storage.", { name: a.name }),
+                                    action: tr("Remove"),
+                                    onConfirm: () => void act(() => api.deleteAttachment(a.id)),
+                                  })
+                                }
+                              />
+                            )}
                           </div>
                           );
                         })}
@@ -290,38 +315,40 @@ export function CardModal() {
                     )}
                   </Section>
 
-                  <TimeSection d={d} act={act} onEstimate={(estimate) => patch({ estimate }, "Set estimate")} />
+                  <fieldset disabled={!canEdit} className="contents">
+                    <TimeSection d={d} act={act} onEstimate={(estimate) => patch({ estimate }, tr("Set estimate"))} />
+                  </fieldset>
 
-                  <Discussion d={d} act={act} />
+                  <Discussion d={d} act={act} canEdit={canEdit} />
                 </div>
 
-                <div className="w-52 shrink-0 space-y-5">
-                  <SideGroup title="Properties">
-                    <Popover width="w-52" align="right" trigger={({ toggle }) => <SideButton icon={Tag} onClick={toggle}>Labels</SideButton>}>
+                <fieldset disabled={!canEdit} className="w-52 shrink-0 space-y-5">
+                  <SideGroup title={tr("Properties")}>
+                    <Popover width="w-52" align="right" trigger={({ toggle }) => <SideButton icon={Tag} onClick={toggle}>{tr("Labels")}</SideButton>}>
                       <LabelPicker
                         boardId={board.board.id}
                         labels={labels}
                         selected={card.labelIds}
-                        onToggle={(lid) => act(() => api.toggleCardLabel(card.id, lid))}
+                        onToggle={(lid) => act(() => s.toggleCardLabel(card.id, lid))}
                         onChanged={() => Promise.all([load(), s.reloadBoard()])}
                       />
                     </Popover>
-                    <Popover width="w-56" align="right" trigger={({ toggle }) => <SideButton icon={Users} onClick={toggle}>Assignees</SideButton>}>
-                      {members.length === 0 && <p className="px-2 py-2 text-xs text-muted">No members in this workspace.</p>}
+                    <Popover width="w-56" align="right" trigger={({ toggle }) => <SideButton icon={Users} onClick={toggle}>{tr("Assignees")}</SideButton>}>
+                      {members.length === 0 && <p className="px-2 py-2 text-xs text-muted">{tr("No members in this workspace.")}</p>}
                       {members.map((m) => {
                         const on = card.memberIds.includes(m.member.id);
                         return (
-                          <MenuItem key={m.member.id} onClick={() => act(() => api.toggleCardMember(card.id, m.member.id))} hint={on ? <Check size={13} /> : m.role === "viewer" ? "viewer" : undefined}>
+                          <MenuItem key={m.member.id} onClick={() => act(() => s.toggleCardMember(card.id, m.member.id))} hint={on ? <Check size={13} /> : m.role === "viewer" ? tr("viewer") : undefined}>
                             <span className="inline-flex items-center gap-2">
                               <Avatar name={m.member.name} color={m.member.color} src={m.member.avatar || undefined} size={18} />
                               {m.member.name}
-                              {m.member.id === s.currentMemberId && <span className="text-subtle">(you)</span>}
+                              {m.member.id === currentMemberId && <span className="text-subtle">{tr("(you)")}</span>}
                             </span>
                           </MenuItem>
                         );
                       })}
                     </Popover>
-                    <Popover width="w-60" align="right" trigger={({ toggle }) => <SideButton icon={PanelTop} onClick={toggle}>Cover</SideButton>}>
+                    <Popover width="w-60" align="right" trigger={({ toggle }) => <SideButton icon={PanelTop} onClick={toggle}>{tr("Cover")}</SideButton>}>
                       {(closeP) => (
                         <CoverPicker
                           cover={card.cover}
@@ -330,94 +357,100 @@ export function CardModal() {
                         />
                       )}
                     </Popover>
-                    <Popover width="w-44" align="right" trigger={({ toggle }) => <SideButton icon={PriorityIcon} onClick={toggle}>Priority</SideButton>}>
+                    <Popover width="w-44" align="right" trigger={({ toggle }) => <SideButton icon={PriorityIcon} onClick={toggle}>{tr("Priority")}</SideButton>}>
                       {(closeP) =>
                         PRIORITIES.map((p, i) => (
-                          <MenuItem key={p} active={card.priority === i} onClick={() => { closeP(); patch({ priority: i }, "Set priority"); }} hint={card.priority === i ? <Check size={13} /> : undefined}>
-                            <span className="inline-flex items-center gap-2"><span className="inline-flex w-5 justify-center"><PriorityBars level={i} /></span>{p}</span>
+                          <MenuItem key={p} active={card.priority === i} onClick={() => { closeP(); patch({ priority: i }, tr("Set priority")); }} hint={card.priority === i ? <Check size={13} /> : undefined}>
+                            <span className="inline-flex items-center gap-2"><span className="inline-flex w-5 justify-center"><PriorityBars level={i} /></span>{tr(p)}</span>
                           </MenuItem>
                         ))
                       }
                     </Popover>
-                    <DateField label={tr("Start")} icon={CalendarDays} value={card.startDate} onChange={(v) => patch({ startDate: v }, "Set start date")} />
-                    <DateField label={tr("Due")} icon={CalendarDays} value={card.dueDate} onChange={(v) => patch({ dueDate: v }, "Set due date")} />
+                    <DateField label={tr("Start")} icon={CalendarDays} value={card.startDate} onChange={(v) => patch({ startDate: v }, tr("Set start date"))} />
+                    <DateField label={tr("Due")} icon={CalendarDays} value={card.dueDate} onChange={(v) => patch({ dueDate: v }, tr("Set due date"))} />
                     <ReminderField card={card} onChange={(at, repeat) => act(() => api.setCardReminder(card.id, at, repeat))} />
-                    <label className="flex h-8 items-center gap-2 rounded-md border border-line-strong bg-card px-2 text-[13px]" title="Repeat">
+                    <label className="flex h-8 items-center gap-2 rounded-md border border-line-strong bg-card px-2 text-[13px]" title={tr("Repeat")}>
                       <Repeat size={15} className="shrink-0 text-muted" />
-                      <select value={card.recurrence} onChange={(e) => patch({ recurrence: e.target.value }, "Set repeat")} className="min-w-0 flex-1 bg-transparent text-[13px] outline-none">
-                        {RECURRENCES.map(([v, l]) => <option key={v} value={v}>{l}</option>)}
+                      <select aria-label={tr("Repeat")} value={card.recurrence} onChange={(e) => patch({ recurrence: e.target.value }, tr("Set repeat"))} className="min-w-0 flex-1 bg-transparent text-[13px] outline-none">
+                        {RECURRENCES.map(([v, l]) => <option key={v} value={v}>{tr(l)}</option>)}
                       </select>
                     </label>
-                    {card.recurrence && !card.dueDate && <p className="px-1 text-[11px] text-subtle">Next occurrence is scheduled from today when completed.</p>}
-                    <label className="flex h-8 items-center gap-2 rounded-md border border-line-strong bg-card px-2 text-[13px]" title="Milestone">
+                    {card.recurrence && !card.dueDate && <p className="px-1 text-[11px] text-subtle">{tr("Next occurrence is scheduled from today when completed.")}</p>}
+                    <label className="flex h-8 items-center gap-2 rounded-md border border-line-strong bg-card px-2 text-[13px]" title={tr("Milestone")}>
                       <Diamond size={14} className="shrink-0 text-muted" />
-                      <select value={card.milestoneId ?? 0} onChange={(e) => patch({ milestoneId: Number(e.target.value) }, "Set milestone")} className="min-w-0 flex-1 bg-transparent text-[13px] outline-none">
-                        <option value={0}>No milestone</option>
+                      <select aria-label={tr("Milestone")} value={card.milestoneId ?? 0} onChange={(e) => patch({ milestoneId: Number(e.target.value) }, tr("Set milestone"))} className="min-w-0 flex-1 bg-transparent text-[13px] outline-none">
+                        <option value={0}>{tr("No milestone")}</option>
                         {board.milestones.map((m) => <option key={m.id} value={m.id}>{m.name}</option>)}
                       </select>
                     </label>
                   </SideGroup>
 
-                  <SideGroup title="Actions">
-                    <SideButton icon={card.completed ? Circle : CheckCircle2} onClick={() => patch({ completed: !card.completed }, "Toggle complete")}>
-                      {card.completed ? "Mark incomplete" : "Mark complete"}
+                  <SideGroup title={tr("Actions")}>
+                    <SideButton icon={card.completed ? Circle : CheckCircle2} onClick={() => patch({ completed: !card.completed }, tr(card.completed ? "Mark incomplete" : "Mark complete"))}>
+                      {tr(card.completed ? "Mark incomplete" : "Mark complete")}
                     </SideButton>
-                    <Popover width="w-48" align="right" trigger={({ toggle }) => <SideButton icon={ArrowRight} onClick={toggle}>Move</SideButton>}>
+                    <Popover width="w-48" align="right" trigger={({ toggle }) => <SideButton icon={ArrowRight} onClick={toggle}>{tr("Move")}</SideButton>}>
                       {(closeM) =>
                         lists.map((l) => (
-                          <MenuItem key={l.id} active={l.id === card.listId} hint={l.id === card.listId ? "current" : undefined}
+                          <MenuItem key={l.id} active={l.id === card.listId} hint={l.id === card.listId ? tr("current") : undefined}
                             onClick={async () => { closeM(); if (l.id !== card.listId) { await s.moveCardTo(card, l.id, 1_000_000); load(); } }}>
                             {l.name}
                           </MenuItem>
                         ))
                       }
                     </Popover>
-                    <SideButton icon={CalendarPlus} onClick={() => act(() => api.planAdd(todayStr(), card.id)).then(() => s.notify("Added to today's plan"))}>Plan for today</SideButton>
-                    <SideButton icon={Play} onClick={() => s.set({ focusOpen: true, openCardId: null, pomodoro: { ...s.pomodoro, cardId: card.id } })}>Focus mode</SideButton>
+                    <SideButton icon={CalendarPlus} onClick={() => act(() => api.planAdd(todayStr(), card.id)).then((ok) => ok && s.notify(tr("Added to today's plan")))}>{tr("Plan for today")}</SideButton>
+                    <SideButton icon={Play} onClick={() => guard(() => s.set({ focusOpen: true, openCardId: null, pomodoro: { ...useStore.getState().pomodoro, cardId: card.id } }))}>{tr("Focus mode")}</SideButton>
                     <SideButton
                       icon={Copy}
                       onClick={async () => {
                         const newId = await s.run(() => api.duplicateCard(card.id));
                         await s.reloadBoard();
-                        if (newId) s.set({ openCardId: newId });
+                        if (newId) {
+                          recordDuplicate(card.id, newId);
+                          goTo(newId);
+                        }
                       }}
                     >
-                      Duplicate
+                      {tr("Duplicate")}
                     </SideButton>
-                    <SideButton icon={LayoutTemplate} onClick={() => act(() => api.setCardTemplate(card.id, !card.isTemplate)).then(() => s.notify(card.isTemplate ? "No longer a template" : "Saved as a template: pick it from “Add card” in any list"))}>
-                      {card.isTemplate ? "Stop using as template" : "Make template"}
+                    <SideButton icon={LayoutTemplate} onClick={() => act(() => api.setCardTemplate(card.id, !card.isTemplate)).then((ok) => ok && s.notify(tr(card.isTemplate ? "No longer a template" : "Saved as a template: pick it from “Add card” in any list")))}>
+                      {tr(card.isTemplate ? "Stop using as template" : "Make template")}
                     </SideButton>
-                    <SideButton icon={Archive} onClick={() => (card.archived ? act(() => api.archiveCard(card.id, false)) : s.archiveCard(card))}>
-                      {card.archived ? "Restore" : "Archive"}
+                    <SideButton icon={Archive} onClick={() => (card.archived ? act(() => api.archiveCard(card.id, false)) : guard(() => { dirty.current = false; s.archiveCard(card); }))}>
+                      {tr(card.archived ? "Restore" : "Archive")}
                     </SideButton>
                     <SideButton
                       icon={Trash2}
                       danger
                       onClick={() =>
                         s.ask({
-                          title: "Delete card",
-                          message: `"${card.title}" will be permanently deleted.`,
-                          action: "Delete card",
+                          title: tr("Delete card"),
+                          message: tf("\"{title}\" will be permanently deleted.", { title: card.title }),
+                          action: tr("Delete card"),
                           onConfirm: async () => {
-                            await s.run(() => api.deleteCard(card.id));
-                            close();
+                            const ok = await s.runOk(() => api.deleteCard(card.id));
+                            if (ok) {
+                              dirty.current = false;
+                              s.set({ openCardId: null });
+                            }
                             s.reloadBoard();
                           },
                         })
                       }
                     >
-                      Delete
+                      {tr("Delete")}
                     </SideButton>
                   </SideGroup>
                   <p className="px-1 text-[11px] leading-4 text-subtle">
-                    Created {timeAgo(card.createdAt)}
+                    {tf("Created {when}", { when: timeAgo(card.createdAt) })}
                     <br />
-                    Updated {timeAgo(card.updatedAt)}
-                    {card.completedAt && card.completed && (<><br />Completed {timeAgo(card.completedAt)}</>)}
+                    {tf("Updated {when}", { when: timeAgo(card.updatedAt) })}
+                    {card.completedAt && card.completed && (<><br />{tf("Completed {when}", { when: timeAgo(card.completedAt) })}</>)}
                   </p>
-                </div>
+                </fieldset>
               </div>
-            </fieldset>
+            </div>
           </>
         )}
       </div>
@@ -426,7 +459,19 @@ export function CardModal() {
 }
 
 const fmtLong = (d: string) =>
-  new Date(d + "T00:00").toLocaleDateString(undefined, { weekday: "short", month: "short", day: "numeric", year: "numeric" });
+  new Date(d + "T00:00").toLocaleDateString(locale(), { weekday: "short", month: "short", day: "numeric", year: "numeric" });
+
+/** Let Ctrl+Z remove a duplicated card again. */
+function recordDuplicate(fromId: number, newId: number) {
+  let id = newId;
+  useStore.getState().record({
+    label: tr("Duplicate card"),
+    undo: () => api.deleteCard(id),
+    redo: async () => {
+      id = await api.duplicateCard(fromId);
+    },
+  });
+}
 
 // ---------- Timer ----------
 
@@ -449,35 +494,37 @@ function TimerButton({ cardId, started, disabled, onChange }: { cardId: number; 
         await run(() => (started ? api.stopTimer() : api.startTimer(cardId)));
         await onChange();
       }}
-      title={started ? "Stop timer" : "Start timer"}
+      title={tr(started ? "Stop timer" : "Start timer")}
     >
-      {started ? formatClock((Date.now() - started) / 1000) : "Start timer"}
+      {started ? formatClock((Date.now() - started) / 1000) : tr("Start timer")}
     </Button>
   );
 }
 
-function TimeSection({ d, act, onEstimate }: { d: CardDetail; act: (fn: () => Promise<unknown>) => Promise<void>; onEstimate: (m: number) => void }) {
-  const s = useStore();
+type Act = (fn: () => Promise<unknown>) => Promise<boolean>;
+
+function TimeSection({ d, act, onEstimate }: { d: CardDetail; act: Act; onEstimate: (m: number) => void }) {
+  const s = useStore.getState();
+  const members = useStore((x) => x.board?.members) ?? [];
   const [manual, setManual] = useState("");
   const [note, setNote] = useState("");
   const [est, setEst] = useState(d.card.estimate ? formatMinutes(d.card.estimate) : "");
   useEffect(() => setEst(d.card.estimate ? formatMinutes(d.card.estimate) : ""), [d.card.estimate]);
-  const members = s.board?.members ?? [];
   const spent = d.card.timeSpent;
   const commitEst = () => {
     const m = parseDuration(est);
-    if (m === null) return s.notify("Use a duration like 1h 30m, 45m or 2h");
+    if (m === null) return s.notify(tr("Use a duration like 1h 30m, 45m or 2h"));
     if (m !== d.card.estimate) onEstimate(m);
   };
   const addManual = async () => {
     const m = parseDuration(manual);
-    if (!m) return s.notify("Use a duration like 1h 30m, 45m or 2h");
-    await act(() => api.addTimeEntry(d.card.id, m, note));
+    if (!m) return s.notify(tr("Use a duration like 1h 30m, 45m or 2h"));
+    if (!(await act(() => api.addTimeEntry(d.card.id, m, note)))) return;
     setManual("");
     setNote("");
   };
   return (
-    <Section icon={Clock} title={tr("Time tracking")} aside={<span className="text-xs text-muted">{formatMinutes(spent)} logged{d.card.estimate > 0 && ` of ${formatMinutes(d.card.estimate)}`}</span>}>
+    <Section icon={Clock} title={tr("Time tracking")} aside={<span className="text-xs text-muted">{d.card.estimate > 0 ? tf("{spent} logged of {estimate}", { spent: formatMinutes(spent), estimate: formatMinutes(d.card.estimate) }) : tf("{spent} logged", { spent: formatMinutes(spent) })}</span>}>
       {d.card.estimate > 0 && (
         <div className="mb-3 h-1.5 overflow-hidden rounded-full bg-hover">
           <div className={cn("h-full rounded-full", spent > d.card.estimate ? "bg-rose-400/70" : "bg-accent")} style={{ width: `${Math.min(100, (spent / d.card.estimate) * 100)}%` }} />
@@ -485,13 +532,13 @@ function TimeSection({ d, act, onEstimate }: { d: CardDetail; act: (fn: () => Pr
       )}
       <div className="flex flex-wrap items-center gap-2">
         <label className="flex items-center gap-2 text-xs text-muted">
-          Estimate
-          <Input value={est} placeholder="e.g. 2h" className="h-7 w-24" onChange={(e) => setEst(e.target.value)} onBlur={commitEst} onKeyDown={(e) => e.key === "Enter" && commitEst()} />
+          {tr("Estimate")}
+          <Input value={est} placeholder={tr("e.g. 2h")} className="h-7 w-24" onChange={(e) => setEst(e.target.value)} onBlur={commitEst} onKeyDown={(e) => e.key === "Enter" && commitEst()} />
         </label>
         <span className="mx-1 h-4 w-px bg-line" />
-        <Input value={manual} placeholder="Log time, e.g. 45m" className="h-7 w-36" onChange={(e) => setManual(e.target.value)} onKeyDown={(e) => e.key === "Enter" && addManual()} />
-        <Input value={note} placeholder="Note (optional)" className="h-7 w-40 flex-1" onChange={(e) => setNote(e.target.value)} onKeyDown={(e) => e.key === "Enter" && addManual()} />
-        <Button size="sm" onClick={addManual} disabled={!manual.trim()}>Log</Button>
+        <Input value={manual} aria-label={tr("Log time")} placeholder={tr("Log time, e.g. 45m")} className="h-7 w-36" onChange={(e) => setManual(e.target.value)} onKeyDown={(e) => e.key === "Enter" && addManual()} />
+        <Input value={note} aria-label={tr("Note")} placeholder={tr("Note (optional)")} className="h-7 w-40 flex-1" onChange={(e) => setNote(e.target.value)} onKeyDown={(e) => e.key === "Enter" && addManual()} />
+        <Button size="sm" onClick={addManual} disabled={!manual.trim()}>{tr("Log")}</Button>
       </div>
       {d.timeEntries.length > 0 && (
         <div className="mt-3 space-y-0.5">
@@ -500,11 +547,24 @@ function TimeSection({ d, act, onEstimate }: { d: CardDetail; act: (fn: () => Pr
             return (
               <div key={t.id} className="group flex h-7 items-center gap-2 text-xs text-muted">
                 {m ? <Avatar name={m.name} color={m.color} src={m.avatar || undefined} size={16} /> : <Clock size={13} />}
-                <span className="w-16 tabular-nums text-fg">{t.endedAt ? formatMinutes(Math.round((t.endedAt - t.startedAt) / 60000)) : "running"}</span>
+                <span className="w-16 tabular-nums text-fg">{t.endedAt ? formatMinutes(Math.round((t.endedAt - t.startedAt) / 60000)) : tr("running")}</span>
                 <span className="min-w-0 flex-1 truncate">{t.note}</span>
                 <span className="text-subtle">{timeAgo(t.startedAt)}</span>
                 {t.endedAt && (
-                  <IconButton icon={Trash2} label="Delete entry" size={12} className="h-6 w-6 opacity-0 group-hover:opacity-100" onClick={() => act(() => api.deleteTimeEntry(t.id))} />
+                  <IconButton
+                    icon={Trash2}
+                    label={tr("Delete entry")}
+                    size={12}
+                    className="h-6 w-6 opacity-0 group-focus-within:opacity-100 group-hover:opacity-100"
+                    onClick={() =>
+                      s.ask({
+                        title: tr("Delete time entry"),
+                        message: tf("{time} of logged time will be removed from this card.", { time: formatMinutes(Math.round((t.endedAt! - t.startedAt) / 60000)) }),
+                        action: tr("Delete"),
+                        onConfirm: () => void act(() => api.deleteTimeEntry(t.id)),
+                      })
+                    }
+                  />
                 )}
               </div>
             );
@@ -517,7 +577,16 @@ function TimeSection({ d, act, onEstimate }: { d: CardDetail; act: (fn: () => Pr
 
 // ---------- Checklist with subtasks ----------
 
-function Checklist({ items, cardId, act, onOpenCard }: { items: ChecklistItem[]; cardId: number; act: (fn: () => Promise<unknown>) => Promise<void>; onOpenCard: (id: number) => void }) {
+/** Re-create checklist items (with their subtasks) that were deleted, for undo. Returns the new top id. */
+async function restoreChecklist(cardId: number, all: ChecklistItem[], root: ChecklistItem, parent: number | null): Promise<number> {
+  const id = await api.addChecklistItem(cardId, root.text, parent);
+  if (root.done) await api.updateChecklistItem(id, undefined, true);
+  for (const c of all.filter((x) => x.parentId === root.id)) await restoreChecklist(cardId, all, c, id);
+  return id;
+}
+
+function Checklist({ items, cardId, act, onOpenCard }: { items: ChecklistItem[]; cardId: number; act: Act; onOpenCard: (id: number) => void }) {
+  const st = useStore.getState();
   const children = useMemo(() => {
     const m = new Map<number | null, ChecklistItem[]>();
     for (const i of items) m.set(i.parentId, [...(m.get(i.parentId) ?? []), i]);
@@ -525,15 +594,43 @@ function Checklist({ items, cardId, act, onOpenCard }: { items: ChecklistItem[];
   }, [items]);
   const [addingTo, setAddingTo] = useState<number | null>(null);
   const done = items.filter((i) => i.done).length;
+  const addItem = async (text: string, parent: number | null) => {
+    let id = 0;
+    if (await act(async () => { id = await api.addChecklistItem(cardId, text, parent); }))
+      st.record({ label: tr("Add item"), undo: () => api.deleteChecklistItem(id), redo: async () => { id = await api.addChecklistItem(cardId, text, parent); } });
+  };
   const render = (parent: number | null, depth: number): React.ReactNode =>
     (children.get(parent) ?? []).map((item) => (
       <div key={item.id}>
         <ChecklistRow
           item={item}
           depth={depth}
-          onToggle={() => act(() => api.updateChecklistItem(item.id, undefined, !item.done))}
-          onRename={(t) => act(() => api.updateChecklistItem(item.id, t))}
-          onDelete={() => act(() => api.deleteChecklistItem(item.id))}
+          onToggle={async () => {
+            if (await act(() => api.updateChecklistItem(item.id, undefined, !item.done)))
+              st.record({ label: tr("Check item"), undo: () => api.updateChecklistItem(item.id, undefined, item.done), redo: () => api.updateChecklistItem(item.id, undefined, !item.done) });
+          }}
+          onRename={async (t) => {
+            if (await act(() => api.updateChecklistItem(item.id, t)))
+              st.record({ label: tr("Rename item"), undo: () => api.updateChecklistItem(item.id, item.text), redo: () => api.updateChecklistItem(item.id, t) });
+          }}
+          onDelete={() => {
+            const subs = items.filter((x) => x.parentId === item.id).length;
+            st.ask({
+              title: tr("Delete item"),
+              message: subs ? tf("\"{text}\" and its subtasks will be deleted.", { text: item.text }) : tf("\"{text}\" will be deleted.", { text: item.text }),
+              action: tr("Delete"),
+              onConfirm: async () => {
+                const snapshot = items;
+                let id = item.id;
+                if (await act(() => api.deleteChecklistItem(id)))
+                  st.record({
+                    label: tr("Delete item"),
+                    undo: async () => { id = await restoreChecklist(cardId, snapshot, item, item.parentId); },
+                    redo: () => api.deleteChecklistItem(id),
+                  });
+              },
+            });
+          }}
           onAddSub={() => setAddingTo(item.id)}
           onConvert={async () => {
             let newId: number | undefined;
@@ -546,7 +643,7 @@ function Checklist({ items, cardId, act, onOpenCard }: { items: ChecklistItem[];
         {render(item.id, depth + 1)}
         {addingTo === item.id && (
           <div style={{ paddingLeft: (depth + 1) * 22 }}>
-            <AddItem autoOpen placeholder="Add a subtask…" onClose={() => setAddingTo(null)} onAdd={(t) => act(() => api.addChecklistItem(cardId, t, item.id))} />
+            <AddItem autoOpen placeholder={tr("Add a subtask…")} onClose={() => setAddingTo(null)} onAdd={(t) => addItem(t, item.id)} />
           </div>
         )}
       </div>
@@ -559,7 +656,7 @@ function Checklist({ items, cardId, act, onOpenCard }: { items: ChecklistItem[];
         </div>
       )}
       <div className="space-y-0.5">{render(null, 0)}</div>
-      <AddItem onAdd={(t) => act(() => api.addChecklistItem(cardId, t))} />
+      <AddItem onAdd={(t) => addItem(t, null)} />
     </Section>
   );
 }
@@ -574,6 +671,10 @@ function ChecklistRow({ item, depth, onToggle, onRename, onDelete, onAddSub, onC
     <div className="group -ml-1 flex min-h-8 items-center gap-2 rounded-md px-1 hover:bg-hover/50" style={{ marginLeft: depth * 22 - 4 }}>
       {depth > 0 && <CornerDownRight size={12} className="-mr-1 shrink-0 text-subtle" />}
       <button
+        type="button"
+        role="checkbox"
+        aria-checked={item.done}
+        aria-label={item.text}
         onClick={onToggle}
         className={cn("flex h-4 w-4 shrink-0 items-center justify-center rounded border transition-colors", item.done ? "border-accent bg-accent text-app" : "border-line-strong hover:border-subtle")}
       >
@@ -603,7 +704,7 @@ function ChecklistRow({ item, depth, onToggle, onRename, onDelete, onAddSub, onC
         <span onDoubleClick={() => setEditing(true)} className={cn("flex-1 py-1 text-[13px] leading-5", item.done && "text-subtle line-through")}>{item.text}</span>
       )}
       {!editing && (
-        <div className="flex opacity-0 group-hover:opacity-100">
+        <div className="flex opacity-0 group-focus-within:opacity-100 group-hover:opacity-100">
           {depth < 3 && <IconButton icon={Plus} label={tr("Add subtask")} className="h-6 w-6" size={13} onClick={onAddSub} />}
           <IconButton icon={SquareStack} label={tr("Convert to card")} className="h-6 w-6" size={13} onClick={onConvert} />
           <IconButton icon={Pencil} label={tr("Edit")} className="h-6 w-6" size={13} onClick={() => setEditing(true)} />
@@ -614,7 +715,7 @@ function ChecklistRow({ item, depth, onToggle, onRename, onDelete, onAddSub, onC
   );
 }
 
-function AddItem({ onAdd, autoOpen, onClose, placeholder = "Add an item…" }: { onAdd: (t: string) => Promise<void>; autoOpen?: boolean; onClose?: () => void; placeholder?: string }) {
+function AddItem({ onAdd, autoOpen, onClose, placeholder = tr("Add an item…") }: { onAdd: (t: string) => Promise<void>; autoOpen?: boolean; onClose?: () => void; placeholder?: string }) {
   const [open, setOpenState] = useState(!!autoOpen);
   const [v, setV] = useState("");
   const setOpen = (o: boolean) => {
@@ -624,7 +725,7 @@ function AddItem({ onAdd, autoOpen, onClose, placeholder = "Add an item…" }: {
   if (!open)
     return (
       <Button size="sm" variant="ghost" icon={Plus} className="mt-1 -ml-2" onClick={() => setOpen(true)}>
-        Add item
+        {tr("Add item")}
       </Button>
     );
   const submit = async () => {
@@ -648,44 +749,45 @@ function AddItem({ onAdd, autoOpen, onClose, placeholder = "Add an item…" }: {
         }}
         onBlur={() => !v.trim() && setOpen(false)}
       />
-      <Button size="sm" variant="primary" onMouseDown={(e) => e.preventDefault()} onClick={submit}>Add</Button>
+      <Button size="sm" variant="primary" onMouseDown={(e) => e.preventDefault()} onClick={submit}>{tr("Add")}</Button>
     </div>
   );
 }
 
 // ---------- Dependencies & links ----------
 
-function Relations({ d, act }: { d: CardDetail; act: (fn: () => Promise<unknown>) => Promise<void> }) {
-  const s = useStore();
-  const go = (r: CardRef) => s.openCard(r.id, r.boardId);
+function Relations({ d, act, canEdit, onOpen }: { d: CardDetail; act: Act; canEdit: boolean; onOpen: (r: CardRef) => void }) {
+  const go = onOpen;
   const Row = ({ r, onRemove }: { r: CardRef; onRemove: () => void }) => (
     <div className="group flex h-8 items-center gap-2 rounded-md px-1 hover:bg-hover/50">
       {r.completed ? <CheckCircle2 size={14} className="shrink-0 text-emerald-300/80 light:text-emerald-700" /> : <Circle size={14} className="shrink-0 text-subtle" />}
-      <button type="button" disabled={false} onClick={() => go(r)} className={cn("min-w-0 flex-1 truncate text-left text-[13px] hover:underline", r.completed && "text-muted line-through")}>
+      <button type="button" onClick={() => go(r)} className={cn("min-w-0 flex-1 truncate text-left text-[13px] hover:underline", r.completed && "text-muted line-through")}>
         {r.title}
       </button>
       <span className="truncate text-[11px] text-subtle">{r.boardName} / {r.listName}</span>
-      <IconButton icon={X} label={tr("Remove")} size={12} className="h-6 w-6 opacity-0 group-hover:opacity-100" onClick={onRemove} />
+      {canEdit && <IconButton icon={X} label={tr("Remove")} size={12} className="h-6 w-6 opacity-0 group-focus-within:opacity-100 group-hover:opacity-100" onClick={onRemove} />}
     </div>
   );
   const empty = !d.blockedBy.length && !d.blocking.length && !d.links.length;
   return (
     <Section
       icon={Link2}
-      title="Dependencies & links"
+      title={tr("Dependencies & links")}
       aside={
-        <div className="flex gap-1">
-          <CardPicker label="Blocked by…" exclude={d.card.id} onPick={(r) => act(() => api.addDependency(d.card.id, r.id))} />
-          <CardPicker label="Link card…" exclude={d.card.id} onPick={(r) => act(() => api.addCardLink(d.card.id, r.id))} />
-        </div>
+        canEdit && (
+          <div className="flex gap-1">
+            <CardPicker label={tr("Blocked by…")} exclude={d.card.id} onPick={(r) => act(() => api.addDependency(d.card.id, r.id))} />
+            <CardPicker label={tr("Link card…")} exclude={d.card.id} onPick={(r) => act(() => api.addCardLink(d.card.id, r.id))} />
+          </div>
+        )
       }
     >
-      {empty && <p className="text-[13px] text-subtle">Link related cards on any board, or mark cards this one is waiting on.</p>}
-      {d.blockedBy.length > 0 && <SubHead>Blocked by</SubHead>}
+      {empty && <p className="text-[13px] text-subtle">{tr(canEdit ? "Link related cards on any board, or mark cards this one is waiting on." : "No linked cards")}</p>}
+      {d.blockedBy.length > 0 && <SubHead>{tr("Blocked by")}</SubHead>}
       {d.blockedBy.map((r) => <Row key={`b${r.id}`} r={r} onRemove={() => act(() => api.removeDependency(d.card.id, r.id))} />)}
-      {d.blocking.length > 0 && <SubHead>Blocking</SubHead>}
+      {d.blocking.length > 0 && <SubHead>{tr("Blocking")}</SubHead>}
       {d.blocking.map((r) => <Row key={`k${r.id}`} r={r} onRemove={() => act(() => api.removeDependency(r.id, d.card.id))} />)}
-      {d.links.length > 0 && <SubHead>Linked</SubHead>}
+      {d.links.length > 0 && <SubHead>{tr("Linked")}</SubHead>}
       {d.links.map((r) => <Row key={`l${r.id}`} r={r} onRemove={() => act(() => api.removeCardLink(d.card.id, r.id))} />)}
     </Section>
   );
@@ -705,12 +807,12 @@ function CardPicker({ label, exclude, onPick }: { label: string; exclude: number
     <Popover width="w-80" align="right" trigger={({ toggle }) => <Button size="sm" variant="ghost" icon={Plus} onClick={toggle}>{label}</Button>}>
       {(close) => (
         <div className="space-y-1">
-          <Input autoFocus value={q} placeholder="Search cards on any board…" onChange={(e) => setQ(e.target.value)} onKeyDown={(e) => e.stopPropagation()} />
+          <Input autoFocus value={q} placeholder={tr("Search cards on any board…")} onChange={(e) => setQ(e.target.value)} onKeyDown={(e) => e.stopPropagation()} />
           <div className="max-h-64 overflow-y-auto">
             {res.map((r) => (
               <MenuItem key={r.id} onClick={() => { close(); onPick(r); }} hint={r.boardName}>{r.title}</MenuItem>
             ))}
-            {!res.length && <p className="px-2 py-3 text-xs text-subtle">No matching cards</p>}
+            {!res.length && <p className="px-2 py-3 text-xs text-subtle">{tr("No matching cards")}</p>}
           </div>
         </div>
       )}
@@ -722,8 +824,8 @@ function CardPicker({ label, exclude, onPick }: { label: string; exclude: number
 
 const QUICK_REACTIONS = ["👍", "❤️", "🎉", "😄", "👀", "🚀", "✅", "🙏"];
 
-function Discussion({ d, act }: { d: CardDetail; act: (fn: () => Promise<unknown>) => Promise<void> }) {
-  const s = useStore();
+function Discussion({ d, act, canEdit }: { d: CardDetail; act: Act; canEdit: boolean }) {
+  const s = useStore(useShallow((x) => ({ members: x.members, board: x.board, currentMemberId: x.currentMemberId, ask: x.ask })));
   const [tab, setTab] = useState<"comments" | "activity">("comments");
   const byId = new Map(s.members.map((m) => [m.id, m]));
   // Mention suggestions: people on this board plus everyone in the community for shared boards.
@@ -747,13 +849,13 @@ function Discussion({ d, act }: { d: CardDetail; act: (fn: () => Promise<unknown
         {m ? <Avatar name={m.name} color={m.color} src={m.avatar || undefined} size={reply ? 22 : 26} /> : <span className={cn("shrink-0 rounded-full bg-hover", reply ? "h-[22px] w-[22px]" : "h-[26px] w-[26px]")} />}
         <div className="min-w-0 flex-1">
           <div className="flex items-center gap-2 text-xs">
-            <span className="font-semibold">{m?.name ?? "Unknown"}</span>
-            <span className="text-subtle">{timeAgo(c.createdAt)}{c.updatedAt !== c.createdAt && " · edited"}</span>
-            {mine && editing !== c.id && (
-              <span className="ml-auto flex opacity-0 group-hover:opacity-100">
-                <IconButton icon={Pencil} label="Edit comment" size={12} className="h-6 w-6" onClick={() => { setEditing(c.id); setEditText(c.body); }} />
-                <IconButton icon={Trash2} label="Delete comment" size={12} className="h-6 w-6"
-                  onClick={() => s.ask({ title: "Delete comment", message: reply ? "This reply will be permanently deleted." : "This comment and its replies will be permanently deleted.", action: "Delete", onConfirm: () => act(() => api.deleteComment(c.id)) })} />
+            <span className="font-semibold">{m?.name ?? tr("Unknown")}</span>
+            <span className="text-subtle">{timeAgo(c.createdAt)}{c.updatedAt !== c.createdAt && ` · ${tr("edited")}`}</span>
+            {mine && canEdit && editing !== c.id && (
+              <span className="ml-auto flex opacity-0 group-focus-within:opacity-100 group-hover:opacity-100">
+                <IconButton icon={Pencil} label={tr("Edit comment")} size={12} className="h-6 w-6" onClick={() => { setEditing(c.id); setEditText(c.body); }} />
+                <IconButton icon={Trash2} label={tr("Delete comment")} size={12} className="h-6 w-6"
+                  onClick={() => s.ask({ title: tr("Delete comment"), message: tr(reply ? "This reply will be permanently deleted." : "This comment and its replies will be permanently deleted."), action: tr("Delete"), onConfirm: () => void act(() => api.deleteComment(c.id)) })} />
               </span>
             )}
           </div>
@@ -761,8 +863,8 @@ function Discussion({ d, act }: { d: CardDetail; act: (fn: () => Promise<unknown
             <div className="mt-1 space-y-1.5">
               <Textarea autoFocus rows={3} value={editText} onChange={(e) => setEditText(e.target.value)} onKeyDown={(e) => e.stopPropagation()} />
               <div className="flex gap-1.5">
-                <Button size="sm" variant="primary" onClick={async () => { await act(() => api.updateComment(c.id, editText)); setEditing(null); }}>Save</Button>
-                <Button size="sm" variant="ghost" onClick={() => setEditing(null)}>Cancel</Button>
+                <Button size="sm" variant="primary" onClick={async () => { if (await act(() => api.updateComment(c.id, editText))) setEditing(null); }}>{tr("Save")}</Button>
+                <Button size="sm" variant="ghost" onClick={() => setEditing(null)}>{tr("Cancel")}</Button>
               </div>
             </div>
           ) : (
@@ -771,11 +873,13 @@ function Discussion({ d, act }: { d: CardDetail; act: (fn: () => Promise<unknown
           <div className="mt-1 flex flex-wrap items-center gap-1">
             {c.reactions.map((r) => {
               const me = s.currentMemberId !== null && r.memberIds.includes(s.currentMemberId);
-              const who = r.memberIds.map((id) => byId.get(id)?.name ?? "Someone").join(", ");
+              const who = r.memberIds.map((id) => byId.get(id)?.name ?? tr("Someone")).join(", ");
               return (
                 <button
                   key={r.emoji}
                   title={who}
+                  disabled={!canEdit}
+                  aria-pressed={me}
                   onClick={() => act(() => api.toggleReaction(c.id, r.emoji))}
                   className={cn("anim-pop inline-flex h-6 items-center gap-1 rounded-full border px-2 text-xs tabular-nums transition-colors",
                     me ? "border-accent/60 bg-accent/15 text-fg" : "border-line-strong text-muted hover:bg-hover")}
@@ -784,10 +888,10 @@ function Discussion({ d, act }: { d: CardDetail; act: (fn: () => Promise<unknown
                 </button>
               );
             })}
-            <Popover
+            {canEdit && <Popover
               width="w-auto"
               trigger={({ toggle }) => (
-                <button onClick={toggle} title="Add reaction" className="inline-flex h-6 w-6 items-center justify-center rounded-full text-subtle opacity-0 transition-opacity hover:bg-hover hover:text-fg group-hover:opacity-100">
+                <button onClick={toggle} title={tr("Add reaction")} aria-label={tr("Add reaction")} className="inline-flex h-6 w-6 items-center justify-center rounded-full text-subtle opacity-0 transition-opacity hover:bg-hover hover:text-fg focus-visible:opacity-100 group-focus-within:opacity-100 group-hover:opacity-100">
                   <SmilePlus size={13} />
                 </button>
               )}
@@ -801,10 +905,10 @@ function Discussion({ d, act }: { d: CardDetail; act: (fn: () => Promise<unknown
                   ))}
                 </div>
               )}
-            </Popover>
-            {!reply && (
+            </Popover>}
+            {!reply && canEdit && (
               <button onClick={() => setReplyTo(replyTo === c.id ? null : c.id)} className="inline-flex h-6 items-center gap-1 rounded px-1.5 text-xs text-subtle hover:bg-hover hover:text-fg">
-                <CornerDownRight size={12} /> Reply
+                <CornerDownRight size={12} /> {tr("Reply")}
               </button>
             )}
           </div>
@@ -821,7 +925,7 @@ function Discussion({ d, act }: { d: CardDetail; act: (fn: () => Promise<unknown
           value={tab}
           onChange={setTab}
           items={[
-            { id: "comments", label: `Comments${d.comments.length ? ` · ${d.comments.length}` : ""}` },
+            { id: "comments", label: `${tr("Comments")}${d.comments.length ? ` · ${d.comments.length}` : ""}` },
             { id: "activity", label: tr("Activity"), icon: ActivityIcon },
           ]}
         />
@@ -829,7 +933,8 @@ function Discussion({ d, act }: { d: CardDetail; act: (fn: () => Promise<unknown
       <div className="pl-[23px]">
         {tab === "comments" ? (
           <div className="space-y-4">
-            <CommentComposer members={members} onSubmit={(body) => act(() => api.addComment(d.card.id, body))} />
+            {canEdit && <CommentComposer members={members} onSubmit={(body) => act(() => api.addComment(d.card.id, body))} />}
+            {!canEdit && top.length === 0 && <p className="text-[13px] text-subtle">{tr("No comments yet")}</p>}
             {top.map((c) => {
               const rs = replies(c.id);
               return (
@@ -843,8 +948,8 @@ function Discussion({ d, act }: { d: CardDetail; act: (fn: () => Promise<unknown
                           <CommentComposer
                             members={members}
                             autoFocus
-                            placeholder="Reply… Ctrl+Enter to send"
-                            onSubmit={async (body) => { await act(() => api.replyComment(d.card.id, c.id, body)); setReplyTo(null); }}
+                            placeholder={tr("Reply… Ctrl+Enter to send")}
+                            onSubmit={async (body) => { if (await act(() => api.replyComment(d.card.id, c.id, body))) setReplyTo(null); return true; }}
                           />
                         </div>
                       )}
@@ -855,7 +960,7 @@ function Discussion({ d, act }: { d: CardDetail; act: (fn: () => Promise<unknown
             })}
           </div>
         ) : d.activity.length === 0 ? (
-          <p className="text-[13px] text-subtle">No activity yet</p>
+          <p className="text-[13px] text-subtle">{tr("No activity yet")}</p>
         ) : (
           <div className="-mx-2">{d.activity.map((a) => <ActivityItem key={a.id} a={a} />)}</div>
         )}
@@ -866,7 +971,7 @@ function Discussion({ d, act }: { d: CardDetail; act: (fn: () => Promise<unknown
 
 function CommentComposer({ members, onSubmit, autoFocus, placeholder }: {
   members: { id: number; name: string; color: string; avatar?: string }[];
-  onSubmit: (b: string) => Promise<void>;
+  onSubmit: (b: string) => Promise<boolean>;
   autoFocus?: boolean;
   placeholder?: string;
 }) {
@@ -889,8 +994,8 @@ function CommentComposer({ members, onSubmit, autoFocus, placeholder }: {
   };
   const submit = async () => {
     if (!v.trim()) return;
-    await onSubmit(v.trim());
-    setV("");
+    // Keep the text if sending failed, so nothing is lost.
+    if (await onSubmit(v.trim())) setV("");
   };
   return (
     <div className="relative">
@@ -899,7 +1004,7 @@ function CommentComposer({ members, onSubmit, autoFocus, placeholder }: {
         rows={focused || v ? 3 : 1}
         value={v}
         autoFocus={autoFocus}
-        placeholder={placeholder ?? "Write a comment… Use @ to mention someone. Markdown supported."}
+        placeholder={placeholder ?? tr("Write a comment… Use @ to mention someone. Markdown supported.")}
         onFocus={() => setFocused(true)}
         onBlur={() => setTimeout(() => setFocused(false), 150)}
         onChange={(e) => {
@@ -928,8 +1033,8 @@ function CommentComposer({ members, onSubmit, autoFocus, placeholder }: {
       )}
       {(focused || v) && (
         <div className="mt-1.5 flex items-center gap-2">
-          <Button size="sm" variant="primary" onMouseDown={(e) => e.preventDefault()} onClick={submit} disabled={!v.trim()}>Comment</Button>
-          <span className="text-[11px] text-subtle">Ctrl+Enter to send</span>
+          <Button size="sm" variant="primary" onMouseDown={(e) => e.preventDefault()} onClick={submit} disabled={!v.trim()}>{tr("Comment")}</Button>
+          <span className="text-[11px] text-subtle">{tr("Ctrl+Enter to send")}</span>
         </div>
       )}
     </div>
@@ -953,12 +1058,12 @@ function FieldInput({ field, value, onSave }: { field: CustomField; value: strin
       ) : field.kind === "checkbox" ? (
         <input type="checkbox" checked={value === "true"} onChange={(e) => onSave(e.target.checked ? "true" : "")} />
       ) : field.kind === "date" ? (
-        <DateInput value={value} onChange={onSave} placeholder="No date" className="w-full" />
+        <DateInput value={value} onChange={onSave} placeholder={tr("No date")} className="w-full" />
       ) : (
         <Input
           value={v}
           inputMode={field.kind === "number" ? "decimal" : undefined}
-          placeholder={field.kind === "number" ? "0" : "Empty"}
+          placeholder={field.kind === "number" ? "0" : tr("Empty")}
           onChange={(e) => setV(e.target.value)}
           onBlur={commit}
           onKeyDown={(e) => e.key === "Enter" && commit()}
@@ -976,10 +1081,10 @@ function DateField({ label, icon: Icon, value, onChange }: { label: string; icon
       <label className="flex h-8 items-center gap-2 rounded-md border border-line-strong bg-card px-2 text-[13px] focus-within:border-subtle" title={label}>
         <Icon size={15} className="shrink-0 text-muted" />
         <span className="w-8 shrink-0 text-[11px] text-subtle">{label}</span>
-        <DateInput bare icon={false} clearable={false} value={value} onChange={onChange} placeholder="None" className="min-w-0 flex-1 !px-0 text-fg hover:!bg-transparent" aria-label={`${label} date`} />
+        <DateInput bare icon={false} clearable={false} value={value} onChange={onChange} placeholder={tr("None")} className="min-w-0 flex-1 !px-0 text-fg hover:!bg-transparent" aria-label={tf("{label} date", { label })} />
       </label>
       {value && (
-        <button title={`Clear ${label.toLowerCase()} date`} onClick={() => onChange("")} className="absolute -right-1.5 -top-1.5 hidden h-4 w-4 items-center justify-center rounded-full border border-line-strong bg-panel text-subtle hover:text-fg group-hover/date:flex">
+        <button title={tf("Clear {label} date", { label: label.toLowerCase() })} aria-label={tf("Clear {label} date", { label: label.toLowerCase() })} onClick={() => onChange("")} className="absolute -right-1.5 -top-1.5 flex h-4 w-4 items-center justify-center rounded-full border border-line-strong bg-panel text-subtle opacity-0 hover:text-fg focus-visible:opacity-100 group-focus-within/date:opacity-100 group-hover/date:opacity-100">
           <X size={10} />
         </button>
       )}
@@ -1034,25 +1139,25 @@ function ReminderField({ card, onChange }: { card: { remindAt: number | null; re
       trigger={({ toggle }) => (
         <button onClick={toggle} className={cn("flex h-8 w-full items-center gap-2 rounded-md border border-line-strong bg-card px-2 text-left text-[13px] hover:bg-hover", card.remindAt && "text-accent")}>
           <BellRing size={15} className="shrink-0" />
-          <span className="min-w-0 flex-1 truncate">{card.remindAt ? formatWhen(card.remindAt) : <span className="text-muted">Remind me</span>}</span>
+          <span className="min-w-0 flex-1 truncate">{card.remindAt ? formatWhen(card.remindAt) : <span className="text-muted">{tr("Remind me")}</span>}</span>
           {card.remindRepeat && <Repeat size={12} className="shrink-0 text-muted" />}
         </button>
       )}
     >
       {(close) => (
         <div className="space-y-2 p-2">
-          <div className="text-[11px] font-semibold uppercase tracking-wide text-subtle">Remind me</div>
+          <div className="text-[11px] font-semibold uppercase tracking-wide text-subtle">{tr("Remind me")}</div>
           {snoozeTimes().map(([label, t]) => (
             <MenuItem key={label} onClick={() => { close(); onChange(t, card.remindRepeat); }} hint={<span className="text-[11px]">{formatWhen(t)}</span>}>{label}</MenuItem>
           ))}
           <MenuSeparator />
-          <DateInput time value={custom} onChange={setCustom} placeholder="Pick a date and time" className="w-full bg-card" />
+          <DateInput time value={custom} onChange={setCustom} placeholder={tr("Pick a date and time")} className="w-full bg-card" />
           <Select value={card.remindRepeat} onChange={(e) => card.remindAt && onChange(card.remindAt, e.target.value)} className="w-full" disabled={!card.remindAt}>
-            {REMIND_REPEATS.map(([v, l]) => <option key={v} value={v}>{l}</option>)}
+            {REMIND_REPEATS.map(([v, l]) => <option key={v} value={v}>{tr(l)}</option>)}
           </Select>
           <div className="flex gap-1.5">
-            <Button size="sm" variant="primary" className="flex-1" disabled={!custom} onClick={() => { close(); onChange(new Date(custom).getTime(), card.remindRepeat); }}>Set</Button>
-            {card.remindAt && <Button size="sm" variant="ghost" onClick={() => { close(); onChange(null, ""); }}>Clear</Button>}
+            <Button size="sm" variant="primary" className="flex-1" disabled={!custom} onClick={() => { close(); onChange(new Date(custom).getTime(), card.remindRepeat); }}>{tr("Set")}</Button>
+            {card.remindAt && <Button size="sm" variant="ghost" onClick={() => { close(); onChange(null, ""); }}>{tr("Clear")}</Button>}
           </div>
         </div>
       )}
@@ -1070,7 +1175,7 @@ function CoverBanner({ cover, onClick }: { cover: string; onClick: () => void })
   // Like Trello: the whole picture, centred on a dark band; click to view it full size.
   if (img)
     return src ? (
-      <button type="button" onClick={onClick} title="View picture" className="group relative flex h-48 w-full items-center justify-center overflow-hidden rounded-t-xl bg-black/30">
+      <button type="button" onClick={onClick} title={tr("View picture")} className="group relative flex h-48 w-full items-center justify-center overflow-hidden rounded-t-xl bg-black/30">
         <img src={src} alt="" aria-hidden className="absolute inset-0 h-full w-full scale-110 object-cover opacity-30 blur-2xl" />
         <img src={src} alt="" className="anim-fade relative h-full w-auto max-w-full object-contain transition-transform duration-300 group-hover:scale-[1.03]" />
       </button>
@@ -1092,21 +1197,21 @@ function CoverThumb({ id, active, onClick }: { id: number; active: boolean; onCl
 function CoverPicker({ cover, images, onPick }: { cover: string; images: { id: number; name: string }[]; onPick: (c: string) => void }) {
   return (
     <div className="space-y-2.5 p-2">
-      <div className="text-[11px] font-semibold uppercase tracking-wide text-subtle">Color</div>
+      <div className="text-[11px] font-semibold uppercase tracking-wide text-subtle">{tr("Color")}</div>
       <div className="grid grid-cols-4 gap-1.5">
         {SWATCH_NAMES.map((c) => (
           <button key={c} title={c} onClick={() => onPick(c)} className={cn("h-8 rounded-md border-2", swatch(c), cover === c ? "border-fg" : "border-transparent")} />
         ))}
       </div>
-      <div className="text-[11px] font-semibold uppercase tracking-wide text-subtle">Image</div>
+      <div className="text-[11px] font-semibold uppercase tracking-wide text-subtle">{tr("Image")}</div>
       {images.length === 0 ? (
-        <p className="text-xs text-muted">Attach a picture to this card to use it as the cover.</p>
+        <p className="text-xs text-muted">{tr("Attach a picture to this card to use it as the cover.")}</p>
       ) : (
         <div className="grid grid-cols-3 gap-1.5">
           {images.map((a) => <CoverThumb key={a.id} id={a.id} active={cover === `image:${a.id}`} onClick={() => onPick(`image:${a.id}`)} />)}
         </div>
       )}
-      {cover && <Button size="sm" variant="ghost" className="w-full" onClick={() => onPick("")}>Remove cover</Button>}
+      {cover && <Button size="sm" variant="ghost" className="w-full" onClick={() => onPick("")}>{tr("Remove cover")}</Button>}
     </div>
   );
 }
@@ -1123,9 +1228,10 @@ function SideGroup({ title, children }: { title: string; children: React.ReactNo
 function SideButton({ icon: Icon, children, onClick, danger }: { icon: React.ElementType; children: React.ReactNode; onClick: () => void; danger?: boolean }) {
   return (
     <button
+      type="button"
       onClick={onClick}
       className={cn(
-        "flex h-8 w-full items-center gap-2 rounded-md border border-line-strong bg-card px-2 text-[13px] transition-colors disabled:opacity-40",
+        "flex h-8 w-full items-center gap-2 rounded-md border border-line-strong bg-card px-2 text-[13px] transition-colors outline-none focus-visible:ring-2 focus-visible:ring-line-strong disabled:opacity-40",
         danger ? "text-rose-300 light:text-rose-700 hover:bg-rose-500/10" : "text-fg hover:bg-hover",
       )}
     >
@@ -1194,18 +1300,28 @@ function PresenceBanner({ boardId, cardId }: { boardId: number; cardId: number }
     <div className="anim-drop flex items-center gap-2 border-b border-line bg-accent/10 px-6 py-2 text-xs">
       <span className="flex -space-x-1">{others.slice(0, 3).map((o) => <MemberAvatar key={o.uid} memberId={o.memberId} name={o.name} size={18} />)}</span>
       {typing.length ? (
-        <span className="inline-flex items-center gap-1.5"><b>{names(typing)}</b> {typing.length === 1 ? "is" : "are"} typing here <TypingDots /></span>
+        <span className="inline-flex items-center gap-1.5"><b>{names(typing)}</b> {tr(typing.length === 1 ? "is typing here" : "are typing here")} <TypingDots /></span>
       ) : (
-        <span><b>{names(others)}</b> {others.length === 1 ? "has" : "have"} this card open. Edits sync instantly, so coordinate before both changing the description.</span>
+        <span><b>{names(others)}</b> {tr(others.length === 1 ? "has this card open. Edits sync instantly, so coordinate before both changing the description." : "have this card open. Edits sync instantly, so coordinate before both changing the description.")}</span>
       )}
     </div>
   );
 }
 
-function DescriptionEditor({ value, onSave, readOnly }: { value: string; onSave: (v: string) => void; readOnly?: boolean }) {
+function DescriptionEditor({ value, onSave, readOnly, dirtyRef, confirmDiscard }: {
+  value: string;
+  onSave: (v: string) => void;
+  readOnly?: boolean;
+  /** Set while there's unsaved text, so the card can ask before closing. */
+  dirtyRef: React.MutableRefObject<boolean>;
+  /** Runs the callback after asking whether unsaved text may be thrown away. */
+  confirmDiscard: (fn: () => void) => void;
+}) {
   const [editing, setEditing] = useState(false);
   const [preview, setPreview] = useState(false);
   const [v, setV] = useState(value);
+  dirtyRef.current = editing && v !== value;
+  useEffect(() => () => void (dirtyRef.current = false), []);
   const ref = useRef<HTMLTextAreaElement>(null);
   // The description you started editing from; if it changes underneath you, warn instead of discarding your draft.
   const base = useRef(value);
@@ -1225,7 +1341,7 @@ function DescriptionEditor({ value, onSave, readOnly }: { value: string; onSave:
       </div>
     ) : (
       <div onClick={() => !readOnly && setEditing(true)} className="min-h-16 cursor-text rounded-md border border-dashed border-line-strong px-3 py-2 text-[13px] text-subtle hover:border-subtle">
-        {readOnly ? "No description" : "Add a more detailed description… Markdown is supported."}
+        {tr(readOnly ? "No description" : "Add a more detailed description… Markdown is supported.")}
       </div>
     );
   const save = () => {
@@ -1233,7 +1349,18 @@ function DescriptionEditor({ value, onSave, readOnly }: { value: string; onSave:
     setPreview(false);
     setConflict(false);
     base.current = v;
+    dirtyRef.current = false;
     if (v !== value) onSave(v);
+  };
+  const cancel = () => {
+    const discard = () => {
+      setV(value);
+      setEditing(false);
+      setPreview(false);
+      setConflict(false);
+    };
+    if (v === value) return discard();
+    confirmDiscard(discard);
   };
   const format = (wrap: [string, string], line?: boolean) => {
     const el = ref.current;
@@ -1259,23 +1386,23 @@ function DescriptionEditor({ value, onSave, readOnly }: { value: string; onSave:
     <div className="space-y-2">
       {conflict && (
         <div className="anim-drop flex items-center gap-2 rounded-md border border-amber-400/40 bg-amber-400/10 px-3 py-2 text-xs">
-          <span className="flex-1">Someone else changed this description while you were editing. Saving will replace their version.</span>
-          <Button size="sm" variant="ghost" onClick={() => { setV(value); base.current = value; setConflict(false); }}>Use theirs</Button>
-          <Button size="sm" variant="ghost" onClick={() => { navigator.clipboard?.writeText(v); setV(value); base.current = value; setConflict(false); }}>Copy mine, use theirs</Button>
+          <span className="flex-1">{tr("Someone else changed this description while you were editing. Saving will replace their version.")}</span>
+          <Button size="sm" variant="ghost" onClick={() => { setV(value); base.current = value; setConflict(false); }}>{tr("Use theirs")}</Button>
+          <Button size="sm" variant="ghost" onClick={() => { navigator.clipboard?.writeText(v).catch(() => {}); setV(value); base.current = value; setConflict(false); }}>{tr("Copy mine, use theirs")}</Button>
         </div>
       )}
       <div className="flex items-center gap-1">
-        <Tabs value={preview ? "preview" : "write"} onChange={(x) => setPreview(x === "preview")} items={[{ id: "write", label: "Write" }, { id: "preview", label: tr("Preview") }]} />
+        <Tabs value={preview ? "preview" : "write"} onChange={(x) => setPreview(x === "preview")} items={[{ id: "write", label: tr("Write") }, { id: "preview", label: tr("Preview") }]} />
         {!preview && (
           <div className="ml-2 flex">
             {TOOLBAR.map((t) => (
-              <IconButton key={t.label} icon={t.icon as never} label={t.label} size={14} className="h-7 w-7" onMouseDown={(e) => e.preventDefault()} onClick={() => format(t.wrap, t.line)} />
+              <IconButton key={t.label} icon={t.icon as never} label={tr(t.label)} size={14} className="h-7 w-7" onMouseDown={(e) => e.preventDefault()} onClick={() => format(t.wrap, t.line)} />
             ))}
           </div>
         )}
       </div>
       {preview ? (
-        <div className="min-h-32 rounded-md border border-line px-3 py-2">{v ? <Markdown text={v} /> : <span className="text-[13px] text-subtle">Nothing to preview</span>}</div>
+        <div className="min-h-32 rounded-md border border-line px-3 py-2">{v ? <Markdown text={v} /> : <span className="text-[13px] text-subtle">{tr("Nothing to preview")}</span>}</div>
       ) : (
         <textarea
           ref={ref}
@@ -1290,18 +1417,18 @@ function DescriptionEditor({ value, onSave, readOnly }: { value: string; onSave:
             if (e.key === "Enter" && e.ctrlKey) save();
             if (e.key === "Escape") {
               e.preventDefault();
-              setV(value);
-              setEditing(false);
+              cancel();
             }
           }}
           className="markdown-editor w-full resize-y rounded-md border border-line-strong bg-app px-3 py-2 text-[12.5px] leading-5 text-fg outline-none focus:border-subtle"
-          placeholder="Write a description… **bold**, *italic*, - [ ] tasks, [links](https://…)"
+          aria-label={tr("Description")}
+          placeholder={tr("Write a description… **bold**, *italic*, - [ ] tasks, [links](https://…)")}
         />
       )}
       <div className="flex items-center gap-2">
         <Button size="sm" variant="primary" onClick={save}>{tr("Save")}</Button>
-        <Button size="sm" variant="ghost" onClick={() => { setV(value); setEditing(false); setPreview(false); }}>Cancel</Button>
-        <span className="ml-auto text-[11px] text-subtle">Ctrl+Enter to save</span>
+        <Button size="sm" variant="ghost" onClick={cancel}>{tr("Cancel")}</Button>
+        <span className="ml-auto text-[11px] text-subtle">{tr("Ctrl+Enter to save")}</span>
       </div>
     </div>
   );
@@ -1311,6 +1438,7 @@ function LabelPicker({ boardId, labels, selected, onToggle, onChanged }: {
   boardId: number; labels: Label[]; selected: number[]; onToggle: (id: number) => void; onChanged: () => Promise<unknown>;
 }) {
   const run = useStore((s) => s.run);
+  const ask = useStore((s) => s.ask);
   const [editing, setEditing] = useState<Label | "new" | null>(null);
   const [name, setName] = useState("");
   const [color, setColor] = useState("slate");
@@ -1330,7 +1458,7 @@ function LabelPicker({ boardId, labels, selected, onToggle, onChanged }: {
   if (editing)
     return (
       <div className="space-y-2.5 p-1.5">
-        <Input autoFocus value={name} placeholder="Label name" onChange={(e) => setName(e.target.value)} onKeyDown={(e) => e.key === "Enter" && save()} />
+        <Input autoFocus value={name} placeholder={tr("Label name")} onChange={(e) => setName(e.target.value)} onKeyDown={(e) => e.key === "Enter" && save()} />
         <div className="grid grid-cols-4 gap-1.5">
           {Object.keys(LABEL_COLORS).map((c) => (
             <button key={c} title={c} onClick={() => setColor(c)} className={cn("h-6 rounded", LABEL_COLORS[c].dot, color === c && "ring-2 ring-fg ring-offset-2 ring-offset-panel")} />
@@ -1339,8 +1467,16 @@ function LabelPicker({ boardId, labels, selected, onToggle, onChanged }: {
         <div className="flex gap-1.5">
           <Button size="sm" variant="primary" className="flex-1" onClick={save}>{tr("Save")}</Button>
           {editing !== "new" && (
-            <IconButton icon={Trash2} label="Delete label" className="h-7 w-7" size={14}
-              onClick={async () => { await run(() => api.deleteLabel(editing.id)); setEditing(null); onChanged(); }} />
+            <IconButton icon={Trash2} label={tr("Delete label")} className="h-7 w-7" size={14}
+              onClick={() => {
+                const l = editing;
+                ask({
+                  title: tr("Delete label"),
+                  message: tf("\"{name}\" will be removed from every card on this board.", { name: l.name || tr("Unnamed") }),
+                  action: tr("Delete"),
+                  onConfirm: async () => { await run(() => api.deleteLabel(l.id)); setEditing(null); onChanged(); },
+                });
+              }} />
           )}
           <IconButton icon={X} label={tr("Cancel")} className="h-7 w-7" size={14} onClick={() => setEditing(null)} />
         </div>
@@ -1357,14 +1493,14 @@ function LabelPicker({ boardId, labels, selected, onToggle, onChanged }: {
                 {selected.includes(l.id) && <Check size={11} strokeWidth={3} />}
               </span>
               <span className={cn("h-2.5 w-2.5 rounded-full", labelColor(l.color).dot)} />
-              <span className="flex-1 truncate text-left">{l.name || "Unnamed"}</span>
+              <span className="flex-1 truncate text-left">{l.name || tr("Unnamed")}</span>
             </button>
-            <IconButton icon={Pencil} label="Edit label" className="h-7 w-7 opacity-0 group-hover:opacity-100" size={12} onClick={() => startEdit(l)} />
+            <IconButton icon={Pencil} label={tr("Edit label")} className="h-7 w-7 opacity-0 group-focus-within:opacity-100 group-hover:opacity-100" size={12} onClick={() => startEdit(l)} />
           </div>
         ))}
       </div>
       {labels.length > 0 && <MenuSeparator />}
-      <MenuItem icon={Plus} onClick={() => startEdit("new")}>Create label</MenuItem>
+      <MenuItem icon={Plus} onClick={() => startEdit("new")}>{tr("Create label")}</MenuItem>
     </>
   );
 }
@@ -1381,8 +1517,8 @@ function CardCode({ boardId, cardId }: { boardId: number; cardId: number }) {
   return (
     <button
       type="button"
-      title="Card code: put it in a GitHub pull request to link it here. Click to copy."
-      onClick={() => navigator.clipboard.writeText(code).then(() => notify(`Copied ${code}`))}
+      title={tr("Card code: put it in a GitHub pull request to link it here. Click to copy.")}
+      onClick={() => navigator.clipboard.writeText(code).then(() => notify(tf("Copied {text}", { text: code })), () => notify(tr("Couldn't copy to the clipboard")))}
       className="ml-2 rounded bg-hover px-1.5 py-0.5 font-mono text-[11px] hover:text-fg"
     >
       {code}

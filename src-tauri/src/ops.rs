@@ -105,6 +105,31 @@ pub fn set_completed(conn: &Connection, id: i64, done: bool) -> AppResult<bool> 
     Ok(true)
 }
 
+/// Undo a completion. For a recurring card this also removes the occurrence that
+/// completing it scheduled, and moves the series back onto this card.
+pub fn uncomplete_card(conn: &Connection, id: i64) -> AppResult<Card> {
+    let card = db::get_card(conn, id)?;
+    if card.completed && card.recurrence.is_empty() {
+        if let Some(at) = card.completed_at {
+            let spawned: Option<(i64, String)> = conn
+                .query_row(
+                    "SELECT c.id, c.recurrence FROM cards c JOIN lists l ON l.id = c.list_id \
+                     WHERE l.board_id = ?1 AND c.id > ?2 AND c.title = ?3 AND c.recurrence <> '' AND c.completed = 0 \
+                     AND c.created_at BETWEEN ?4 AND ?4 + 10000 ORDER BY c.id LIMIT 1",
+                    params![card.board_id, id, card.title, at],
+                    |r| Ok((r.get(0)?, r.get(1)?)),
+                )
+                .optional()?;
+            if let Some((sid, rule)) = spawned {
+                delete_card(conn, sid)?;
+                conn.execute("UPDATE cards SET recurrence = ?1 WHERE id = ?2", params![rule, id])?;
+            }
+        }
+    }
+    set_completed(conn, id, false)?;
+    db::get_card(conn, id)
+}
+
 /// Members to notify about a card: its assignees, or everyone (None) if unassigned.
 pub fn recipients(card: &Card) -> Vec<Option<i64>> {
     if card.member_ids.is_empty() {

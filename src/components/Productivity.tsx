@@ -2,10 +2,10 @@ import { Pause, Play, RotateCcw, SkipForward, X, Zap } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
 import { api, type BoardData, type CardDetail, type TaskRow } from "../lib/api";
 import { Markdown } from "../lib/markdown";
-import { useStore } from "../lib/store";
+import { canEditBoard, currentRole, useStore } from "../lib/store";
 import { addDays, cn, formatClock, labelColor, PRIORITIES, todayStr } from "../lib/utils";
-import { Button, IconButton, Modal, Select } from "./ui";
-import { t as tr } from "../lib/i18n";
+import { Button, IconButton, Modal, Select, useEscapeLayer } from "./ui";
+import { plural, t as tr, tf } from "../lib/i18n";
 
 // ---------- Quick capture ----------
 
@@ -48,26 +48,28 @@ export function parseCapture(input: string, labels: { id: number; name: string }
 export function QuickCapture() {
   const s = useStore();
   const close = () => s.set({ captureOpen: false });
-  const boards = s.boards.filter((b) => !b.archived);
-  const [boardId, setBoardId] = useState<number>(s.board?.board.id ?? boards[0]?.id ?? 0);
+  // Only boards you can add cards to: view-only shared boards are left out.
+  const readOnly = s.community?.readOnlyBoardIds ?? [];
+  const boards = s.boards.filter((b) => !b.archived && !readOnly.includes(b.id));
+  const current = s.board && boards.some((b) => b.id === s.board!.board.id) && canEditBoard(s) ? s.board.board.id : null;
+  const [boardId, setBoardId] = useState<number>(current ?? boards[0]?.id ?? 0);
   const [data, setData] = useState<BoardData | null>(null);
   const [listId, setListId] = useState<number>(0);
   const [text, setText] = useState("");
   const [keepOpen, setKeepOpen] = useState(false);
 
-  // Start at the configured capture list if it exists.
+  // Start at the configured capture list if it exists (one lookup, not a load of every board).
   useEffect(() => {
     (async () => {
       const target = s.settings.captureListId;
       if (target) {
-        for (const b of boards) {
-          const d = await api.getBoardData(b.id).catch(() => null);
-          if (d?.lists.some((l) => l.id === target)) {
-            setBoardId(b.id);
-            setData(d);
-            setListId(target);
-            return;
-          }
+        const owner = await api.boardOfList(target).catch(() => null);
+        const d = owner && boards.some((b) => b.id === owner) ? await api.getBoardData(owner).catch(() => null) : null;
+        if (d && currentRole(d, s.currentMemberId) !== "viewer") {
+          setBoardId(owner!);
+          setData(d);
+          setListId(target);
+          return;
         }
       }
       if (boardId) {
@@ -86,8 +88,9 @@ export function QuickCapture() {
   };
 
   const parsed = useMemo(() => parseCapture(text, data?.labels ?? []), [text, data]);
+  const viewOnly = !!data && currentRole(data, s.currentMemberId) === "viewer";
   const submit = async () => {
-    if (!parsed.title || !listId) return;
+    if (!parsed.title || !listId || viewOnly) return;
     const ok = await s.run(async () => {
       const card = await api.createCard(listId, parsed.title, false, { priority: parsed.priority, dueDate: parsed.dueDate });
       for (const l of parsed.labelIds) await api.toggleCardLabel(card.id, l);
@@ -95,21 +98,22 @@ export function QuickCapture() {
       return true;
     });
     if (!ok) return;
-    s.notify(`Captured to ${data?.board.name} / ${data?.lists.find((l) => l.id === listId)?.name}`);
+    s.notify(tf("Captured to {where}", { where: `${data?.board.name} / ${data?.lists.find((l) => l.id === listId)?.name}` }));
     setText("");
     if (s.board?.board.id === boardId) s.reloadBoard();
     if (!keepOpen) close();
   };
 
   return (
-    <Modal open onClose={close} title="Quick capture" width="max-w-lg">
+    <Modal open onClose={close} title={tr("Quick capture")} width="max-w-lg">
       <div className="space-y-3 px-5 py-4" onKeyDown={(e) => e.stopPropagation()}>
         <input
           autoFocus
           value={text}
           onChange={(e) => setText(e.target.value)}
           onKeyDown={(e) => e.key === "Enter" && submit()}
-          placeholder="What needs doing?  e.g. Draft brief !high #design @fri @me"
+          aria-label={tr("Quick capture")}
+          placeholder={tr("What needs doing?  e.g. Draft brief !high #design @fri @me")}
           className="h-10 w-full rounded-lg border border-line-strong bg-app px-3 text-[14px] outline-none focus:border-subtle"
         />
         {(parsed.priority !== undefined || parsed.dueDate || parsed.labelIds.length > 0 || parsed.assignMe) && (
@@ -124,20 +128,21 @@ export function QuickCapture() {
           </div>
         )}
         <div className="flex gap-2">
-          <Select value={boardId} onChange={(e) => pickBoard(Number(e.target.value))} className="flex-1">
+          <Select aria-label={tr("Board")} value={boardId} onChange={(e) => pickBoard(Number(e.target.value))} className="flex-1">
             {boards.map((b) => <option key={b.id} value={b.id}>{b.name}</option>)}
           </Select>
-          <Select value={listId} onChange={(e) => setListId(Number(e.target.value))} className="flex-1">
+          <Select aria-label={tr("List")} value={listId} onChange={(e) => setListId(Number(e.target.value))} className="flex-1">
             {data?.lists.map((l) => <option key={l.id} value={l.id}>{l.name}</option>)}
           </Select>
         </div>
+        {viewOnly && <p className="text-xs text-amber-500">{tr("You can only view this board. Pick another board to add cards.")}</p>}
         <div className="flex items-center justify-between">
           <label className="flex items-center gap-2 text-xs text-muted">
-            <input type="checkbox" checked={keepOpen} onChange={(e) => setKeepOpen(e.target.checked)} /> Keep open to add more
+            <input type="checkbox" checked={keepOpen} onChange={(e) => setKeepOpen(e.target.checked)} /> {tr("Keep open to add more")}
           </label>
           <div className="flex gap-2">
             <Button variant="ghost" onClick={close}>{tr("Cancel")}</Button>
-            <Button variant="primary" onClick={submit} disabled={!parsed.title || !listId}>{tr("Add card")}</Button>
+            <Button variant="primary" onClick={submit} disabled={!parsed.title || !listId || viewOnly}>{tr("Add card")}</Button>
           </div>
         </div>
         <p className="text-[11px] text-subtle">Tokens: !low !medium !high !urgent · #label · @today @tomorrow @fri @2026-12-24 · @me</p>
@@ -147,6 +152,21 @@ export function QuickCapture() {
 }
 
 // ---------- Focus mode & Pomodoro ----------
+
+/** Focus sessions finished today, kept across restarts and reset each day. */
+export function sessionsToday(): number {
+  try {
+    const v = JSON.parse(localStorage.getItem("pomodoroSessions") ?? "null") as { date: string; count: number } | null;
+    return v?.date === todayStr() ? v.count : 0;
+  } catch {
+    return 0;
+  }
+}
+function addSession(): number {
+  const count = sessionsToday() + 1;
+  localStorage.setItem("pomodoroSessions", JSON.stringify({ date: todayStr(), count }));
+  return count;
+}
 
 /** Global ticker: completes pomodoro phases even while focus mode is closed. */
 export function usePomodoroTicker(onPhaseEnd: (mode: "work" | "break", cardId: number | null) => void) {
@@ -161,7 +181,7 @@ export function usePomodoroTicker(onPhaseEnd: (mode: "work" | "break", cardId: n
       const next = finished === "work" ? "break" : "work";
       const mins = next === "work" ? st.settings.pomodoroWork : st.settings.pomodoroBreak;
       st.set({
-        pomodoro: { ...p, mode: next, endsAt: null, remaining: mins * 60, sessions: p.sessions + (finished === "work" ? 1 : 0) },
+        pomodoro: { ...p, mode: next, endsAt: null, remaining: mins * 60, sessions: finished === "work" ? addSession() : sessionsToday() },
       });
       onPhaseEnd(finished, p.cardId);
     }, 500);
@@ -198,7 +218,6 @@ export function FocusMode() {
   const close = () => s.set({ focusOpen: false });
   useEffect(() => {
     const h = (e: KeyboardEvent) => {
-      if (e.key === "Escape") close();
       if (e.key === " " && (e.target as HTMLElement).tagName !== "SELECT") {
         e.preventDefault();
         running ? setP({ endsAt: null, remaining }) : setP({ endsAt: Date.now() + remaining * 1000 });
@@ -207,16 +226,17 @@ export function FocusMode() {
     window.addEventListener("keydown", h, true);
     return () => window.removeEventListener("keydown", h, true);
   });
+  useEscapeLayer(true, close);
   const card = detail?.card;
   const pct = 1 - remaining / total;
   return (
-    <div className="fixed inset-0 z-50 flex flex-col bg-app">
+    <div role="dialog" aria-modal="true" aria-label={tr("Focus mode")} className="fixed inset-0 z-50 flex flex-col bg-app">
       <div className="flex h-12 items-center justify-between border-b border-line px-5">
         <div className="flex items-center gap-2 text-[13px] font-semibold">
-          <Zap size={15} className="text-accent" /> Focus mode
-          <span className="ml-2 text-xs font-normal text-muted">{p.sessions} session{p.sessions === 1 ? "" : "s"} today</span>
+          <Zap size={15} className="text-accent" /> {tr("Focus mode")}
+          <span className="ml-2 text-xs font-normal text-muted">{plural(sessionsToday(), "{n} session today", "{n} sessions today")}</span>
         </div>
-        <IconButton icon={X} label="Exit focus mode (Esc)" onClick={close} />
+        <IconButton icon={X} label={tr("Exit focus mode (Esc)")} onClick={close} />
       </div>
       <div className="flex min-h-0 flex-1 items-center justify-center overflow-y-auto p-8">
         <div className="w-full max-w-xl text-center">

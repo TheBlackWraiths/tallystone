@@ -37,10 +37,15 @@ struct Key {
     can_write: bool,
 }
 
+/// A key works only while the owner who made it is still an active owner: it acts as
+/// an admin on every board, so it must not outlast its maker's role (or membership).
 fn key_by_secret(conn: &Connection, secret: &str) -> Option<Key> {
-    conn.query_row("SELECT id, name, can_write FROM api_keys WHERE key_hash = ?1", [store::hash(secret)], |r| {
-        Ok(Key { id: r.get(0)?, name: r.get(1)?, can_write: r.get(2)? })
-    })
+    conn.query_row(
+        "SELECT k.id, k.name, k.can_write FROM api_keys k JOIN users u ON u.uid = k.created_by \
+         WHERE k.key_hash = ?1 AND u.role = 'owner' AND u.status = 'active'",
+        [store::hash(secret)],
+        |r| Ok(Key { id: r.get(0)?, name: r.get(1)?, can_write: r.get(2)? }),
+    )
     .optional()
     .ok()
     .flatten()
@@ -102,6 +107,12 @@ pub fn list_keys(conn: &Connection) -> rusqlite::Result<Vec<Value>> {
         })?
         .collect();
     v
+}
+
+/// Revoke every key a member made (they were removed, banned or are no longer an owner).
+pub fn drop_keys_of(conn: &Connection, uid: &str) -> rusqlite::Result<()> {
+    conn.execute("DELETE FROM api_keys WHERE created_by = ?1", [uid])?;
+    Ok(())
 }
 
 /// Returns the new key; only its hash is kept.

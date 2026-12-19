@@ -1,6 +1,8 @@
 # Community server for Tallystone.
 #   docker compose up -d
 #   docker compose logs tallystone      # shows the one-time owner invite link
+# The container runs as uid 10001. Upgrading from an image that ran as root? See
+# docs/community-server.md (Docker) to hand the data volume over once.
 services:
   tallystone:
     build: ./server
@@ -10,7 +12,9 @@ services:
       - tallystone-data:/data
     environment:
       TALLYSTONE_NAME: "My Community"
-      # Public address used in invite links, e.g. when behind a reverse proxy with HTTPS:
+      # Public address used in invite links, e.g. when behind a reverse proxy with HTTPS.
+      # Without one, the server warns that it's serving plain HTTP: prefer the
+      # tallystone:// links it prints, which are encrypted.
       # TALLYSTONE_PUBLIC_URL: "https://boards.example.com"
     restart: unless-stopped
 

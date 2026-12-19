@@ -1,7 +1,8 @@
 import { listen } from "@tauri-apps/api/event";
 import { isPermissionGranted, sendNotification } from "@tauri-apps/plugin-notification";
 import { X } from "lucide-react";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef } from "react";
+import { useShallow } from "zustand/react/shallow";
 import { BoardView } from "./components/board/BoardView";
 import { CardModal } from "./components/CardModal";
 import { AnalyticsView, InboxView, MyTasksView, PlannerView, SearchView, WorkspaceView } from "./components/Pages";
@@ -12,27 +13,18 @@ import { SearchPalette } from "./components/SearchPalette";
 import { SettingsView } from "./components/SettingsView";
 import { Sidebar } from "./components/Sidebar";
 import { TopBar } from "./components/TopBar";
-import { ContextMenuHost, IconButton } from "./components/ui";
+import { anyLayerOpen, ContextMenuHost, IconButton } from "./components/ui";
 import { TooltipHost, useNativeMenuReplacement } from "./components/ui/pickers";
 import { UpdateBanner, UpdateOverlay } from "./components/UpdateBanner";
 import { startUpdateChecks } from "./lib/updater";
 import { ConfirmDialog, HomeView, NewBoardDialog, ShortcutsModal, TemplatesView } from "./components/Views";
 import { api, type BoardViewKind, type Presence } from "./lib/api";
 import { bindings, comboFromEvent, SHORTCUT_DEFS } from "./lib/shortcuts";
-import { canEditBoard, THEME_TOKENS, useStore } from "./lib/store";
+import { canEditBoard, THEME_TOKENS, useIsLight, useStore } from "./lib/store";
 import { Tour } from "./components/Tour";
 import { ACCENTS, isTyping } from "./lib/utils";
+import { t as tr } from "./lib/i18n";
 
-function useSystemDark() {
-  const q = window.matchMedia("(prefers-color-scheme: dark)");
-  const [dark, setDark] = useState(q.matches);
-  useEffect(() => {
-    const h = (e: MediaQueryListEvent) => setDark(e.matches);
-    q.addEventListener("change", h);
-    return () => q.removeEventListener("change", h);
-  }, []);
-  return dark;
-}
 
 async function desktopNotify(title: string, body: string) {
   try {
@@ -47,12 +39,19 @@ const KIND_SETTING: Record<string, "notifyDue" | "notifyMentions" | "notifyAssig
 };
 
 export default function App() {
-  const s = useStore();
+  // Subscribe only to what App itself shows: toasts, presence and timer ticks don't re-render the whole tree.
+  const s = useStore(
+    useShallow((x) => ({
+      ready: x.ready, settings: x.settings, currentMemberId: x.currentMemberId, connected: !!x.community?.connected,
+      openCardId: x.openCardId, boardId: x.board?.board.id ?? null, hasBoard: !!x.board, view: x.view, searchOpen: x.searchOpen,
+      newBoardOpen: x.newBoardOpen, shortcutsOpen: x.shortcutsOpen, captureOpen: x.captureOpen, focusOpen: x.focusOpen, toast: x.toast,
+    })),
+  );
+  const st0 = useStore.getState();
   useNativeMenuReplacement();
-  const systemDark = useSystemDark();
 
   useEffect(() => {
-    s.init();
+    st0.init();
   }, []);
 
   // Background update checks
@@ -61,7 +60,7 @@ export default function App() {
   // Theme, accent and motion
   const theme = s.settings.theme;
   const custom = theme === "custom" ? s.settings.customTheme : null;
-  const light = custom ? custom.base === "light" : theme === "light" || (theme === "system" && !systemDark);
+  const light = useIsLight();
   const customKey = custom ? JSON.stringify(custom) : "";
   useEffect(() => {
     const el = document.documentElement;
@@ -124,14 +123,14 @@ export default function App() {
   }, [s.ready, s.currentMemberId]);
 
   // Presence: tell the community which shared board/card is open (heartbeat keeps it fresh).
-  const boardId = s.board?.board.id ?? null;
+  const boardId = s.boardId;
   useEffect(() => {
-    if (!s.community?.connected) return;
+    if (!s.connected) return;
     const send = () => api.communityPresence(boardId, s.openCardId, false).catch(() => {});
     send();
     const t = window.setInterval(send, 25_000);
     return () => window.clearInterval(t);
-  }, [boardId, s.openCardId, s.community?.connected]);
+  }, [boardId, s.openCardId, s.connected]);
   useEffect(() => {
     const bye = () => api.communityPresence(null, null, false, true).catch(() => {});
     window.addEventListener("beforeunload", bye);
@@ -151,7 +150,7 @@ export default function App() {
       if (st.board && e.payload.boardIds.includes(st.board.board.id)) await st.reloadBoard();
       if (e.payload.unlinked.length) {
         st.refreshCommunity();
-        st.notify("A shared board was removed from the community. Your local copy was kept.");
+        st.notify(tr("A shared board was removed from the community. Your local copy was kept."));
       }
     });
     const status = listen("community-status", async () => {
@@ -164,7 +163,7 @@ export default function App() {
       const now = useStore.getState();
       if (before.board && now.board?.board.id === before.board.board.id && canEditBoard(now) !== could) {
         if (could) now.set({ boardSettings: null, selected: [] });
-        now.notify(could ? "Your access changed: you can now only view this board" : "Your access changed: you can now edit this board");
+        now.notify(tr(could ? "Your access changed: you can now only view this board" : "Your access changed: you can now edit this board"));
       }
       window.dispatchEvent(new Event("tally:check-notifications"));
     });
@@ -178,9 +177,15 @@ export default function App() {
   }, []);
 
   // Poll more often right after data changes so mentions/assignments surface quickly.
+  const boardData = useStore((x) => x.board);
   useEffect(() => {
-    if (s.ready) s.refreshUnread();
-  }, [s.board]);
+    if (s.ready) st0.refreshUnread();
+  }, [boardData]);
+
+  // A card left open without its board (e.g. the board was removed) would otherwise linger invisibly.
+  useEffect(() => {
+    if (s.openCardId !== null && !s.hasBoard) st0.set({ openCardId: null });
+  }, [s.openCardId, s.hasBoard]);
 
   usePomodoroTicker(async (mode, cardId) => {
     const st = useStore.getState();
@@ -189,11 +194,11 @@ export default function App() {
         await st.run(() => api.addTimeEntry(cardId, st.settings.pomodoroWork, "Focus session"));
         st.reloadBoard();
       }
-      st.notify("Focus session complete. Time for a break.");
-      if (st.settings.desktopNotifications) desktopNotify("Focus session complete", "Time for a break.");
+      st.notify(tr("Focus session complete. Time for a break."));
+      if (st.settings.desktopNotifications) desktopNotify(tr("Focus session complete"), tr("Time for a break."));
     } else {
-      st.notify("Break over. Ready for the next session?");
-      if (st.settings.desktopNotifications) desktopNotify("Break over", "Ready for the next focus session?");
+      st.notify(tr("Break over. Ready for the next session?"));
+      if (st.settings.desktopNotifications) desktopNotify(tr("Break over"), tr("Ready for the next focus session?"));
     }
   });
 
@@ -240,7 +245,11 @@ export default function App() {
       if (!combo) return;
       const b = bindings(st.settings.shortcuts);
       const typing = isTyping(e);
-      const modal = st.openCardId !== null || st.searchOpen || st.newBoardOpen || !!st.confirm || st.shortcutsOpen || st.captureOpen || st.focusOpen || !!st.boardSettings;
+      // Rich text (descriptions, comments) keeps Ctrl+B / Ctrl+I / Ctrl+K and friends for editing.
+      const el = e.target as HTMLElement | null;
+      const richText = !!el && (el.tagName === "TEXTAREA" || el.isContentEditable);
+      // Any open dialog, popover or picker (including ones with local state) pauses single-key shortcuts.
+      const modal = anyLayerOpen();
       const hasMod = combo.includes("Ctrl+") || combo.includes("Alt+");
       for (const d of SHORTCUT_DEFS) {
         const steps = b[d.id].split(" ");
@@ -250,6 +259,8 @@ export default function App() {
         const bindingHasMod = /Ctrl\+|Alt\+/.test(b[d.id]);
         if (typing && !bindingHasMod) continue;
         if (typing && (d.id === "undo" || d.id === "redo")) continue; // native text undo
+        if (richText && !["capture", "focus"].includes(d.id)) continue;
+        if (typing && !["palette", "capture", "focus"].includes(d.id)) continue;
         if (modal && !["palette", "capture", "focus", "undo", "redo", "sidebar"].includes(d.id)) continue;
         if (d.board && (st.view !== "board" || !st.board)) continue;
         pending = null;
@@ -272,7 +283,7 @@ export default function App() {
   if (!s.ready) return <div className="h-full bg-app" />;
 
   const view =
-    s.view === "board" && s.board ? <BoardView /> :
+    s.view === "board" && s.hasBoard ? <BoardView /> :
     s.view === "templates" ? <TemplatesView /> :
     s.view === "settings" ? <SettingsView /> :
     s.view === "mytasks" ? <MyTasksView /> :
@@ -292,7 +303,7 @@ export default function App() {
         {view}
       </main>
 
-      {s.openCardId !== null && s.board && <CardModal />}
+      {s.openCardId !== null && s.hasBoard && <CardModal />}
       {s.searchOpen && <SearchPalette />}
       {s.newBoardOpen && <NewBoardDialog />}
       {s.shortcutsOpen && <ShortcutsModal />}
@@ -306,9 +317,10 @@ export default function App() {
       <Tour />
 
       {s.toast && (
-        <div key={s.toast} className="anim-rise fixed bottom-5 left-1/2 z-[60] flex -translate-x-1/2 items-center gap-3 rounded-lg border border-line-strong bg-card py-2 pl-4 pr-2 text-[13px] shadow-lg shadow-black/25">
-          <span>{s.toast}</span>
-          <IconButton icon={X} label="Dismiss" className="h-6 w-6" size={14} onClick={() => s.set({ toast: null })} />
+        <div key={s.toast} role="status" aria-live="polite" className="anim-rise fixed bottom-5 left-1/2 z-[60] flex -translate-x-1/2 items-center gap-3 rounded-lg border border-line-strong bg-card py-2 pl-4 pr-2 text-[13px] shadow-lg shadow-black/25">
+          {/* Toasts written as plain English are translated here when a translation exists. */}
+          <span>{tr(s.toast)}</span>
+          <IconButton icon={X} label={tr("Dismiss")} className="h-6 w-6" size={14} onClick={() => st0.set({ toast: null })} />
         </div>
       )}
     </div>

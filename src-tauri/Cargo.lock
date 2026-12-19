@@ -5292,6 +5292,7 @@ name = "tallystone"
 version = "0.2.7"
 dependencies = [
  "base64 0.22.1",
+ "getrandom 0.3.4",
  "iroh",
  "native-tls",
  "rusqlite",

@@ -129,6 +129,29 @@ pub fn create_card(db: State<'_, Db>, list_id: i64, title: String, top: Option<b
     Ok(card)
 }
 
+/// The board a list belongs to (None if the list is gone or archived).
+#[tauri::command]
+pub fn board_of_list(db: State<'_, Db>, list_id: i64) -> AppResult<Option<i64>> {
+    Ok(db
+        .conn()?
+        .query_row(
+            "SELECT l.board_id FROM lists l JOIN boards b ON b.id = l.board_id WHERE l.id = ?1 AND l.archived = 0 AND b.archived = 0",
+            [list_id],
+            |r| r.get(0),
+        )
+        .optional()?)
+}
+
+/// Undo "mark complete", including the next occurrence a recurring card scheduled.
+#[tauri::command]
+pub fn uncomplete_card(db: State<'_, Db>, id: i64) -> AppResult<Card> {
+    let mut conn = db.conn()?;
+    let tx = conn.transaction()?;
+    let card = ops::uncomplete_card(&tx, id)?;
+    tx.commit()?;
+    Ok(card)
+}
+
 #[tauri::command]
 pub fn update_card(db: State<'_, Db>, id: i64, patch: CardPatch) -> AppResult<Card> {
     let mut conn = db.conn()?;

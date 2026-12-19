@@ -36,8 +36,15 @@ const PUBLIC_BODY: usize = 1024 * 1024;
 const PUBLIC_BODY_TIME: Duration = Duration::from_secs(30);
 /// How long a `wait` request is held open before returning "no news".
 const WAIT_SECS: u64 = 20;
-/// Cap on simultaneous `wait` requests (each holds a thread).
+/// Cap on simultaneous `wait` requests (each holds a thread), and on one person's,
+/// so nobody can take every slot and leave the others without instant sync.
 const MAX_WAITERS: usize = 512;
+const MAX_WAITERS_PER_USER: usize = 8;
+/// Requests waiting for a free thread in one lane; past this, new ones get 503.
+const MAX_QUEUE: usize = 1024;
+/// Changes accepted in one `/sync` (apps send at most about 15,000 small ones). Each
+/// request holds the database for its whole length.
+const MAX_SYNC_CHANGES: usize = 20_000;
 
 #[derive(Clone, Debug)]
 pub struct Config {
@@ -101,6 +108,11 @@ impl Lane {
     fn submit(ctx: &Arc<Ctx>, lane: fn(&Ctx) -> &Lane, req: Request) {
         {
             let mut s = lane(ctx).lock();
+            if s.0.len() >= MAX_QUEUE {
+                drop(s);
+                let _ = req.respond(Response::from_string(json!({ "error": "Server is busy; try again shortly" }).to_string()).with_status_code(503));
+                return;
+            }
             s.0.push_back(req);
             if s.1 >= lane(ctx).max {
                 return; // a running thread picks it up
@@ -118,7 +130,8 @@ impl Lane {
                 next
             };
             let Some(req) = next else { return };
-            serve(&ctx, req, lane(&ctx).max_body);
+            // A panic must not take the thread with it: the lane would count it as running forever.
+            let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| serve(&ctx, req, lane(&ctx).max_body)));
         });
     }
 }
@@ -131,6 +144,8 @@ struct Ctx {
     version: Mutex<u64>,
     changed: Condvar,
     waiters: AtomicUsize,
+    /// Open `wait` requests per member.
+    user_waiters: Mutex<HashMap<String, usize>>,
     members: Lane,
     public: Lane,
     stopped: AtomicBool,
@@ -155,15 +170,20 @@ const PRESENCE_TTL: Duration = Duration::from_secs(70);
 const TYPING_TTL: Duration = Duration::from_secs(8);
 
 impl Ctx {
+    /// The database. A panic while it was held (one bad request) must not make every
+    /// later request fail, so a poisoned lock is taken over: SQLite rolls back what
+    /// the panicking request left unfinished.
+    fn db(&self) -> std::sync::MutexGuard<'_, Connection> {
+        self.conn.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
     fn bump(&self) {
-        if let Ok(mut v) = self.version.lock() {
-            *v += 1;
-        }
+        *self.version.lock().unwrap_or_else(|e| e.into_inner()) += 1;
         self.changed.notify_all();
     }
 
     fn bump_presence(&self) {
-        let _v = self.version.lock();
+        let _v = self.version.lock().unwrap_or_else(|e| e.into_inner());
         self.presence_version.fetch_add(1, Ordering::SeqCst);
         self.changed.notify_all();
     }
@@ -176,9 +196,9 @@ impl Ctx {
         let now = std::time::Instant::now();
         let p = self.presence.lock().unwrap_or_else(|e| e.into_inner()).clone();
         let boards: HashSet<&String> = p.values().filter_map(|x| x.board.as_ref()).collect();
-        let visible: HashSet<&String> = match self.conn.lock() {
-            Ok(c) => boards.into_iter().filter(|b| store::board_access(&c, user, b).is_some()).collect(),
-            Err(_) => HashSet::new(),
+        let visible: HashSet<&String> = {
+            let c = self.db();
+            boards.into_iter().filter(|b| store::board_access(&c, user, b).is_some()).collect()
         };
         Value::Array(
             p.iter()
@@ -208,7 +228,7 @@ fn owner_invite(conn: &Connection) -> Result<Option<String>, String> {
         return Ok(None);
     }
     // Reuse a pending owner invite so restarts don't pile up codes.
-    if let Some(code) = store::meta(conn, "ownerInvite") {
+    if let Some(code) = store::owner_invite_code(conn) {
         let live: i64 = conn
             .query_row(
                 "SELECT COUNT(*) FROM invites WHERE code_hash = ?1 AND uses_left > 0",
@@ -221,7 +241,7 @@ fn owner_invite(conn: &Connection) -> Result<Option<String>, String> {
         }
     }
     let code = store::create_invite(conn, "owner", 1, None, None).map_err(|e| e.to_string())?;
-    store::set_meta(conn, "ownerInvite", &code).map_err(|e| e.to_string())?;
+    store::set_owner_invite_code(conn, &code).map_err(|e| e.to_string())?;
     Ok(Some(code))
 }
 
@@ -282,6 +302,7 @@ pub fn start(cfg: &Config) -> Result<Running, String> {
         version: Mutex::new(version),
         changed: Condvar::new(),
         waiters: AtomicUsize::new(0),
+        user_waiters: Mutex::new(HashMap::new()),
         members: Lane::new(MEMBER_THREADS, MAX_BODY),
         public: Lane::new(PUBLIC_THREADS, PUBLIC_BODY),
         stopped: AtomicBool::new(false),
@@ -298,12 +319,18 @@ pub fn start(cfg: &Config) -> Result<Running, String> {
                     // Reading a body can take as long as the sender likes, so it never
                     // happens on these threads.
                     let has_body = req.body_length().is_some_and(|n| n > 0) || header(&req, "Transfer-Encoding").is_some();
-                    if !has_body && req.url().starts_with("/api/v1/wait") && ctx.waiters.load(Ordering::SeqCst) < MAX_WAITERS {
+                    if !has_body && req.url().starts_with("/api/v1/wait") {
+                        if ctx.waiters.fetch_add(1, Ordering::SeqCst) >= MAX_WAITERS {
+                            ctx.waiters.fetch_sub(1, Ordering::SeqCst);
+                            // Apps try again in a few seconds (a 404 would make them think
+                            // the server is too old for instant sync).
+                            let _ = req.respond(Response::from_string(json!({ "error": "Too many open connections; try again shortly" }).to_string()).with_status_code(429));
+                            continue;
+                        }
                         // Long-poll on its own thread so it never blocks normal requests.
                         let ctx = ctx.clone();
-                        ctx.waiters.fetch_add(1, Ordering::SeqCst);
                         std::thread::spawn(move || {
-                            wait(&ctx, req);
+                            let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| wait(&ctx, req)));
                             ctx.waiters.fetch_sub(1, Ordering::SeqCst);
                         });
                     } else if signed_in(&ctx, &req) {
@@ -360,7 +387,8 @@ fn base_url(ctx: &Ctx, req: &Request) -> String {
 /// Whether the request carries an active member's token. Only decides who handles it.
 fn signed_in(ctx: &Ctx, req: &Request) -> bool {
     let Some(token) = header(req, "Authorization").and_then(|h| h.strip_prefix("Bearer ").map(|t| t.trim().to_string())) else { return false };
-    ctx.conn.lock().is_ok_and(|c| store::active_token(&c, &token) || ext::valid_key(&c, &token))
+    let c = ctx.db();
+    store::active_token(&c, &token) || ext::valid_key(&c, &token)
 }
 
 fn serve(ctx: &Ctx, req: Request, max_body: usize) {
@@ -392,7 +420,8 @@ fn handle(ctx: &Ctx, mut req: Request, max_body: usize) {
     let ctype = reply.ctype;
     let mut resp = Response::from_string(reply.body)
         .with_status_code(reply.status)
-        .with_header(Header::from_bytes("Content-Type", ctype).unwrap());
+        .with_header(Header::from_bytes("Content-Type", ctype).unwrap())
+        .with_header(Header::from_bytes("X-Content-Type-Options", "nosniff").unwrap());
     // The server API can be called from web pages: it uses keys, never cookies.
     if path.starts_with(ext::BASE) {
         for (k, v) in [
@@ -414,17 +443,15 @@ const MAX_BLOB: usize = 25 * 1024 * 1024;
 /// Uploads must hash to their name, so a member can't overwrite someone else's file.
 fn blob(ctx: &Ctx, mut req: Request) {
     let hash = req.url().trim_start_matches("/api/v1/blobs/").split('?').next().unwrap_or("").to_lowercase();
+    let nosniff = || Header::from_bytes("X-Content-Type-Options", "nosniff").unwrap();
     let send = |req: Request, r: Reply| {
-        let resp = Response::from_string(r.body).with_status_code(r.status).with_header(Header::from_bytes("Content-Type", "application/json").unwrap());
+        let resp = Response::from_string(r.body).with_status_code(r.status).with_header(Header::from_bytes("Content-Type", "application/json").unwrap()).with_header(nosniff());
         let _ = req.respond(resp);
     };
     if hash.len() != 64 || !hash.bytes().all(|b| b.is_ascii_hexdigit()) {
         return send(req, err(400, "Invalid file id"));
     }
-    let user = match ctx.conn.lock() {
-        Ok(c) => auth(&c, &req),
-        Err(_) => Err(err(500, "Server is busy")),
-    };
+    let user = auth(&ctx.db(), &req);
     let user = match user {
         Ok(u) => u,
         Err(e) => return send(req, e),
@@ -432,6 +459,8 @@ fn blob(ctx: &Ctx, mut req: Request) {
     let dir = ctx.data_dir.join("blobs");
     let path = dir.join(&hash);
     match req.method() {
+        // Only files used on a board the member can open (or that they uploaded).
+        Method::Get | Method::Head if !store::blob_visible(&ctx.db(), &user, &hash) => send(req, err(404, "File not found")),
         Method::Get | Method::Head => match std::fs::File::open(&path) {
             Ok(f) => {
                 let head = *req.method() == Method::Head;
@@ -439,7 +468,7 @@ fn blob(ctx: &Ctx, mut req: Request) {
                 if head {
                     let _ = req.respond(Response::empty(200).with_header(Header::from_bytes("Content-Length", len.to_string()).unwrap()));
                 } else {
-                    let resp = Response::from_file(f).with_header(Header::from_bytes("Content-Type", "application/octet-stream").unwrap());
+                    let resp = Response::from_file(f).with_header(Header::from_bytes("Content-Type", "application/octet-stream").unwrap()).with_header(nosniff());
                     let _ = req.respond(resp);
                 }
             }
@@ -462,15 +491,13 @@ fn blob(ctx: &Ctx, mut req: Request) {
                 return send(req, err(400, "File content doesn't match its id"));
             }
             if !path.exists() {
-                let room = ctx.conn.lock().map_err(|_| "Server is busy".to_string()).and_then(|c| store::reserve_file(&c, &user, &hash, bytes.len() as i64));
+                let room = store::reserve_file(&ctx.db(), &user, &hash, bytes.len() as i64);
                 if let Err(e) = room {
                     return send(req, err(507, &e));
                 }
                 let tmp = dir.join(format!("{hash}.part"));
                 if std::fs::create_dir_all(&dir).and_then(|_| std::fs::write(&tmp, &bytes)).and_then(|_| std::fs::rename(&tmp, &path)).is_err() {
-                    if let Ok(c) = ctx.conn.lock() {
-                        let _ = c.execute("DELETE FROM files WHERE hash = ?1", [&hash]);
-                    }
+                    let _ = ctx.db().execute("DELETE FROM files WHERE hash = ?1", [&hash]);
                     return send(req, err(500, "Could not store the file"));
                 }
             }
@@ -481,7 +508,7 @@ fn blob(ctx: &Ctx, mut req: Request) {
 }
 
 fn rev_now(ctx: &Ctx) -> i64 {
-    ctx.conn.lock().ok().and_then(|c| store::meta(&c, "rev")).and_then(|v| v.parse().ok()).unwrap_or(0)
+    store::meta(&ctx.db(), "rev").and_then(|v| v.parse().ok()).unwrap_or(0)
 }
 
 /// `GET /api/v1/wait?since=N`: returns as soon as the community changes after
@@ -494,32 +521,62 @@ fn wait(ctx: &Ctx, req: Request) {
     // Apps that know about presence pass p=; older apps only wake on data changes.
     let psince: Option<u64> = param("p");
     // Members waiting for approval wait too, so they hear the moment they're let in.
-    let authed = match ctx.conn.lock() {
-        Ok(c) => auth_any(&c, &req),
-        Err(_) => Err(err(500, "Server is busy")),
-    };
+    let authed = auth_any(&ctx.db(), &req);
     let reply = match authed {
         Err(e) => e,
-        Ok(user) => {
-            let mut v = ctx.version.lock().unwrap_or_else(|e| e.into_inner());
-            let deadline = std::time::Instant::now() + Duration::from_secs(WAIT_SECS);
-            let same_p = || psince.is_none_or(|p| p == ctx.presence_version.load(Ordering::SeqCst));
-            while *v == since && since != 0 && same_p() && !ctx.stopped.load(Ordering::SeqCst) {
-                let left = deadline.saturating_duration_since(std::time::Instant::now());
-                if left.is_zero() {
-                    break;
+        Ok(user) => match WaitSlot::take(ctx, &user.uid) {
+            None => err(429, "Too many open connections for one member; try again shortly"),
+            Some(_slot) => {
+                let mut v = ctx.version.lock().unwrap_or_else(|e| e.into_inner());
+                let deadline = std::time::Instant::now() + Duration::from_secs(WAIT_SECS);
+                let same_p = || psince.is_none_or(|p| p == ctx.presence_version.load(Ordering::SeqCst));
+                while *v == since && since != 0 && same_p() && !ctx.stopped.load(Ordering::SeqCst) {
+                    let left = deadline.saturating_duration_since(std::time::Instant::now());
+                    if left.is_zero() {
+                        break;
+                    }
+                    v = ctx.changed.wait_timeout(v, left).unwrap_or_else(|e| e.into_inner()).0;
                 }
-                v = ctx.changed.wait_timeout(v, left).unwrap_or_else(|e| e.into_inner()).0;
+                let version = *v;
+                drop(v);
+                ok(json!({ "version": version, "presenceVersion": ctx.presence_version.load(Ordering::SeqCst), "presence": ctx.presence_json(&user) }))
             }
-            let version = *v;
-            drop(v);
-            ok(json!({ "version": version, "presenceVersion": ctx.presence_version.load(Ordering::SeqCst), "presence": ctx.presence_json(&user) }))
-        }
+        },
     };
     let resp = Response::from_string(reply.body)
         .with_status_code(reply.status)
         .with_header(Header::from_bytes("Content-Type", "application/json").unwrap());
     let _ = req.respond(resp);
+}
+
+/// One member's open `wait` request; gives the slot back when dropped.
+struct WaitSlot<'a> {
+    ctx: &'a Ctx,
+    uid: String,
+}
+
+impl<'a> WaitSlot<'a> {
+    fn take(ctx: &'a Ctx, uid: &str) -> Option<Self> {
+        let mut m = ctx.user_waiters.lock().unwrap_or_else(|e| e.into_inner());
+        let n = m.entry(uid.to_string()).or_insert(0);
+        if *n >= MAX_WAITERS_PER_USER {
+            return None;
+        }
+        *n += 1;
+        Some(WaitSlot { ctx, uid: uid.to_string() })
+    }
+}
+
+impl Drop for WaitSlot<'_> {
+    fn drop(&mut self) {
+        let mut m = self.ctx.user_waiters.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(n) = m.get_mut(&self.uid) {
+            *n -= 1;
+            if *n == 0 {
+                m.remove(&self.uid);
+            }
+        }
+    }
 }
 
 /// Signed-in member (pending members are refused until approved).
@@ -683,10 +740,7 @@ struct SyncReq {
 }
 
 fn route(ctx: &Ctx, req: &Request, method: &Method, path: &str, body: &str) -> Reply {
-    let conn = match ctx.conn.lock() {
-        Ok(c) => c,
-        Err(_) => return err(500, "Server is busy"),
-    };
+    let conn = ctx.db();
     let conn = &*conn;
     let seg: Vec<&str> = path.split('/').filter(|s| !s.is_empty()).collect();
     if let Some(r) = ext::route(conn, req, method, &seg, body, &base_url(ctx, req)) {
@@ -864,6 +918,10 @@ fn route(ctx: &Ctx, req: &Request, method: &Method, path: &str, body: &str) -> R
                     return Err(err(400, "A community needs at least one owner"));
                 }
                 conn.execute("UPDATE users SET role = ?1 WHERE uid = ?2", [&r.role, &target.uid]).map_err(db)?;
+                if r.role != "owner" {
+                    // Only owners hold API keys; a former owner's keys end with their role.
+                    ext::drop_keys_of(conn, &target.uid).map_err(db)?;
+                }
                 store::log(conn, &u, "changed role", &target.name, &format!("{} → {}", target.role, r.role));
                 Ok(ok(json!({ "member": store::user(conn, uid) })))
             }
@@ -880,6 +938,7 @@ fn route(ctx: &Ctx, req: &Request, method: &Method, path: &str, body: &str) -> R
                 conn.execute("DELETE FROM users WHERE uid = ?1", [&target.uid]).map_err(db)?;
                 conn.execute("DELETE FROM board_members WHERE user_uid = ?1", [&target.uid]).map_err(db)?;
                 conn.execute("DELETE FROM team_members WHERE user_uid = ?1", [&target.uid]).map_err(db)?;
+                ext::drop_keys_of(conn, &target.uid).map_err(db)?;
                 if !leaving {
                     store::log(conn, &u, "removed member", &target.name, "");
                 }
@@ -1042,6 +1101,9 @@ fn route(ctx: &Ctx, req: &Request, method: &Method, path: &str, body: &str) -> R
             (Method::Post, ["api", "v1", "sync"]) => {
                 let u = auth(conn, req)?;
                 let r: SyncReq = parse(body)?;
+                if r.changes.len() > MAX_SYNC_CHANGES {
+                    return Err(err(413, &format!("Send at most {MAX_SYNC_CHANGES} changes at a time")));
+                }
                 if from_phone(req) && r.changes.iter().any(|c| c.kind != "card" || c.deleted) {
                     return Err(err(403, "The phone page can only add and edit cards"));
                 }
@@ -1053,8 +1115,10 @@ fn route(ctx: &Ctx, req: &Request, method: &Method, path: &str, body: &str) -> R
     result.unwrap_or_else(|e| e)
 }
 
+/// Database errors are logged here; their text (table names, SQL) isn't sent out.
 fn db(e: rusqlite::Error) -> Reply {
-    err(500, &format!("Database error: {e}"))
+    eprintln!("database error: {e}");
+    err(500, "Database error. The server's log has the details.")
 }
 
 fn sync(conn: &Connection, user: &User, r: SyncReq) -> Result<Reply, Reply> {
