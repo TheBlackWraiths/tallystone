@@ -5289,7 +5289,7 @@ dependencies = [
 
 [[package]]
 name = "tallystone"
-version = "0.2.7"
+version = "0.2.8"
 dependencies = [
  "base64 0.22.1",
  "getrandom 0.3.4",
@@ -5314,7 +5314,7 @@ dependencies = [
 
 [[package]]
 name = "tallystone-server"
-version = "0.2.7"
+version = "0.2.8"
 dependencies = [
  "base64 0.22.1",
  "ed25519-dalek",
