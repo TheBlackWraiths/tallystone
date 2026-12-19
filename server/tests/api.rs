@@ -699,3 +699,107 @@ fn upgrade_requests_do_not_hang() {
     assert!(t.elapsed() < std::time::Duration::from_secs(5));
     drop(held);
 }
+
+#[test]
+fn server_api_keys() {
+    let (s, code, _dir) = server();
+    let owner = tok(&s.join(&code, "Olive"));
+    let admin = tok(&s.join(&s.invite(&owner, "admin"), "Ada"));
+    let ext = |m: &str, p: &str, b: Option<Value>, key: &str| s.call(m, &format!("/api/ext/v1{p}"), b, Some(key));
+    // A board with two lists and a label, restricted so only the owner sees it.
+    let (b, todo, done, bug) = ("b".repeat(32), "1".repeat(32), "2".repeat(32), "3".repeat(32));
+    let put = |kind: &str, uid: &str, data: Value| json!({ "kind": kind, "uid": uid, "boardUid": b, "data": data, "updatedAt": 1 });
+    s.sync(&owner, json!({}), json!([put("board", &b, json!({ "name": "Ops" })), put("list", &todo, json!({ "name": "To do", "position": 0 })),
+        put("list", &done, json!({ "name": "Done", "position": 1, "isDone": true })), put("label", &bug, json!({ "name": "Bug", "color": "red" }))]));
+    s.call("PUT", &format!("/api/v1/boards/{b}/access"), Some(json!({ "access": "restricted", "members": [] })), Some(&owner));
+
+    // Only the owner makes keys, and only sees them once.
+    assert_eq!(s.call("POST", "/api/v1/server/api-keys", Some(json!({ "name": "x" })), Some(&admin)).0, 403);
+    let make = |access: &str| s.call("POST", "/api/v1/server/api-keys", Some(json!({ "name": format!("{access} bot"), "access": access })), Some(&owner)).1;
+    let (read, write) = (make("read")["key"].as_str().unwrap().to_string(), make("write")["key"].as_str().unwrap().to_string());
+    assert!(read.starts_with("tsk_"));
+    let (_, list) = s.call("GET", "/api/v1/server/api-keys", None, Some(&owner));
+    assert_eq!(list["keys"].as_array().unwrap().len(), 2);
+    assert!(!list.to_string().contains(&read));
+    assert!(list["address"]["url"].as_str().unwrap().ends_with("/api/ext/v1"));
+
+    assert_eq!(ext("GET", "", None, "tsk_nope").0, 401);
+    assert_eq!(s.call("GET", "/api/ext/v1/boards", None, None).0, 401);
+    assert_eq!(ext("GET", "", None, &read).1["key"]["access"], "read");
+    // Keys see every shared board, even restricted ones.
+    let (_, boards) = ext("GET", "/boards", None, &read);
+    assert_eq!(boards["boards"][0]["name"], "Ops");
+    assert_eq!(ext("POST", &format!("/boards/{b}/cards"), Some(json!({ "title": "x" })), &read).0, 403);
+    // A key is nothing else: no member routes, no syncing.
+    for (m, p) in [("GET", "/api/v1/members"), ("POST", "/api/v1/sync"), ("GET", "/api/v1/server"), ("GET", "/api/v1/me")] {
+        assert_eq!(s.call(m, p, Some(json!({})), Some(&write)).0, 401, "{p}");
+    }
+
+    // Writing.
+    let (st, card) = ext("POST", &format!("/boards/{b}/cards"), Some(json!({ "title": "Disk almost full", "labels": ["bug"], "dueDate": "2027-03-01", "priority": 3 })), &write);
+    assert_eq!(st, 201, "{card}");
+    assert_eq!((&card["listId"], &card["labels"][0]["name"], &card["priority"]), (&json!(todo), &json!("Bug"), &json!(3)));
+    let id = card["id"].as_str().unwrap();
+    for bad in [json!({ "dueDate": "tomorrow" }), json!({ "priority": 9 }), json!({ "listId": "nope" }), json!({ "labels": ["Nope"] }), json!({ "title": "" }), json!({})] {
+        assert_eq!(ext("PATCH", &format!("/cards/{id}"), Some(bad.clone()), &write).0, 400, "{bad}");
+    }
+    let (_, moved) = ext("PATCH", &format!("/cards/{id}"), Some(json!({ "listId": done, "completed": true, "dueDate": null })), &write);
+    assert_eq!((&moved["listId"], &moved["completed"], &moved["dueDate"], &moved["title"]), (&json!(done), &json!(true), &Value::Null, &json!("Disk almost full")));
+    assert_eq!(ext("POST", &format!("/cards/{id}/comments"), Some(json!({ "body": "Cleaned up." })), &write).0, 201);
+    let (_, full) = ext("GET", &format!("/cards/{id}"), None, &read);
+    assert_eq!(full["comments"][0]["body"], "Cleaned up.");
+    assert_eq!(ext("GET", &format!("/boards/{b}/cards?completed=true&q=disk"), None, &read).1["cards"].as_array().unwrap().len(), 1);
+    assert_eq!(ext("GET", &format!("/boards/{b}"), None, &read).1["lists"][1]["cards"][0]["id"], id);
+    // Members' apps get the card like any other change.
+    let pulled = s.sync(&owner, json!({ &b: 0 }), json!([]));
+    assert!(pulled["changes"].as_array().unwrap().iter().any(|e| e["uid"] == id && e["data"]["completed"] == true));
+    let act = s.call("GET", "/api/v1/activity", None, Some(&owner)).1["activity"][0].clone();
+    assert_eq!((&act["title"], &act["by"]), (&json!("Cleaned up."), &json!("write bot")));
+    assert_eq!(ext("DELETE", &format!("/cards/{id}"), None, &write).1["deleted"], true);
+    assert_eq!(ext("GET", &format!("/cards/{id}"), None, &read).0, 404);
+
+    // Revoking works at once.
+    let kid = s.call("GET", "/api/v1/server/api-keys", None, Some(&owner)).1["keys"][0]["id"].as_i64().unwrap();
+    s.call("DELETE", &format!("/api/v1/server/api-keys/{kid}"), None, Some(&owner));
+    assert_eq!(ext("GET", "", None, &write).0, 401);
+    let log = s.call("GET", "/api/v1/modlog", None, Some(&owner)).1["log"].to_string();
+    assert!(log.contains("created an API key") && log.contains("revoked an API key"));
+}
+
+#[test]
+fn server_api_rate_limit() {
+    let (s, code, _dir) = server();
+    let owner = tok(&s.join(&code, "Olive"));
+    let key = s.call("POST", "/api/v1/server/api-keys", Some(json!({ "name": "busy" })), Some(&owner)).1["key"].as_str().unwrap().to_string();
+    let codes: Vec<u16> = (0..245).map(|_| s.call("GET", "/api/ext/v1", None, Some(&key)).0).collect();
+    assert!(codes[..230].iter().all(|c| *c == 200));
+    assert_eq!(*codes.last().unwrap(), 429);
+}
+
+#[test]
+fn server_api_for_code_and_web_pages() {
+    let (s, code, _dir) = server();
+    let owner = tok(&s.join(&code, "Olive"));
+    // The description needs no key and points at the address the caller used.
+    let (st, spec) = s.call("GET", "/api/ext/v1/openapi.json", None, None);
+    assert_eq!(st, 200);
+    assert_eq!(spec["openapi"], "3.1.0");
+    assert_eq!(spec["servers"][0]["url"], "http://localhost/api/ext/v1");
+    assert!(spec["paths"]["/boards/{boardId}/cards"]["post"].is_object());
+    // Web pages may call the API (it uses keys, never cookies), and only the API.
+    let (st, head) = s.raw("OPTIONS", "/api/ext/v1/boards", None, None, &[("Origin", "https://example.com"), ("Access-Control-Request-Method", "POST")]);
+    assert_eq!(st, 204);
+    let key = s.call("POST", "/api/v1/server/api-keys", Some(json!({ "name": "web" })), Some(&owner)).1["key"].as_str().unwrap().to_string();
+    let full = |path: &str, token: &str| {
+        let mut c = TcpStream::connect(("127.0.0.1", s.port)).unwrap();
+        write!(c, "GET {path} HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\nAuthorization: Bearer {token}\r\n\r\n").unwrap();
+        let mut out = String::new();
+        c.read_to_string(&mut out).unwrap();
+        out.to_ascii_lowercase()
+    };
+    assert!(full("/api/ext/v1/boards", &key).contains("access-control-allow-origin: *"));
+    assert!(!full("/api/v1/members", &owner).contains("access-control-allow-origin"));
+    let _ = head;
+    // The key also works in the X-Api-Key header.
+    assert_eq!(s.raw("GET", "/api/ext/v1/boards", None, None, &[("X-Api-Key", &key)]).0, 200);
+}

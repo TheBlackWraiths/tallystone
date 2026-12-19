@@ -13,6 +13,8 @@ USAGE:
   tallystone-server install [options]         Windows: run in the background with a tray icon,
                                               starting when you log in (no admin needed)
   tallystone-server uninstall                 Windows: stop the background copy and remove it
+  tallystone-server connect <link or id>      Reach a server's API from anywhere, without port
+                                              forwarding: serves it on this computer
 
 OPTIONS:
   --data <dir>         Data folder (env TALLYSTONE_DATA, default ./tallystone-data)
@@ -26,6 +28,10 @@ OPTIONS:
 
 Port, public address, links, updates and backups can also be changed by the
 community's owner in the app: Settings → Community → Server.
+
+CONNECT OPTIONS:
+  --port <n>           Port on this computer (default 7480)
+  --bind <addr>        Address to serve on instead (e.g. 0.0.0.0:7480 for the whole network)
 
 INVITE OPTIONS:
   --role <role>        owner | admin | member | viewer (default member)
@@ -45,7 +51,7 @@ fn main() {
         return;
     }
     let command = match args.first().map(String::as_str) {
-        Some(c @ ("invite" | "install" | "uninstall" | "tray")) => {
+        Some(c @ ("invite" | "install" | "uninstall" | "tray" | "connect")) => {
             let c = c.to_string();
             args.remove(0);
             c
@@ -76,6 +82,8 @@ fn main() {
         std::process::exit(2);
     }
 
+    // `connect` takes the server's link or id first.
+    let target = if command == "connect" && args.first().is_some_and(|a| !a.starts_with("--")) { Some(args.remove(0)) } else { None };
     let mut opt = |name: &str| -> Option<String> {
         let i = args.iter().position(|a| a == name)?;
         if i + 1 >= args.len() {
@@ -110,6 +118,38 @@ fn main() {
     if let Some(extra) = args.first() {
         eprintln!("Unknown argument: {extra}\n\n{HELP}");
         std::process::exit(2);
+    }
+
+    if command == "connect" {
+        let Some(target) = target else {
+            eprintln!("Give the server's tallystone:// link or id: tallystone-server connect <link or id>");
+            std::process::exit(2);
+        };
+        let peer = peer::id_from(&target).unwrap_or_else(|e| {
+            eprintln!("{e}");
+            std::process::exit(2)
+        });
+        let listen: std::net::SocketAddr = match bind_arg {
+            Some(b) => b.parse().unwrap_or_else(|_| {
+                eprintln!("--bind needs an address like 127.0.0.1:7480");
+                std::process::exit(2)
+            }),
+            None => ([127, 0, 0, 1], port_arg.and_then(|p| p.parse().ok()).unwrap_or(7480)).into(),
+        };
+        println!("Connecting to {target}…");
+        let result = peer::connect(peer, listen, |addr| {
+            let host = if addr.ip().is_unspecified() { "127.0.0.1".to_string() } else { addr.ip().to_string() };
+            println!("Connected. Use this address for the server API, while this keeps running:");
+            println!();
+            println!("  http://{host}:{}{}", addr.port(), "/api/ext/v1");
+            println!();
+            println!("The connection is encrypted end to end. Stop with Ctrl+C.");
+        });
+        if let Err(e) = result {
+            eprintln!("{e}");
+            std::process::exit(1);
+        }
+        return;
     }
 
     // The installed command-line copy works on the background copy's data.
@@ -229,6 +269,7 @@ fn main() {
             }
         }
     };
+    let _ = tallystone_server::set_peer_id(&cfg.data_dir, peer.as_ref().map(|p| p.id.as_str()));
     let links = build_links(peer.as_ref().map(|p| p.id.as_str()), public_url.as_deref(), running.port, !no_ip_lookup);
     if let Ok(Some(code)) = tallystone_server::init(&cfg) {
         println!();

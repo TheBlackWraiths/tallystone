@@ -21,7 +21,7 @@ Built with Tauri 2, Rust and SQLite on the backend, and React, TypeScript and Ta
 - **Make it yours**: dark, light and system themes, or a custom theme where you pick every color. Accent colors, density and rebindable shortcuts.
 - **Profile**: your name, picture, color and a short bio, synced to the communities you join.
 - **Your data**: automatic daily backups, restore, JSON export and import, Trello JSON import, CSV export.
-- **Integrations**: webhooks that post to Discord, Slack or any URL, with a delivery log and test button, plus a local REST API.
+- **Integrations**: webhooks that post to Discord, Slack or any URL, with a delivery log and test button, a local REST API, and a [server API](docs/community-server.md#server-api-for-your-own-tools) with keys for community hosts.
 - **Community sync**: share workspaces or single boards with friends or a team anywhere. Hosting is peer-to-peer and encrypted, or run the standalone server (on Windows it installs itself to the tray, and it keeps itself up to date). The owner gets a server panel in the app for settings, daily backups, restores and exports. [Read more](docs/community-server.md).
 - **Automatic updates**: the app checks GitHub releases, asks, then updates in place.
 

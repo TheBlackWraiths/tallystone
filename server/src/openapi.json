@@ -1,0 +1,308 @@
+{
+  "openapi": "3.1.0",
+  "info": {
+    "title": "Tallystone server API",
+    "version": "1",
+    "description": "Read a Tallystone community's shared boards, and with a write key add and change cards. Make keys in the Tallystone app: Settings → Community → Server → API. Every key belongs to one server. Each key can make 240 requests a minute."
+  },
+  "servers": [{ "url": "/api/ext/v1" }],
+  "security": [{ "apiKey": [] }],
+  "tags": [
+    { "name": "Boards" },
+    { "name": "Cards" },
+    { "name": "Community" }
+  ],
+  "paths": {
+    "/": {
+      "get": {
+        "tags": ["Community"],
+        "operationId": "getInfo",
+        "summary": "The community's name and the key's access",
+        "responses": {
+          "200": { "description": "OK", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Info" } } } },
+          "401": { "$ref": "#/components/responses/Unauthorized" },
+          "429": { "$ref": "#/components/responses/TooManyRequests" }
+        }
+      }
+    },
+    "/boards": {
+      "get": {
+        "tags": ["Boards"],
+        "operationId": "listBoards",
+        "summary": "All shared boards",
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": { "application/json": { "schema": { "type": "object", "required": ["boards"], "properties": { "boards": { "type": "array", "items": { "$ref": "#/components/schemas/BoardSummary" } } } } } }
+          },
+          "401": { "$ref": "#/components/responses/Unauthorized" },
+          "429": { "$ref": "#/components/responses/TooManyRequests" }
+        }
+      }
+    },
+    "/boards/{boardId}": {
+      "parameters": [{ "$ref": "#/components/parameters/boardId" }],
+      "get": {
+        "tags": ["Boards"],
+        "operationId": "getBoard",
+        "summary": "A board with its lists, cards and labels",
+        "description": "Archived lists and cards are left out.",
+        "responses": {
+          "200": { "description": "OK", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Board" } } } },
+          "401": { "$ref": "#/components/responses/Unauthorized" },
+          "404": { "$ref": "#/components/responses/NotFound" },
+          "429": { "$ref": "#/components/responses/TooManyRequests" }
+        }
+      }
+    },
+    "/boards/{boardId}/cards": {
+      "parameters": [{ "$ref": "#/components/parameters/boardId" }],
+      "get": {
+        "tags": ["Cards"],
+        "operationId": "listCards",
+        "summary": "Cards on a board, including archived ones",
+        "parameters": [
+          { "name": "listId", "in": "query", "description": "Only cards in this list", "schema": { "type": "string" } },
+          { "name": "completed", "in": "query", "description": "Only finished (true) or open (false) cards", "schema": { "type": "string", "enum": ["true", "false"] } },
+          { "name": "q", "in": "query", "description": "Text the title or description contains (any case)", "schema": { "type": "string" } }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": { "application/json": { "schema": { "type": "object", "required": ["cards"], "properties": { "cards": { "type": "array", "items": { "$ref": "#/components/schemas/Card" } } } } } }
+          },
+          "401": { "$ref": "#/components/responses/Unauthorized" },
+          "404": { "$ref": "#/components/responses/NotFound" },
+          "429": { "$ref": "#/components/responses/TooManyRequests" }
+        }
+      },
+      "post": {
+        "tags": ["Cards"],
+        "operationId": "createCard",
+        "summary": "Add a card (write keys)",
+        "description": "The card goes in the board's first list unless listId is given.",
+        "requestBody": {
+          "required": true,
+          "content": { "application/json": { "schema": { "allOf": [{ "$ref": "#/components/schemas/CardChanges" }, { "required": ["title"] }] } } }
+        },
+        "responses": {
+          "201": { "description": "Created", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Card" } } } },
+          "400": { "$ref": "#/components/responses/BadRequest" },
+          "401": { "$ref": "#/components/responses/Unauthorized" },
+          "403": { "$ref": "#/components/responses/ReadOnly" },
+          "404": { "$ref": "#/components/responses/NotFound" },
+          "429": { "$ref": "#/components/responses/TooManyRequests" }
+        }
+      }
+    },
+    "/cards/{cardId}": {
+      "parameters": [{ "$ref": "#/components/parameters/cardId" }],
+      "get": {
+        "tags": ["Cards"],
+        "operationId": "getCard",
+        "summary": "A card with its checklist and comments",
+        "responses": {
+          "200": { "description": "OK", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/CardDetail" } } } },
+          "401": { "$ref": "#/components/responses/Unauthorized" },
+          "404": { "$ref": "#/components/responses/NotFound" },
+          "429": { "$ref": "#/components/responses/TooManyRequests" }
+        }
+      },
+      "patch": {
+        "tags": ["Cards"],
+        "operationId": "updateCard",
+        "summary": "Change a card (write keys)",
+        "description": "Send only the fields to change.",
+        "requestBody": { "required": true, "content": { "application/json": { "schema": { "$ref": "#/components/schemas/CardChanges" } } } },
+        "responses": {
+          "200": { "description": "OK", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Card" } } } },
+          "400": { "$ref": "#/components/responses/BadRequest" },
+          "401": { "$ref": "#/components/responses/Unauthorized" },
+          "403": { "$ref": "#/components/responses/ReadOnly" },
+          "404": { "$ref": "#/components/responses/NotFound" },
+          "429": { "$ref": "#/components/responses/TooManyRequests" }
+        }
+      },
+      "delete": {
+        "tags": ["Cards"],
+        "operationId": "deleteCard",
+        "summary": "Delete a card for everyone (write keys)",
+        "responses": {
+          "200": { "description": "Deleted", "content": { "application/json": { "schema": { "type": "object", "required": ["deleted"], "properties": { "deleted": { "type": "boolean", "const": true } } } } } },
+          "401": { "$ref": "#/components/responses/Unauthorized" },
+          "403": { "$ref": "#/components/responses/ReadOnly" },
+          "404": { "$ref": "#/components/responses/NotFound" },
+          "409": { "description": "Someone changed the card at the same moment; try again", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } },
+          "429": { "$ref": "#/components/responses/TooManyRequests" }
+        }
+      }
+    },
+    "/cards/{cardId}/comments": {
+      "parameters": [{ "$ref": "#/components/parameters/cardId" }],
+      "post": {
+        "tags": ["Cards"],
+        "operationId": "addComment",
+        "summary": "Comment on a card (write keys)",
+        "requestBody": {
+          "required": true,
+          "content": { "application/json": { "schema": { "type": "object", "required": ["body"], "properties": { "body": { "type": "string", "maxLength": 10000 } } } } }
+        },
+        "responses": {
+          "201": { "description": "Created", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Comment" } } } },
+          "400": { "$ref": "#/components/responses/BadRequest" },
+          "401": { "$ref": "#/components/responses/Unauthorized" },
+          "403": { "$ref": "#/components/responses/ReadOnly" },
+          "404": { "$ref": "#/components/responses/NotFound" },
+          "429": { "$ref": "#/components/responses/TooManyRequests" }
+        }
+      }
+    },
+    "/members": {
+      "get": {
+        "tags": ["Community"],
+        "operationId": "listMembers",
+        "summary": "Members of the community",
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": { "application/json": { "schema": { "type": "object", "required": ["members"], "properties": { "members": { "type": "array", "items": { "$ref": "#/components/schemas/Member" } } } } } }
+          },
+          "401": { "$ref": "#/components/responses/Unauthorized" },
+          "429": { "$ref": "#/components/responses/TooManyRequests" }
+        }
+      }
+    }
+  },
+  "components": {
+    "securitySchemes": {
+      "apiKey": { "type": "http", "scheme": "bearer", "description": "An API key from the server panel, starting with tsk_. The X-Api-Key header works too." }
+    },
+    "parameters": {
+      "boardId": { "name": "boardId", "in": "path", "required": true, "schema": { "type": "string" } },
+      "cardId": { "name": "cardId", "in": "path", "required": true, "schema": { "type": "string" } }
+    },
+    "responses": {
+      "BadRequest": { "description": "Something in the request isn't valid", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } },
+      "Unauthorized": { "description": "No key, or a key that isn't valid or was revoked", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } },
+      "ReadOnly": { "description": "The key can only read", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } },
+      "NotFound": { "description": "No board or card with that id", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } },
+      "TooManyRequests": { "description": "Over the key's limit of 240 requests a minute", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } }
+    },
+    "schemas": {
+      "Error": { "type": "object", "required": ["error"], "properties": { "error": { "type": "string" } } },
+      "Info": {
+        "type": "object",
+        "required": ["community", "version", "key"],
+        "properties": {
+          "community": { "type": "string" },
+          "version": { "type": "string", "description": "The server's version" },
+          "key": { "type": "object", "required": ["name", "access"], "properties": { "name": { "type": "string" }, "access": { "type": "string", "enum": ["read", "write"] } } }
+        }
+      },
+      "BoardSummary": {
+        "type": "object",
+        "required": ["id", "name", "workspace", "cards"],
+        "properties": {
+          "id": { "type": "string" },
+          "name": { "type": "string" },
+          "workspace": { "type": "string", "description": "Empty when the board isn't in a shared workspace" },
+          "cards": { "type": "integer", "description": "How many cards it has" }
+        }
+      },
+      "Board": {
+        "type": "object",
+        "required": ["id", "name", "workspace", "lists", "labels"],
+        "properties": {
+          "id": { "type": "string" },
+          "name": { "type": "string" },
+          "workspace": { "type": "string" },
+          "lists": { "type": "array", "items": { "$ref": "#/components/schemas/List" } },
+          "labels": { "type": "array", "items": { "$ref": "#/components/schemas/Label" } }
+        }
+      },
+      "List": {
+        "type": "object",
+        "required": ["id", "name", "done", "cards"],
+        "properties": {
+          "id": { "type": "string" },
+          "name": { "type": ["string", "null"] },
+          "done": { "type": "boolean", "description": "Cards moved here count as finished in the app" },
+          "cards": { "type": "array", "items": { "$ref": "#/components/schemas/Card" } }
+        }
+      },
+      "Label": {
+        "type": "object",
+        "required": ["id", "name", "color"],
+        "properties": { "id": { "type": "string" }, "name": { "type": ["string", "null"] }, "color": { "type": ["string", "null"] } }
+      },
+      "Person": {
+        "type": "object",
+        "required": ["id", "name"],
+        "properties": { "id": { "type": "string" }, "name": { "type": ["string", "null"], "description": "null for someone no longer in the community" } }
+      },
+      "Card": {
+        "type": "object",
+        "required": ["id", "boardId", "listId", "title", "description", "priority", "startDate", "dueDate", "completed", "archived", "position", "labels", "assignees", "updatedAt"],
+        "properties": {
+          "id": { "type": "string" },
+          "boardId": { "type": "string" },
+          "listId": { "type": ["string", "null"] },
+          "title": { "type": ["string", "null"] },
+          "description": { "type": "string", "description": "Markdown" },
+          "priority": { "type": "integer", "minimum": 0, "maximum": 4, "description": "0 none, 1 low, 2 medium, 3 high, 4 urgent" },
+          "startDate": { "type": ["string", "null"], "examples": ["2027-03-01"] },
+          "dueDate": { "type": ["string", "null"], "examples": ["2027-03-01"] },
+          "completed": { "type": "boolean" },
+          "archived": { "type": "boolean" },
+          "position": { "type": "integer", "description": "Order within its list" },
+          "labels": { "type": "array", "items": { "$ref": "#/components/schemas/Label" } },
+          "assignees": { "type": "array", "items": { "$ref": "#/components/schemas/Person" } },
+          "createdAt": { "type": ["integer", "null"], "description": "Milliseconds since 1970" },
+          "updatedAt": { "type": "integer", "description": "Milliseconds since 1970" }
+        }
+      },
+      "CardDetail": {
+        "allOf": [
+          { "$ref": "#/components/schemas/Card" },
+          {
+            "type": "object",
+            "required": ["checklist", "comments"],
+            "properties": {
+              "checklist": { "type": "array", "items": { "type": "object", "required": ["id", "text", "done"], "properties": { "id": { "type": "string" }, "text": { "type": ["string", "null"] }, "done": { "type": "boolean" } } } },
+              "comments": { "type": "array", "items": { "$ref": "#/components/schemas/Comment" } }
+            }
+          }
+        ]
+      },
+      "Comment": {
+        "type": "object",
+        "required": ["id", "body", "createdAt", "author"],
+        "properties": {
+          "id": { "type": "string" },
+          "body": { "type": ["string", "null"] },
+          "createdAt": { "type": ["integer", "null"], "description": "Milliseconds since 1970" },
+          "author": { "oneOf": [{ "$ref": "#/components/schemas/Person" }, { "type": "null" }], "description": "null when not known" }
+        }
+      },
+      "CardChanges": {
+        "type": "object",
+        "properties": {
+          "title": { "type": "string", "minLength": 1, "maxLength": 300 },
+          "description": { "type": "string", "maxLength": 20000 },
+          "listId": { "type": "string", "description": "Moves the card to the end of this list on the same board" },
+          "priority": { "type": "integer", "minimum": 0, "maximum": 4 },
+          "dueDate": { "type": ["string", "null"], "pattern": "^\\d{4}-\\d{2}-\\d{2}$", "description": "null clears it" },
+          "startDate": { "type": ["string", "null"], "pattern": "^\\d{4}-\\d{2}-\\d{2}$", "description": "null clears it" },
+          "completed": { "type": "boolean" },
+          "archived": { "type": "boolean" },
+          "labels": { "type": "array", "items": { "type": "string" }, "description": "Label names (any case) or ids. Replaces the card's labels." }
+        }
+      },
+      "Member": {
+        "type": "object",
+        "required": ["id", "name", "role"],
+        "properties": { "id": { "type": "string" }, "name": { "type": "string" }, "role": { "type": "string", "enum": ["owner", "admin", "member", "viewer"] } }
+      }
+    }
+  }
+}

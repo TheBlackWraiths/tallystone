@@ -5,6 +5,7 @@
 //! Run it standalone (`tallystone-server`) or embedded inside the desktop app.
 
 pub mod store;
+mod ext;
 mod extras;
 mod owner;
 mod teams;
@@ -224,6 +225,17 @@ fn owner_invite(conn: &Connection) -> Result<Option<String>, String> {
     Ok(Some(code))
 }
 
+/// The id tallystone:// links and `tallystone-server connect` use to reach this server
+/// (None when peer-to-peer links are off).
+pub fn set_peer_id(data_dir: &std::path::Path, id: Option<&str>) -> Result<(), String> {
+    let conn = store::open(data_dir).map_err(|e| e.to_string())?;
+    match id {
+        Some(id) => store::set_meta(&conn, "peerId", id),
+        None => conn.execute("DELETE FROM meta WHERE key = 'peerId'", []).map(|_| ()),
+    }
+    .map_err(|e| e.to_string())
+}
+
 /// Community name and member count, for the standalone program's tray menu.
 pub fn summary(cfg: &Config) -> Result<(String, i64), String> {
     let conn = store::open(&cfg.data_dir).map_err(|e| e.to_string())?;
@@ -348,7 +360,7 @@ fn base_url(ctx: &Ctx, req: &Request) -> String {
 /// Whether the request carries an active member's token. Only decides who handles it.
 fn signed_in(ctx: &Ctx, req: &Request) -> bool {
     let Some(token) = header(req, "Authorization").and_then(|h| h.strip_prefix("Bearer ").map(|t| t.trim().to_string())) else { return false };
-    ctx.conn.lock().is_ok_and(|c| store::active_token(&c, &token))
+    ctx.conn.lock().is_ok_and(|c| store::active_token(&c, &token) || ext::valid_key(&c, &token))
 }
 
 fn serve(ctx: &Ctx, req: Request, max_body: usize) {
@@ -378,9 +390,20 @@ fn handle(ctx: &Ctx, mut req: Request, max_body: usize) {
         reply
     };
     let ctype = reply.ctype;
-    let resp = Response::from_string(reply.body)
+    let mut resp = Response::from_string(reply.body)
         .with_status_code(reply.status)
         .with_header(Header::from_bytes("Content-Type", ctype).unwrap());
+    // The server API can be called from web pages: it uses keys, never cookies.
+    if path.starts_with(ext::BASE) {
+        for (k, v) in [
+            ("Access-Control-Allow-Origin", "*"),
+            ("Access-Control-Allow-Methods", "GET, POST, PATCH, DELETE, OPTIONS"),
+            ("Access-Control-Allow-Headers", "Authorization, Content-Type, X-Api-Key"),
+            ("Access-Control-Max-Age", "600"),
+        ] {
+            resp.add_header(Header::from_bytes(k, v).unwrap());
+        }
+    }
     let _ = req.respond(resp);
 }
 
@@ -666,6 +689,9 @@ fn route(ctx: &Ctx, req: &Request, method: &Method, path: &str, body: &str) -> R
     };
     let conn = &*conn;
     let seg: Vec<&str> = path.split('/').filter(|s| !s.is_empty()).collect();
+    if let Some(r) = ext::route(conn, req, method, &seg, body, &base_url(ctx, req)) {
+        return r.unwrap_or_else(|e| e);
+    }
     if let Some(r) = extras::route(ctx, conn, req, method, &seg, body) {
         return r.unwrap_or_else(|e| e);
     }

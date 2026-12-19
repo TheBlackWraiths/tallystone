@@ -113,8 +113,9 @@ async fn dial(ep: &Endpoint, peer: EndpointId) -> Option<Connection> {
 }
 
 /// Open a local port that tunnels to `peer`. Reconnects on demand if the host
-/// goes offline and comes back. Returns the local port.
-pub async fn client_start(peer: &str) -> Result<u16, String> {
+/// goes offline and comes back. Uses `preferred` when it's free, so the address
+/// stays the same between runs (tools may be set up with it). Returns the port.
+pub async fn client_start(peer: &str, preferred: Option<u16>) -> Result<u16, String> {
     let peer: EndpointId = peer.trim().parse().map_err(|_| "This invite has an invalid community id".to_string())?;
     if let Some(t) = CLIENTS.lock().map_err(|_| "busy")?.iter().find(|t| t.peer == peer) {
         return Ok(t.port);
@@ -130,7 +131,13 @@ pub async fn client_start(peer: &str) -> Result<u16, String> {
             }
         }
     };
-    let listener = TcpListener::bind("127.0.0.1:0").await.map_err(|e| e.to_string())?;
+    let listener = match preferred {
+        Some(p) => match TcpListener::bind(("127.0.0.1", p)).await {
+            Ok(l) => l,
+            Err(_) => TcpListener::bind("127.0.0.1:0").await.map_err(|e| e.to_string())?,
+        },
+        None => TcpListener::bind("127.0.0.1:0").await.map_err(|e| e.to_string())?,
+    };
     let port = listener.local_addr().map_err(|e| e.to_string())?.port();
     let conn: std::sync::Arc<tokio::sync::Mutex<Option<Connection>>> = Default::default();
     let task = tauri::async_runtime::spawn(async move {

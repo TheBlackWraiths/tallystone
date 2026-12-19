@@ -1,6 +1,6 @@
 [package]
 name = "tallystone-installer"
-version = "0.2.4"
+version = "0.2.5"
 description = "Setup wizard for Tallystone"
 license = "GPL-3.0-only"
 edition = "2021"

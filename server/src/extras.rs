@@ -116,7 +116,7 @@ fn new_uid() -> String {
     store::random_hex(16)
 }
 
-fn next_position(conn: &Connection, board_uid: &str, list_uid: &str) -> i64 {
+pub(crate) fn next_position(conn: &Connection, board_uid: &str, list_uid: &str) -> i64 {
     conn.query_row(
         "SELECT COALESCE(MAX(CAST(json_extract(data, '$.position') AS INTEGER)), -1) + 1 FROM entities \
          WHERE kind = 'card' AND board_uid = ?1 AND deleted = 0 AND json_extract(data, '$.listUid') = ?2",
@@ -126,7 +126,7 @@ fn next_position(conn: &Connection, board_uid: &str, list_uid: &str) -> i64 {
     .unwrap_or(0)
 }
 
-fn put(conn: &Connection, user: &User, kind: &str, uid: &str, board_uid: &str, data: Value) -> Result<(), String> {
+pub(crate) fn put(conn: &Connection, user: &User, kind: &str, uid: &str, board_uid: &str, data: Value) -> Result<(), String> {
     if store::storage_full(conn, 0) {
         return Err(store::FULL.into());
     }
@@ -375,7 +375,7 @@ fn incoming(conn: &Connection, secret: &str, body: &str) -> Result<Reply, Reply>
     Ok(ok(json!({ "ok": true, "cardUid": uid })))
 }
 
-fn first_list(conn: &Connection, board_uid: &str) -> Option<String> {
+pub(crate) fn first_list(conn: &Connection, board_uid: &str) -> Option<String> {
     conn.query_row(
         "SELECT uid FROM entities WHERE kind = 'list' AND board_uid = ?1 AND deleted = 0 AND COALESCE(json_extract(data, '$.archived'), 0) = 0 \
          ORDER BY CAST(json_extract(data, '$.position') AS INTEGER) LIMIT 1",

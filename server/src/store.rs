@@ -154,6 +154,7 @@ pub fn open(dir: &Path) -> rusqlite::Result<Connection> {
         conn.execute_batch("ALTER TABLE boards ADD COLUMN access TEXT NOT NULL DEFAULT 'everyone'")?;
     }
     conn.execute_batch(crate::teams::SCHEMA)?;
+    conn.execute_batch(crate::ext::SCHEMA)?;
     // The workspace a board is shared under (sent by the app that shared it).
     for col in ["workspace_uid", "workspace_name", "workspace_color"] {
         if !bcols.iter().any(|c| c == col) {
@@ -963,7 +964,7 @@ pub fn activity(conn: &Connection, user: &User, limit: usize) -> rusqlite::Resul
     let visible: std::collections::HashSet<String> = boards_for(conn, user)?.into_iter().map(|b| b.uid).collect();
     let mut st = conn.prepare(
         "SELECT e.kind, e.data, e.deleted, e.updated_at, e.board_uid, \
-                b.name, u.name, u.uid \
+                b.name, COALESCE(u.name, (SELECT k.name FROM api_keys k WHERE e.updated_by = 'apikey_' || k.id)), u.uid \
          FROM entities e JOIN boards b ON b.uid = e.board_uid AND b.deleted = 0 LEFT JOIN users u ON u.uid = e.updated_by \
          WHERE e.kind IN ('board', 'list', 'card', 'comment', 'attachment') ORDER BY e.rev DESC",
     )?;

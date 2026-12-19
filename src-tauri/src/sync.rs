@@ -59,7 +59,7 @@ thread_local! {
 /// original unprefixed keys, so existing connections carry on unchanged.
 const PER_COMMUNITY: &[&str] = &[
     "token", "url", "userUid", "userName", "role", "communityName", "communityWorkspace", "revoked", "renamed",
-    "nameTaken", "profileDirty", "ignoredBoards", "boardAccess", "peer", "pendingJoins",
+    "nameTaken", "profileDirty", "ignoredBoards", "boardAccess", "peer", "pendingJoins", "peerPort",
 ];
 
 /// While alive, community-scoped settings and queries on this thread use `cid`.
@@ -545,10 +545,16 @@ fn parse_invite(link: &str) -> AppResult<Invite> {
 
 /// Open the peer tunnel and point the sync client at it.
 async fn open_peer(db: &Db, cid: i64, id: &str) -> AppResult<String> {
-    let port = crate::tunnel::client_start(id).await.map_err(bad)?;
+    let preferred = {
+        let conn = db.conn()?;
+        let _c = InCommunity::new(cid);
+        meta(&conn, "peerPort").and_then(|p| p.parse().ok())
+    };
+    let port = crate::tunnel::client_start(id, preferred).await.map_err(bad)?;
     let url = format!("http://127.0.0.1:{port}");
     let conn = db.conn()?;
     let _c = InCommunity::new(cid);
+    set_meta(&conn, "peerPort", &port.to_string())?;
     if meta(&conn, "token").is_some() {
         set_meta(&conn, "url", &url)?;
     }
@@ -2850,9 +2856,14 @@ fn host_start_impl(app: &AppHandle, conn: &Connection, port: u16, name: Option<S
     let key_file = crate::data_dir(app)?.join("community-server").join("peer.key");
     let forward: std::net::SocketAddr = ([127, 0, 0, 1], port).into();
     let handle = app.clone();
+    let server_dir = cfg.data_dir.clone();
     tauri::async_runtime::spawn(async move {
-        if let Err(e) = crate::tunnel::host_start(&key_file, forward).await {
-            set_status(1, |st| st.last_error = Some(e));
+        match crate::tunnel::host_start(&key_file, forward).await {
+            // Lets the server panel show how to reach the API from anywhere.
+            Ok(id) => {
+                let _ = tallystone_server::set_peer_id(&server_dir, Some(&id));
+            }
+            Err(e) => set_status(1, |st| st.last_error = Some(e)),
         }
         let _ = handle.emit("community-status", ());
     });

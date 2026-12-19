@@ -287,6 +287,35 @@ fn owner(conn: &Connection, req: &Request) -> Result<store::User, Reply> {
     Ok(u)
 }
 
+/// Where tools reach the API, and from how far. The panel's own connection may go
+/// through this computer or a tunnel, so that address isn't always the one to give out.
+fn api_address(ctx: &Ctx, conn: &Connection, req: &Request) -> Value {
+    let base = super::ext::BASE;
+    let peer = store::meta(conn, "peerId");
+    let routes = |v: Value| -> Value {
+        let mut v = v;
+        v["peerId"] = json!(peer);
+        v["localPort"] = json!(PORT.load(Ordering::SeqCst));
+        v
+    };
+    let public = ctx.public_url.clone().or_else(|| read_config(conn).public_url);
+    if let Some(u) = public.map(|u| u.trim_end_matches('/').to_string()) {
+        return routes(json!({ "url": format!("{u}{base}"), "reach": "internet" }));
+    }
+    let host = super::header(req, "Host").unwrap_or_default();
+    let local = host.starts_with("127.") || host.starts_with("localhost") || host.starts_with("[::1]");
+    let port = PORT.load(Ordering::SeqCst);
+    if !local {
+        return routes(json!({ "url": format!("http://{host}{base}"), "reach": "network" }));
+    }
+    // The address other computers on this network use (no packets are sent).
+    let lan = std::net::UdpSocket::bind("0.0.0.0:0").and_then(|s| s.connect("192.0.2.1:9").and_then(|_| s.local_addr())).ok().map(|a| a.ip());
+    routes(match lan.filter(|ip| !ip.is_loopback() && !ip.is_unspecified()) {
+        Some(ip) => json!({ "url": format!("http://{ip}:{port}{base}"), "reach": "network" }),
+        None => json!({ "url": format!("http://127.0.0.1:{port}{base}"), "reach": "computer" }),
+    })
+}
+
 fn count(conn: &Connection, sql: &str) -> i64 {
     conn.query_row(sql, [], |r| r.get(0)).unwrap_or(0)
 }
@@ -410,6 +439,30 @@ pub(crate) fn route(ctx: &Ctx, conn: &Connection, req: &Request, method: &Method
             }
             CHECK_UPDATE.store(true, Ordering::SeqCst);
             Ok(ok(json!({ "ok": true })))
+        }
+        (Method::Get, ["api-keys"]) => {
+            owner(conn, req)?;
+            Ok(ok(json!({ "keys": super::ext::list_keys(conn).map_err(db)?, "address": api_address(ctx, conn, req) })))
+        }
+        (Method::Post, ["api-keys"]) => {
+            let u = owner(conn, req)?;
+            let r: Value = serde_json::from_str(body).map_err(|_| err(400, "Invalid request"))?;
+            let name: String = r["name"].as_str().unwrap_or("").trim().chars().take(60).collect();
+            if name.is_empty() {
+                return Err(err(400, "Give the key a name, like the tool that will use it"));
+            }
+            let write = r["access"].as_str() == Some("write");
+            let key = super::ext::create_key(conn, &name, write, &u.uid).map_err(db)?;
+            store::log(conn, &u, "created an API key", &name, if write { "read and write" } else { "read only" });
+            Ok(ok(json!({ "key": key, "keys": super::ext::list_keys(conn).map_err(db)? })))
+        }
+        (Method::Delete, ["api-keys", id]) => {
+            let u = owner(conn, req)?;
+            let id: i64 = id.parse().map_err(|_| err(400, "Unknown key"))?;
+            let name: String = conn.query_row("SELECT name FROM api_keys WHERE id = ?1", [id], |r| r.get(0)).map_err(|_| err(404, "Unknown key"))?;
+            conn.execute("DELETE FROM api_keys WHERE id = ?1", [id]).map_err(db)?;
+            store::log(conn, &u, "revoked an API key", &name, "");
+            Ok(ok(json!({ "keys": super::ext::list_keys(conn).map_err(db)? })))
         }
         (Method::Post, ["backups"]) => {
             let u = owner(conn, req)?;

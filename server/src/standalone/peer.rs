@@ -114,3 +114,50 @@ pub fn start(data_dir: &Path, forward: SocketAddr) -> Result<Peer, String> {
     });
     Ok(Peer { id, rt, ep })
 }
+
+/// The server id in a tallystone:// link, or the id itself.
+pub fn id_from(target: &str) -> Result<iroh::EndpointId, String> {
+    let t = target.trim();
+    let t = t.strip_prefix("tallystone://").unwrap_or(t);
+    let id = t.split(['/', '?', '#']).next().unwrap_or("");
+    id.parse().map_err(|_| format!("\"{target}\" isn't a tallystone:// link or server id"))
+}
+
+/// Serve `listen` on this computer and send everything to the server `peer`, over
+/// the same encrypted peer-to-peer connection as tallystone:// links. Neither side
+/// needs port forwarding. Runs until the program is stopped.
+pub fn connect(peer: iroh::EndpointId, listen: SocketAddr, ready: impl FnOnce(SocketAddr) + Send + 'static) -> Result<(), String> {
+    use iroh::endpoint::Connection;
+    use std::sync::Arc;
+    let rt = tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build().map_err(|e| e.to_string())?;
+    rt.block_on(async move {
+        let listener = tokio::net::TcpListener::bind(listen).await.map_err(|e| format!("Couldn't use {listen}: {e}. Pick another with --port."))?;
+        let addr = listener.local_addr().map_err(|e| e.to_string())?;
+        let ep = Endpoint::bind(presets::N0).await.map_err(|e| format!("Couldn't start peer-to-peer networking: {e}"))?;
+        let dial = move |ep: Endpoint| async move { tokio::time::timeout(Duration::from_secs(20), ep.connect(peer, ALPN)).await.ok()?.ok() };
+        // Connect once up front, so a wrong id or an offline server shows at once.
+        let first = dial(ep.clone()).await.ok_or("Couldn't reach that server. Check the id, and that the server is running with peer-to-peer links on.")?;
+        let conn: Arc<tokio::sync::Mutex<Option<Connection>>> = Arc::new(tokio::sync::Mutex::new(Some(first)));
+        ready(addr);
+        loop {
+            let (tcp, _) = listener.accept().await.map_err(|e| e.to_string())?;
+            let (ep, conn) = (ep.clone(), conn.clone());
+            tokio::spawn(async move {
+                let c = {
+                    let mut guard = conn.lock().await;
+                    if !guard.as_ref().is_some_and(|c| c.close_reason().is_none()) {
+                        *guard = dial(ep).await; // the server came back, or the network changed
+                    }
+                    guard.clone()
+                };
+                let Some(c) = c else { return };
+                match c.open_bi().await {
+                    Ok((send, recv)) => pipe(tcp, send, recv).await,
+                    Err(_) => {
+                        conn.lock().await.take();
+                    }
+                }
+            });
+        }
+    })
+}

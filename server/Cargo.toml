@@ -1,6 +1,6 @@
 [package]
 name = "tallystone-server"
-version = "0.2.4"
+version = "0.2.5"
 edition = "2021"
 description = "Self-hostable community sync server for Tallystone"
 license = "GPL-3.0-only"

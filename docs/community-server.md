@@ -158,6 +158,89 @@ These work when your server can be reached from the internet at a web address. S
 - **Email digest**: enter your mail provider's SMTP settings and pick an hour (UTC). Members who add an email address get a daily summary of cards assigned to them that are due. Port 465 uses TLS, port 25 plain SMTP (for local relays), anything else STARTTLS. The SMTP password is stored in the server's database and never sent back to apps.
 - **Crash reports**: members can turn on crash reports in the app; crashes are sent to this server and admins can read them in Settings → Community.
 
+## Server API for your own tools
+
+Scripts and other programs can read the community's shared boards, and add and change cards, through a small REST API. It belongs to your server: keys made on one server don't work on another.
+
+**Make a key.** The owner opens **Settings → Community → Server → API**, names the key after what will use it, and picks *Read only* or *Read and write*. The key is shown once, so copy it then. The same section shows the API's address and a short guide, and lists every key with when it was last used. Revoking a key stops it at once. Making and revoking keys is written to the moderation log.
+
+**What a key can do.** It can see every shared board, including restricted ones. A write key can also add, change and delete cards and add comments. Changes reach members right away, and the community's activity list shows them under the key's name. A key can't see or change members' accounts, invites, settings or the server itself, and it can't be used to sign in to the app. Each key can make 240 requests a minute.
+
+**Using it.** Send the key with each request as `Authorization: Bearer tsk_...`. Requests and answers are JSON.
+
+```sh
+curl https://boards.example.com/api/ext/v1/boards -H "Authorization: Bearer tsk_..."
+```
+
+| Method | Address (after `/api/ext/v1`) | Does |
+|---|---|---|
+| GET | `/boards` | All shared boards |
+| GET | `/boards/{boardId}` | A board with its lists, cards and labels |
+| GET | `/boards/{boardId}/cards` | Cards, filtered with `?listId=`, `?completed=true` or `false`, `?q=text` |
+| POST | `/boards/{boardId}/cards` | Add a card (needs `title`; goes in the first list unless `listId` is given) |
+| GET | `/cards/{cardId}` | A card with its checklist and comments |
+| PATCH | `/cards/{cardId}` | Change a card |
+| DELETE | `/cards/{cardId}` | Delete a card for everyone |
+| POST | `/cards/{cardId}/comments` | Comment on a card (`{"body": "..."}`) |
+| GET | `/members` | Members of the community |
+| GET | `/` | The community's name and the key's access |
+
+Cards take `title`, `description`, `listId`, `dueDate` and `startDate` (`"2027-03-01"`, or `null` to clear), `priority` (0 none to 4 urgent), `completed`, `archived` and `labels` (label names or ids). Errors come back with a status code and a message in `error`: 400 for a bad request, 401 for a missing or revoked key, 403 when a read key tries to change something, 404 when something doesn't exist and 429 when the key is over its limit.
+
+### Reaching the API, with no port forwarding
+
+The server panel lists every address that works for your server:
+
+- **From anywhere, no port forwarding.** Download the server program from the [latest release](https://github.com/TheBlackWraiths/tallystone/releases/latest) onto the computer with your tool (Windows, Linux or macOS) and run the command the panel shows:
+
+  ```sh
+  tallystone-server connect <your server's id>
+  ```
+
+  It accepts the server's id or any of its `tallystone://` links. It connects peer-to-peer and encrypted, the same way invite links do, and serves the API at `http://127.0.0.1:7480/api/ext/v1` while it runs. Neither side opens anything on the router. Use `--port` for another port, or `--bind 0.0.0.0:7480` to share it with your network. Run it as a service next to your tool to keep it going. The server needs peer-to-peer links switched on (they are by default).
+- **On the same computer as your Tallystone app.** The app's own connection to the community is shown as an address on `127.0.0.1` that stays the same between restarts. It works while the app is open.
+- **Directly.** On the server's network, use its network address. From anywhere, give it a public address with HTTPS (see above), so keys aren't sent in plain text.
+
+### Using it from code
+
+Any language that can make web requests works, and so can web pages: the API answers browsers' cross-site checks, because it signs in with keys, never cookies.
+
+The API describes itself in the OpenAPI format at `/api/ext/v1/openapi.json` (no key needed). Load it into Postman or Insomnia to try the API, or into a code generator to get a ready-made client for your language.
+
+Python, with the `requests` package:
+
+```python
+import requests
+
+api = "http://127.0.0.1:7480/api/ext/v1"
+auth = {"Authorization": "Bearer tsk_..."}
+
+boards = requests.get(f"{api}/boards", headers=auth).json()["boards"]
+card = requests.post(f"{api}/boards/{boards[0]['id']}/cards", headers=auth,
+                     json={"title": "Check the backups", "dueDate": "2027-03-01"})
+card.raise_for_status()
+```
+
+JavaScript (Node 18 or newer, or a web page):
+
+```js
+const api = "http://127.0.0.1:7480/api/ext/v1";
+const headers = { Authorization: "Bearer tsk_...", "Content-Type": "application/json" };
+
+const { boards } = await (await fetch(`${api}/boards`, { headers })).json();
+await fetch(`${api}/boards/${boards[0].id}/cards`, {
+  method: "POST", headers, body: JSON.stringify({ title: "Check the backups" }),
+});
+```
+
+PowerShell:
+
+```powershell
+$api = "http://127.0.0.1:7480/api/ext/v1"
+$auth = @{ Authorization = "Bearer tsk_..." }
+$boards = (Invoke-RestMethod "$api/boards" -Headers $auth).boards
+```
+
 ## Security notes
 
 - Invite links are random, expire (default 3 days), and have a limited number of uses. Revoke unused ones under **Invite people**.
@@ -165,9 +248,9 @@ These work when your server can be reached from the internet at a web address. S
 - The server keeps its own daily backups (see [Server owner panel](#server-owner-panel)). Copy one somewhere else from time to time, too. Every member also keeps a full local copy of each shared board.
 - Automatic updates are verified with a signature before they're installed; an update that fails the check is ignored.
 
-## API
+## App protocol
 
-All endpoints are JSON under `/api/v1`. Authenticated endpoints need `Authorization: Bearer <token>`.
+What the Tallystone app itself uses. For your own scripts, use the [server API](#server-api-for-your-own-tools) instead. All endpoints are JSON under `/api/v1`. Authenticated endpoints need `Authorization: Bearer <token>`.
 
 | Method | Path | Notes |
 | --- | --- | --- |
