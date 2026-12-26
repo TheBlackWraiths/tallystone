@@ -305,6 +305,18 @@ fn teams_and_server_boards() {
     let (_, list) = s.call("GET", "/api/v1/teams", None, Some(&other));
     assert_eq!(list["teams"].as_array().unwrap().len(), 2);
 
+    // Colors are a preset name or any hex color; anything else is ignored.
+    for (sent, kept) in [("#12AbEf", "#12abef"), ("#12abe", "#12abef"), ("#12abeg", "#12abef"), ("red;x:url(y)", "#12abef"), ("violet", "violet")] {
+        let (st, r) = s.call("PATCH", &format!("/api/v1/teams/{dev_team}"), Some(json!({ "color": sent })), Some(&admin));
+        assert_eq!(st, 200, "{r}");
+        let team = r["teams"].as_array().unwrap().iter().find(|t| t["uid"] == dev_team.as_str()).unwrap();
+        assert_eq!(team["color"], kept, "{sent}");
+    }
+    let (_, r) = s.call("POST", "/api/v1/teams", Some(json!({ "name": "Tinted", "color": "#ff8800" })), Some(&admin));
+    let tinted = r["uid"].as_str().unwrap().to_string();
+    assert!(r["teams"].as_array().unwrap().iter().any(|t| t["color"] == "#ff8800"), "{r}");
+    s.call("DELETE", &format!("/api/v1/teams/{tinted}"), None, Some(&admin));
+
     // Server boards: only admins create them, with access set from the start.
     assert_eq!(s.call("POST", "/api/v1/boards", Some(json!({ "uid": "devb", "name": "Dev board" })), Some(&dev)).0, 403);
     let (st, r) = s.call(

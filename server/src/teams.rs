@@ -35,6 +35,13 @@ CREATE TABLE IF NOT EXISTS board_teams (
 
 const COLORS: &[&str] = &["slate", "red", "amber", "emerald", "sky", "violet", "rose", "teal"];
 
+/// A preset name or any `#rrggbb` color (stored in lowercase).
+fn clean_color(v: &Value) -> Option<String> {
+    let c = v.as_str()?;
+    let hex = c.strip_prefix('#').is_some_and(|h| h.len() == 6 && h.bytes().all(|b| b.is_ascii_hexdigit()));
+    (hex || COLORS.contains(&c)).then(|| c.to_ascii_lowercase())
+}
+
 /// The best role any of the user's teams has on a board ("editor", "viewer").
 pub fn team_role(conn: &Connection, board_uid: &str, user_uid: &str) -> Option<String> {
     conn.query_row(
@@ -161,7 +168,7 @@ pub(crate) fn route(_ctx: &Ctx, conn: &Connection, req: &Request, method: &Metho
             if taken {
                 return Err(err(400, "There's already a team with that name"));
             }
-            let color = r["color"].as_str().filter(|c| COLORS.contains(c)).unwrap_or("slate");
+            let color = clean_color(&r["color"]).unwrap_or_else(|| "slate".into());
             let uid = store::random_hex(12);
             conn.execute("INSERT INTO teams (uid, name, color, created_at) VALUES (?1, ?2, ?3, ?4)", params![uid, name, color, store::now()]).map_err(db)?;
             let n = set_members(conn, &uid, &r["members"])?;
@@ -184,8 +191,8 @@ pub(crate) fn route(_ctx: &Ctx, conn: &Connection, req: &Request, method: &Metho
                     store::log(conn, &u, "renamed team", &old, &name);
                 }
             }
-            if let Some(c) = r["color"].as_str().filter(|c| COLORS.contains(c)) {
-                conn.execute("UPDATE teams SET color = ?1 WHERE uid = ?2", [c, *uid]).map_err(db)?;
+            if let Some(c) = clean_color(&r["color"]) {
+                conn.execute("UPDATE teams SET color = ?1 WHERE uid = ?2", [c.as_str(), *uid]).map_err(db)?;
             }
             if !r["members"].is_null() {
                 let n = set_members(conn, uid, &r["members"])?;

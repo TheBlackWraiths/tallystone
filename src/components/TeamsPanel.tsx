@@ -1,10 +1,11 @@
 import { LayoutGrid, Pencil, Plus, Trash2, Users } from "lucide-react";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { api, type AccessRole, type CommunityMember, type CommunityTeam } from "../lib/api";
 import { useStore } from "../lib/store";
-import { cn, errMsg, swatch, SWATCH_NAMES } from "../lib/utils";
+import { cn, colorHex, errMsg, SWATCH_HEX } from "../lib/utils";
 import { Card, Empty, Item } from "./settings/kit";
 import { Avatar, Button, IconButton, Input, Modal } from "./ui";
+import { ColorPicker, Floating } from "./ui/pickers";
 
 const getTeams = () => api.communityExtra<{ teams: CommunityTeam[] }>("GET", "/api/v1/teams").then((r) => r.teams);
 
@@ -30,7 +31,7 @@ export function useTeams() {
 }
 
 export function TeamDot({ color, className }: { color: string; className?: string }) {
-  return <span className={cn("inline-block h-2.5 w-2.5 shrink-0 rounded-full", swatch(color), className)} />;
+  return <span className={cn("inline-block h-2.5 w-2.5 shrink-0 rounded-full", className)} style={{ background: colorHex(color) }} />;
 }
 
 /** Owners and admins: teams and boards that belong to the server. */
@@ -183,19 +184,26 @@ function TeamsCard({ teams, people, onChange, reload }: { teams: CommunityTeam[]
 function TeamModal({ team, people, onClose, onSaved }: { team: CommunityTeam | null; people: CommunityMember[]; onClose: () => void; onSaved: (t: CommunityTeam[]) => void; reload: () => void }) {
   const s = useStore();
   const [name, setName] = useState(team?.name ?? "");
-  const [color, setColor] = useState(team?.color ?? "sky");
+  const [color, setColor] = useState(colorHex(team?.color ?? "sky"));
+  const [picking, setPicking] = useState(false);
+  const colorBtn = useRef<HTMLButtonElement>(null);
   const [members, setMembers] = useState<Set<string>>(new Set(team?.members ?? []));
   const [q, setQ] = useState("");
   const [saving, setSaving] = useState(false);
   const shown = people.filter((p) => p.name.toLowerCase().includes(q.trim().toLowerCase()));
   const save = async () => {
-    const body = { name: name.trim(), color, members: [...members] };
+    // Presets keep their name, which older servers and apps understand too.
+    const preset = Object.keys(SWATCH_HEX).find((n) => SWATCH_HEX[n] === color);
+    const body = { name: name.trim(), color: preset ?? color, members: [...members] };
     setSaving(true);
     try {
       const r = team
         ? await api.communityExtra<{ teams: CommunityTeam[] }>("PATCH", `/api/v1/teams/${team.uid}`, body)
         : await api.communityExtra<{ teams: CommunityTeam[] }>("POST", "/api/v1/teams", body);
-      s.notify(team ? "Team saved" : `Team ${body.name} created`);
+      const done = team ? "Team saved" : `Team ${body.name} created`;
+      // Servers from before custom colors ignore them without an error.
+      const kept = r.teams.find((t) => (team ? t.uid === team.uid : t.name === body.name))?.color === body.color;
+      s.notify(kept ? done : `${done}, but this server is too old for custom colors. Update it to use them.`);
       onSaved(r.teams);
     } catch (e) {
       s.notify(errMsg(e));
@@ -212,18 +220,20 @@ function TeamModal({ team, people, onClose, onSaved }: { team: CommunityTeam | n
     >
       <div className="space-y-4 p-5">
         <div className="flex items-center gap-2">
+          <button
+            ref={colorBtn}
+            type="button"
+            title="Team color"
+            aria-label="Team color"
+            aria-expanded={picking}
+            onClick={() => setPicking(!picking)}
+            className={cn("press h-8 w-8 shrink-0 rounded-lg border border-line-strong", picking && "ring-2 ring-subtle ring-offset-2 ring-offset-panel")}
+            style={{ background: color }}
+          />
+          <Floating anchor={colorBtn} open={picking} onClose={() => setPicking(false)}>
+            <ColorPicker value={color} onChange={setColor} presets={Object.values(SWATCH_HEX)} />
+          </Floating>
           <Input autoFocus value={name} maxLength={40} onChange={(e) => setName(e.target.value)} placeholder="Team name, e.g. Dev team" className="flex-1" />
-        </div>
-        <div className="flex flex-wrap gap-1.5">
-          {SWATCH_NAMES.map((c) => (
-            <button
-              key={c}
-              type="button"
-              aria-label={c}
-              onClick={() => setColor(c)}
-              className={cn("press h-6 w-6 rounded-full", swatch(c), color === c && "ring-2 ring-fg ring-offset-2 ring-offset-panel")}
-            />
-          ))}
         </div>
         <div>
           <div className="mb-1.5 flex items-center gap-2">

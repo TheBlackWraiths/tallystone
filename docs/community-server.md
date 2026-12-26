@@ -279,7 +279,7 @@ What the Tallystone app itself uses. For your own scripts, use the [server API](
 | POST | `/server/backups/{name}/restore` | Restore; the current state is backed up first (owner) |
 | POST | `/server/compact` | Reclaim free space (owner) |
 | GET | `/server/export` | Everything as JSON, without tokens (owner) |
-| GET / POST | `/teams` | List teams (members) / create one `{ name, color, members }` (admin) |
+| GET / POST | `/teams` | List teams (members) / create one `{ name, color, members }` (admin). `color` is `#rrggbb` or a preset: `slate`, `red`, `amber`, `emerald`, `sky`, `violet`, `rose`, `teal` |
 | PATCH / DELETE | `/teams/{uid}` | Change a team's name, color or members / delete it (admin) |
 | POST | `/boards` | Create a board that belongs to the community `{ uid, name, access, teams, members }` (admin); the app then syncs its contents |
 | GET / PUT | `/boards/{uid}/access` | Who can see a board: `access`, `members` and `teams` (`[{ uid, role }]`, role `editor` or `viewer`) |

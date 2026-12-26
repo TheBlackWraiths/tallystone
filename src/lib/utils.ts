@@ -109,6 +109,19 @@ export const SWATCH: Record<string, string> = {
 };
 export const SWATCH_NAMES = Object.keys(SWATCH);
 export const swatch = (c: string) => SWATCH[c] ?? SWATCH.slate;
+/** The swatches as hex, for places that also take any custom color. */
+export const SWATCH_HEX: Record<string, string> = {
+  slate: "#737373",
+  red: "#fb2c36",
+  amber: "#fe9a00",
+  emerald: "#00bc7d",
+  sky: "#00a6f4",
+  violet: "#8e51ff",
+  rose: "#ff2056",
+  teal: "#00bba7",
+};
+/** A swatch name or "#rrggbb" as hex; anything else is slate. */
+export const colorHex = (c: string) => (/^#[\da-f]{6}$/i.test(c) ? c.toLowerCase() : (SWATCH_HEX[c] ?? SWATCH_HEX.slate));
 
 /** Board backgrounds: subtle solid tints applied behind the canvas. */
 export const BOARD_BACKGROUNDS: Record<string, string> = {
