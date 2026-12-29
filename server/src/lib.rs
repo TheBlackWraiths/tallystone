@@ -7,6 +7,7 @@
 pub mod store;
 mod ext;
 mod extras;
+mod mcp;
 mod owner;
 mod teams;
 
@@ -412,7 +413,7 @@ fn handle(ctx: &Ctx, mut req: Request, max_body: usize) {
         let reply = route(ctx, &req, &method, &path, &body);
         // Wake waiting members when shared data changed, or after membership/profile edits.
         let wrote = method != Method::Get && reply.status < 300;
-        if (wrote && !path.ends_with("/sync") && !path.ends_with("/presence")) || rev_now(ctx) != before {
+        if (wrote && !path.ends_with("/sync") && !path.ends_with("/presence") && !path.ends_with("/mcp")) || rev_now(ctx) != before {
             ctx.bump();
         }
         reply
@@ -427,7 +428,7 @@ fn handle(ctx: &Ctx, mut req: Request, max_body: usize) {
         for (k, v) in [
             ("Access-Control-Allow-Origin", "*"),
             ("Access-Control-Allow-Methods", "GET, POST, PATCH, DELETE, OPTIONS"),
-            ("Access-Control-Allow-Headers", "Authorization, Content-Type, X-Api-Key"),
+            ("Access-Control-Allow-Headers", "Authorization, Content-Type, X-Api-Key, MCP-Protocol-Version, Mcp-Method, Mcp-Name"),
             ("Access-Control-Max-Age", "600"),
         ] {
             resp.add_header(Header::from_bytes(k, v).unwrap());

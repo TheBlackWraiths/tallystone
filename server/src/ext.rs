@@ -31,10 +31,10 @@ pub const BASE: &str = "/api/ext/v1";
 /// Requests one key may make per minute.
 const PER_MINUTE: u32 = 240;
 
-struct Key {
+pub(crate) struct Key {
     id: i64,
-    name: String,
-    can_write: bool,
+    pub name: String,
+    pub can_write: bool,
 }
 
 /// A key works only while the owner who made it is still an active owner: it acts as
@@ -302,144 +302,153 @@ pub fn route(conn: &Connection, req: &Request, method: &Method, seg: &[&str], bo
             return Err(err(429, &format!("Too many requests: up to {PER_MINUTE} a minute per key")));
         }
         let _ = conn.execute("UPDATE api_keys SET last_used_at = ?1 WHERE id = ?2", params![store::now(), key.id]);
-        let writing = *method != Method::Get;
-        if writing && !key.can_write {
-            return Err(err(403, "This API key can only read. Make a key with write access to change things."));
+        // The same API as tools for AI apps. Each tool goes through `call` too.
+        if rest == ["mcp"] {
+            return Ok(super::mcp::route(conn, &key, req, method, body));
         }
-        let user = acting_user(&key);
-        let db = super::db;
-        match (method, rest) {
-            (Method::Get, []) => Ok(ok(json!({
-                "community": store::community_name(conn), "version": super::VERSION,
-                "key": { "name": key.name, "access": if key.can_write { "write" } else { "read" } },
-            }))),
-            (Method::Get, ["boards"]) => {
-                let boards: Vec<Value> = store::boards(conn)
-                    .map_err(db)?
-                    .into_iter()
-                    .map(|b| json!({ "id": b.uid, "name": b.name, "workspace": b.workspace_name, "cards": b.cards }))
-                    .collect();
-                Ok(ok(json!({ "boards": boards })))
-            }
-            (Method::Get, ["boards", b]) => {
-                let mut board = live_board(conn, b)?;
-                let n = names(conn, b).map_err(db)?;
-                let mut cards: Vec<Item> = items(conn, b, "card").map_err(db)?;
-                cards.sort_by_key(|c| pos(&c.data));
-                let mut lists = items(conn, b, "list").map_err(db)?;
-                lists.retain(|l| !l.data["archived"].as_bool().unwrap_or(false));
-                lists.sort_by_key(|l| pos(&l.data));
-                board["lists"] = lists
-                    .iter()
-                    .map(|l| {
-                        let mine: Vec<Value> = cards
-                            .iter()
-                            .filter(|c| c.data["listUid"].as_str() == Some(&l.uid) && !c.data["archived"].as_bool().unwrap_or(false))
-                            .map(|c| card_json(c, b, &n))
-                            .collect();
-                        json!({ "id": l.uid, "name": text(&l.data, "name"), "done": l.data["isDone"].as_bool().unwrap_or(false), "cards": mine })
-                    })
-                    .collect();
-                board["labels"] = n.labels.values().cloned().collect();
-                Ok(ok(board))
-            }
-            (Method::Get, ["boards", b, "cards"]) => {
-                live_board(conn, b)?;
-                let q = |name: &str| {
-                    req.url().split_once('?').and_then(|(_, qs)| qs.split('&').find_map(|kv| kv.strip_prefix(name)?.strip_prefix('=').map(|v| v.replace('+', " ").replace("%20", " "))))
-                };
-                let (list, search, done) = (q("listId"), q("q").map(|s| s.to_lowercase()), q("completed"));
-                let n = names(conn, b).map_err(db)?;
-                let mut cards = items(conn, b, "card").map_err(db)?;
-                cards.retain(|c| {
-                    let d = &c.data;
-                    list.as_deref().is_none_or(|l| d["listUid"].as_str() == Some(l))
-                        && done.as_deref().is_none_or(|v| d["completed"].as_bool().unwrap_or(false) == (v == "true"))
-                        && search.as_deref().is_none_or(|s| d["title"].as_str().unwrap_or("").to_lowercase().contains(s) || d["description"].as_str().unwrap_or("").to_lowercase().contains(s))
-                });
-                cards.sort_by_key(|c| pos(&c.data));
-                Ok(ok(json!({ "cards": cards.iter().map(|c| card_json(c, b, &n)).collect::<Vec<_>>() })))
-            }
-            (Method::Post, ["boards", b, "cards"]) => {
-                live_board(conn, b)?;
-                let body = parse(body)?;
-                if body.get("title").is_none() {
-                    return Err(err(400, "title is required"));
-                }
-                let list = match body["listId"].as_str() {
-                    Some(l) => l.to_string(),
-                    None => super::extras::first_list(conn, b).ok_or_else(|| err(400, "The board has no lists"))?,
-                };
-                let mut fields = body.as_object().cloned().unwrap_or_default();
-                fields.insert("listId".into(), list.into());
-                let mut out = Map::new();
-                card_fields(conn, b, &Value::Object(fields), &mut out)?;
-                out.insert("createdAt".into(), store::now().into());
-                for (k, v) in [("description", json!("")), ("priority", json!(0)), ("completed", json!(false)), ("archived", json!(false))] {
-                    out.entry(k).or_insert(v);
-                }
-                let card = save_card(conn, &user, &store::random_hex(16), b, out)?;
-                Ok(Reply { status: 201, ..ok(card) })
-            }
-            (Method::Get, ["cards", c]) => {
-                let (card, b) = find_card(conn, c)?;
-                let n = names(conn, &b).map_err(db)?;
-                let mut out = card_json(&card, &b, &n);
-                let of_card = |kind: &str| -> Result<Vec<Item>, Reply> {
-                    let mut v = items(conn, &b, kind).map_err(db)?;
-                    v.retain(|x| x.data["cardUid"].as_str() == Some(c));
-                    Ok(v)
-                };
-                let mut checklist = of_card("checklist")?;
-                checklist.sort_by_key(|x| pos(&x.data));
-                out["checklist"] = checklist.iter().map(|x| json!({ "id": x.uid, "text": text(&x.data, "text"), "done": x.data["done"].as_bool().unwrap_or(false) })).collect();
-                let mut comments = of_card("comment")?;
-                comments.sort_by_key(|x| x.data["createdAt"].as_i64().unwrap_or(0));
-                out["comments"] = comments
-                    .iter()
-                    .map(|x| {
-                        let who = x.data["authorUid"].as_str();
-                        json!({ "id": x.uid, "body": text(&x.data, "body"), "createdAt": x.data["createdAt"].as_i64(),
-                            "author": who.and_then(|w| n.people.get(w)).map(|name| json!({ "id": who, "name": name })) })
-                    })
-                    .collect();
-                Ok(ok(out))
-            }
-            (Method::Patch, ["cards", c]) => {
-                let (_, b) = find_card(conn, c)?;
-                let mut out = Map::new();
-                card_fields(conn, &b, &parse(body)?, &mut out)?;
-                if out.is_empty() {
-                    return Err(err(400, "Nothing to change"));
-                }
-                Ok(ok(save_card(conn, &user, c, &b, out)?))
-            }
-            (Method::Delete, ["cards", c]) => {
-                let (_, b) = find_card(conn, c)?;
-                let change = store::Change { kind: "card".into(), uid: c.to_string(), board_uid: b, data: json!({}), updated_at: store::now(), deleted: true };
-                match store::apply(conn, &user, &change).map_err(db)? {
-                    store::Outcome::Accepted(_) => Ok(ok(json!({ "deleted": true }))),
-                    store::Outcome::Rejected(m) => Err(err(400, &m)),
-                    store::Outcome::Stale(_) => Err(err(409, "Someone changed this card at the same moment; try again")),
-                }
-            }
-            (Method::Post, ["cards", c, "comments"]) => {
-                let (_, b) = find_card(conn, c)?;
-                let text: String = parse(body)?["body"].as_str().unwrap_or("").trim().chars().take(10_000).collect();
-                if text.is_empty() {
-                    return Err(err(400, "body is required"));
-                }
-                let uid = store::random_hex(16);
-                let at = store::now();
-                let data = json!({ "cardUid": c, "authorUid": user.uid, "body": text, "createdAt": at });
-                super::extras::put(conn, &user, "comment", &uid, &b, data).map_err(|e| err(400, &e))?;
-                Ok(Reply { status: 201, ..ok(json!({ "id": uid, "body": text, "createdAt": at, "author": { "id": user.uid, "name": key.name } })) })
-            }
-            (Method::Get, ["members"]) => {
-                let people: Vec<Value> = store::users(conn).map_err(db)?.into_iter().map(|u| json!({ "id": u.uid, "name": u.name, "role": u.role })).collect();
-                Ok(ok(json!({ "members": people })))
-            }
-            _ => Err(err(404, &format!("Unknown API address. See {BASE} in the server panel's API guide."))),
-        }
+        let query = |name: &str| {
+            req.url().split_once('?').and_then(|(_, qs)| qs.split('&').find_map(|kv| kv.strip_prefix(name)?.strip_prefix('=').map(|v| v.replace('+', " ").replace("%20", " "))))
+        };
+        call(conn, &key, method, rest, &query, body)
     })())
+}
+
+/// One API call by a signed-in key. `rest` is the address after `/api/ext/v1`, `q` gives the filters.
+pub(crate) fn call(conn: &Connection, key: &Key, method: &Method, rest: &[&str], q: &dyn Fn(&str) -> Option<String>, body: &str) -> Result<Reply, Reply> {
+    let writing = *method != Method::Get;
+    if writing && !key.can_write {
+        return Err(err(403, "This API key can only read. Make a key with write access to change things."));
+    }
+    let user = acting_user(key);
+    let db = super::db;
+    match (method, rest) {
+        (Method::Get, []) => Ok(ok(json!({
+            "community": store::community_name(conn), "version": super::VERSION,
+            "key": { "name": key.name, "access": if key.can_write { "write" } else { "read" } },
+        }))),
+        (Method::Get, ["boards"]) => {
+            let boards: Vec<Value> = store::boards(conn)
+                .map_err(db)?
+                .into_iter()
+                .map(|b| json!({ "id": b.uid, "name": b.name, "workspace": b.workspace_name, "cards": b.cards }))
+                .collect();
+            Ok(ok(json!({ "boards": boards })))
+        }
+        (Method::Get, ["boards", b]) => {
+            let mut board = live_board(conn, b)?;
+            let n = names(conn, b).map_err(db)?;
+            let mut cards: Vec<Item> = items(conn, b, "card").map_err(db)?;
+            cards.sort_by_key(|c| pos(&c.data));
+            let mut lists = items(conn, b, "list").map_err(db)?;
+            lists.retain(|l| !l.data["archived"].as_bool().unwrap_or(false));
+            lists.sort_by_key(|l| pos(&l.data));
+            board["lists"] = lists
+                .iter()
+                .map(|l| {
+                    let mine: Vec<Value> = cards
+                        .iter()
+                        .filter(|c| c.data["listUid"].as_str() == Some(&l.uid) && !c.data["archived"].as_bool().unwrap_or(false))
+                        .map(|c| card_json(c, b, &n))
+                        .collect();
+                    json!({ "id": l.uid, "name": text(&l.data, "name"), "done": l.data["isDone"].as_bool().unwrap_or(false), "cards": mine })
+                })
+                .collect();
+            board["labels"] = n.labels.values().cloned().collect();
+            Ok(ok(board))
+        }
+        (Method::Get, ["boards", b, "cards"]) => {
+            live_board(conn, b)?;
+            let (list, search, done) = (q("listId"), q("q").map(|s| s.to_lowercase()), q("completed"));
+            let n = names(conn, b).map_err(db)?;
+            let mut cards = items(conn, b, "card").map_err(db)?;
+            cards.retain(|c| {
+                let d = &c.data;
+                list.as_deref().is_none_or(|l| d["listUid"].as_str() == Some(l))
+                    && done.as_deref().is_none_or(|v| d["completed"].as_bool().unwrap_or(false) == (v == "true"))
+                    && search.as_deref().is_none_or(|s| d["title"].as_str().unwrap_or("").to_lowercase().contains(s) || d["description"].as_str().unwrap_or("").to_lowercase().contains(s))
+            });
+            cards.sort_by_key(|c| pos(&c.data));
+            Ok(ok(json!({ "cards": cards.iter().map(|c| card_json(c, b, &n)).collect::<Vec<_>>() })))
+        }
+        (Method::Post, ["boards", b, "cards"]) => {
+            live_board(conn, b)?;
+            let body = parse(body)?;
+            if body.get("title").is_none() {
+                return Err(err(400, "title is required"));
+            }
+            let list = match body["listId"].as_str() {
+                Some(l) => l.to_string(),
+                None => super::extras::first_list(conn, b).ok_or_else(|| err(400, "The board has no lists"))?,
+            };
+            let mut fields = body.as_object().cloned().unwrap_or_default();
+            fields.insert("listId".into(), list.into());
+            let mut out = Map::new();
+            card_fields(conn, b, &Value::Object(fields), &mut out)?;
+            out.insert("createdAt".into(), store::now().into());
+            for (k, v) in [("description", json!("")), ("priority", json!(0)), ("completed", json!(false)), ("archived", json!(false))] {
+                out.entry(k).or_insert(v);
+            }
+            let card = save_card(conn, &user, &store::random_hex(16), b, out)?;
+            Ok(Reply { status: 201, ..ok(card) })
+        }
+        (Method::Get, ["cards", c]) => {
+            let (card, b) = find_card(conn, c)?;
+            let n = names(conn, &b).map_err(db)?;
+            let mut out = card_json(&card, &b, &n);
+            let of_card = |kind: &str| -> Result<Vec<Item>, Reply> {
+                let mut v = items(conn, &b, kind).map_err(db)?;
+                v.retain(|x| x.data["cardUid"].as_str() == Some(c));
+                Ok(v)
+            };
+            let mut checklist = of_card("checklist")?;
+            checklist.sort_by_key(|x| pos(&x.data));
+            out["checklist"] = checklist.iter().map(|x| json!({ "id": x.uid, "text": text(&x.data, "text"), "done": x.data["done"].as_bool().unwrap_or(false) })).collect();
+            let mut comments = of_card("comment")?;
+            comments.sort_by_key(|x| x.data["createdAt"].as_i64().unwrap_or(0));
+            out["comments"] = comments
+                .iter()
+                .map(|x| {
+                    let who = x.data["authorUid"].as_str();
+                    json!({ "id": x.uid, "body": text(&x.data, "body"), "createdAt": x.data["createdAt"].as_i64(),
+                        "author": who.and_then(|w| n.people.get(w)).map(|name| json!({ "id": who, "name": name })) })
+                })
+                .collect();
+            Ok(ok(out))
+        }
+        (Method::Patch, ["cards", c]) => {
+            let (_, b) = find_card(conn, c)?;
+            let mut out = Map::new();
+            card_fields(conn, &b, &parse(body)?, &mut out)?;
+            if out.is_empty() {
+                return Err(err(400, "Nothing to change"));
+            }
+            Ok(ok(save_card(conn, &user, c, &b, out)?))
+        }
+        (Method::Delete, ["cards", c]) => {
+            let (_, b) = find_card(conn, c)?;
+            let change = store::Change { kind: "card".into(), uid: c.to_string(), board_uid: b, data: json!({}), updated_at: store::now(), deleted: true };
+            match store::apply(conn, &user, &change).map_err(db)? {
+                store::Outcome::Accepted(_) => Ok(ok(json!({ "deleted": true }))),
+                store::Outcome::Rejected(m) => Err(err(400, &m)),
+                store::Outcome::Stale(_) => Err(err(409, "Someone changed this card at the same moment; try again")),
+            }
+        }
+        (Method::Post, ["cards", c, "comments"]) => {
+            let (_, b) = find_card(conn, c)?;
+            let text: String = parse(body)?["body"].as_str().unwrap_or("").trim().chars().take(10_000).collect();
+            if text.is_empty() {
+                return Err(err(400, "body is required"));
+            }
+            let uid = store::random_hex(16);
+            let at = store::now();
+            let data = json!({ "cardUid": c, "authorUid": user.uid, "body": text, "createdAt": at });
+            super::extras::put(conn, &user, "comment", &uid, &b, data).map_err(|e| err(400, &e))?;
+            Ok(Reply { status: 201, ..ok(json!({ "id": uid, "body": text, "createdAt": at, "author": { "id": user.uid, "name": key.name } })) })
+        }
+        (Method::Get, ["members"]) => {
+            let people: Vec<Value> = store::users(conn).map_err(db)?.into_iter().map(|u| json!({ "id": u.uid, "name": u.name, "role": u.role })).collect();
+            Ok(ok(json!({ "members": people })))
+        }
+        _ => Err(err(404, &format!("Unknown API address. See {BASE} in the server panel's API guide."))),
+    }
 }

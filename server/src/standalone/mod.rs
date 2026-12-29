@@ -1,5 +1,6 @@
 //! Pieces only the standalone program uses (not the copy embedded in the app).
 
+pub mod mcp;
 pub mod peer;
 pub mod update;
 #[cfg(windows)]

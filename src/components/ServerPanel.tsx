@@ -1,6 +1,6 @@
 import { save as saveDialog } from "@tauri-apps/plugin-dialog";
 import { openUrl } from "@tauri-apps/plugin-opener";
-import { Archive, ChevronRight, Copy, Database, Download, Globe, HardDrive, KeyRound, Loader2, Monitor, Plug, Power, RefreshCw, RotateCcw, Trash2 } from "lucide-react";
+import { Archive, Bot, ChevronRight, Copy, Database, Download, Globe, HardDrive, KeyRound, Loader2, Monitor, Plug, Power, RefreshCw, RotateCcw, Trash2 } from "lucide-react";
 import { useEffect, useState } from "react";
 import { api } from "../lib/api";
 import { useStore } from "../lib/store";
@@ -421,6 +421,10 @@ function ApiCard() {
   const local = own && /^http:\/\/127\.0\.0\.1:\d+$/.test(own) && !url.startsWith(own) ? `${own}/api/ext/v1` : null;
   const connectCmd = peerId ? `tallystone-server connect ${peerId}` : null;
   const viaConnect = "http://127.0.0.1:7480/api/ext/v1";
+  // What AI apps need to start the server program themselves; a key just made is filled in.
+  const mcpConfig = peerId
+    ? JSON.stringify({ mcpServers: { tallystone: { command: "tallystone-server", args: ["mcp", peerId], env: { TALLYSTONE_API_KEY: created ?? "YOUR_KEY" } } } }, null, 2)
+    : null;
   const create = async () => {
     setBusy(true);
     const r = await api
@@ -457,6 +461,11 @@ function ApiCard() {
       {connectCmd && (
         <Row icon={Globe} title="From anywhere, no port forwarding" desc={<>Run this on the computer with your tool, using the <button type="button" className="text-accent underline-offset-2 hover:underline" onClick={() => openUrl(SERVER_DOWNLOAD).catch(() => {})}>Tallystone server program</button> (Windows, Linux or macOS). It connects to this server peer-to-peer and encrypted, the same way as tallystone:// invite links, and serves the API at <code className="font-mono">{viaConnect}</code> while it runs.</>} stack>
           {code(connectCmd, "the command")}
+        </Row>
+      )}
+      {mcpConfig && (
+        <Row icon={Bot} title="AI apps (MCP), no port forwarding" desc={<>Let Claude, Cursor and other AI apps use the shared boards. Put the <button type="button" className="text-accent underline-offset-2 hover:underline" onClick={() => openUrl(SERVER_DOWNLOAD).catch(() => {})}>Tallystone server program</button> on the computer with the AI app, add this to the app's MCP settings, and set <code className="font-mono">command</code> to where you saved the program. It connects peer-to-peer and encrypted. A read-only key lets the AI look but not change anything.</>} stack>
+          {code(mcpConfig, "the MCP settings")}
         </Row>
       )}
       {local && (

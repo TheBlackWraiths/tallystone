@@ -247,6 +247,43 @@ $auth = @{ Authorization = "Bearer tsk_..." }
 $boards = (Invoke-RestMethod "$api/boards" -Headers $auth).boards
 ```
 
+## AI apps (MCP)
+
+AI apps that support the [Model Context Protocol](https://modelcontextprotocol.io), such as Claude Code, Claude Desktop and Cursor, can use the community's shared boards from any computer. Nobody opens a port: the AI app starts the server program, which connects to your server peer-to-peer and encrypted, the same way invite links do.
+
+1. An owner makes a key in **Settings → Community → Server → API**. Pick *Read only* unless the AI should change cards.
+2. On the computer with the AI app, download the server program from the [latest release](https://github.com/TheBlackWraiths/tallystone/releases/latest).
+3. Add it to the AI app. The server panel shows these settings with your server's id filled in; use the full path of the program you downloaded as `command`:
+
+   ```json
+   {
+     "mcpServers": {
+       "tallystone": {
+         "command": "C:\\Tools\\tallystone-server.exe",
+         "args": ["mcp", "<your server's id>"],
+         "env": { "TALLYSTONE_API_KEY": "tsk_..." }
+       }
+     }
+   }
+   ```
+
+   For Claude Code, run this instead:
+
+   ```sh
+   claude mcp add tallystone -e TALLYSTONE_API_KEY=tsk_... -- /path/to/tallystone-server mcp <your server's id>
+   ```
+
+| Tool | Does | Key |
+|---|---|---|
+| `list_boards`, `get_board` | Boards, and a board's lists, cards and labels | any |
+| `find_cards`, `get_card` | Search a board; one card with its checklist and comments | any |
+| `list_members` | Members of the community | any |
+| `create_card`, `update_card`, `add_comment`, `delete_card` | Change cards | read and write |
+
+The tools follow the same rules as the [server API](#server-api-for-your-own-tools): a key sees every shared board (restricted ones too), changes appear under the key's name, the limit is 240 requests a minute, and revoking the key stops the AI at once. What the AI reads is sent to the company that runs it. Boards contain text written by all members, which could try to steer an AI, so give it a write key only if you're fine with that, and let the AI app ask before it changes things.
+
+AI apps that connect to a web address instead can use `/api/ext/v1/mcp` on any of the [API's addresses](#reaching-the-api-with-no-port-forwarding), with the key as `Authorization: Bearer tsk_...`. That includes `http://127.0.0.1:7480/api/ext/v1/mcp` while `tallystone-server connect` runs. Both the server and the program must be a version that has this feature.
+
 ## Security notes
 
 - Invite links are random, expire (default 3 days), and have a limited number of uses. Revoke unused ones under **Invite people**.

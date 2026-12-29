@@ -1,6 +1,6 @@
 mod standalone;
 
-use standalone::{build_links, peer, update, UPDATED};
+use standalone::{build_links, mcp, peer, update, UPDATED};
 use std::path::PathBuf;
 use std::time::Duration;
 use tallystone_server::{Config, VERSION};
@@ -17,6 +17,9 @@ USAGE:
   tallystone-server uninstall                 Windows: stop the background copy and remove it
   tallystone-server connect <link or id>      Reach a server's API from anywhere, without port
                                               forwarding: serves it on this computer
+  tallystone-server mcp <link or id>          Let an AI app (Claude, Cursor and others) use a
+                                              server's boards from anywhere. The AI app runs
+                                              this itself; put the key in TALLYSTONE_API_KEY
 
 OPTIONS:
   --data <dir>         Data folder (env TALLYSTONE_DATA, default ./tallystone-data)
@@ -34,6 +37,9 @@ community's owner in the app: Settings → Community → Server.
 CONNECT OPTIONS:
   --port <n>           Port on this computer (default 7480)
   --bind <addr>        Address to serve on instead (e.g. 0.0.0.0:7480 for the whole network)
+
+MCP OPTIONS:
+  --key <key>          API key (or env TALLYSTONE_API_KEY, which keeps it out of process lists)
 
 INVITE OPTIONS:
   --role <role>        owner | admin | member | viewer (default member)
@@ -53,7 +59,7 @@ fn main() {
         return;
     }
     let command = match args.first().map(String::as_str) {
-        Some(c @ ("invite" | "install" | "uninstall" | "tray" | "connect")) => {
+        Some(c @ ("invite" | "install" | "uninstall" | "tray" | "connect" | "mcp")) => {
             let c = c.to_string();
             args.remove(0);
             c
@@ -84,8 +90,8 @@ fn main() {
         std::process::exit(2);
     }
 
-    // `connect` takes the server's link or id first.
-    let target = if command == "connect" && args.first().is_some_and(|a| !a.starts_with("--")) { Some(args.remove(0)) } else { None };
+    // `connect` and `mcp` take the server's link or id first.
+    let target = if matches!(command.as_str(), "connect" | "mcp") && args.first().is_some_and(|a| !a.starts_with("--")) { Some(args.remove(0)) } else { None };
     let mut opt = |name: &str| -> Option<String> {
         let i = args.iter().position(|a| a == name)?;
         if i + 1 >= args.len() {
@@ -103,6 +109,7 @@ fn main() {
     let bind_arg = opt("--bind").or_else(|| env("TALLYSTONE_BIND"));
     let name = opt("--name").or_else(|| env("TALLYSTONE_NAME"));
     let public_url = opt("--public-url").or_else(|| env("TALLYSTONE_PUBLIC_URL"));
+    let key = opt("--key").or_else(|| env("TALLYSTONE_API_KEY"));
     let role = opt("--role").unwrap_or_else(|| "member".into());
     let uses = opt("--uses").and_then(|v| v.parse().ok()).unwrap_or(1);
     let hours = opt("--hours").and_then(|v| v.parse().ok()).unwrap_or(72);
@@ -122,15 +129,27 @@ fn main() {
         std::process::exit(2);
     }
 
-    if command == "connect" {
+    if command == "connect" || command == "mcp" {
         let Some(target) = target else {
-            eprintln!("Give the server's tallystone:// link or id: tallystone-server connect <link or id>");
+            eprintln!("Give the server's tallystone:// link or id: tallystone-server {command} <link or id>");
             std::process::exit(2);
         };
         let peer = peer::id_from(&target).unwrap_or_else(|e| {
             eprintln!("{e}");
             std::process::exit(2)
         });
+        if command == "mcp" {
+            // Letters, digits and _ only: it goes into a request header.
+            let Some(key) = key.filter(|k| k.starts_with("tsk_") && k.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')) else {
+                eprintln!("Set TALLYSTONE_API_KEY to an API key (tsk_...). The community's owner makes one in the app, under Settings > Community > Server > API.");
+                std::process::exit(2);
+            };
+            if let Err(e) = mcp::run(peer, &key) {
+                eprintln!("{e}");
+                std::process::exit(1);
+            }
+            return;
+        }
         let listen: std::net::SocketAddr = match bind_arg {
             Some(b) => b.parse().unwrap_or_else(|_| {
                 eprintln!("--bind needs an address like 127.0.0.1:7480");

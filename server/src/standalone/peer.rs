@@ -138,38 +138,62 @@ pub fn id_from(target: &str) -> Result<iroh::EndpointId, String> {
     id.parse().map_err(|_| format!("\"{target}\" isn't a tallystone:// link or server id"))
 }
 
+/// A connection to one server, made when first needed and again after it drops
+/// (the server restarted, or the network changed).
+pub struct Dialer {
+    peer: iroh::EndpointId,
+    ep: Endpoint,
+    conn: tokio::sync::Mutex<Option<iroh::endpoint::Connection>>,
+}
+
+impl Dialer {
+    pub async fn new(peer: iroh::EndpointId) -> Result<Self, String> {
+        let ep = Endpoint::bind(presets::N0).await.map_err(|e| format!("Couldn't start peer-to-peer networking: {e}"))?;
+        Ok(Dialer { peer, ep, conn: Default::default() })
+    }
+
+    async fn connection(&self) -> Option<iroh::endpoint::Connection> {
+        let mut guard = self.conn.lock().await;
+        if !guard.as_ref().is_some_and(|c| c.close_reason().is_none()) {
+            *guard = tokio::time::timeout(Duration::from_secs(20), self.ep.connect(self.peer, ALPN)).await.ok().and_then(|r| r.ok());
+        }
+        guard.clone()
+    }
+
+    /// A stream to the server's HTTP port.
+    pub async fn open(&self) -> Option<(iroh::endpoint::SendStream, iroh::endpoint::RecvStream)> {
+        // A stream only fails to open when the connection is gone: dial again, once.
+        for _ in 0..2 {
+            if let Ok(streams) = self.connection().await?.open_bi().await {
+                return Some(streams);
+            }
+        }
+        None
+    }
+
+    pub async fn close(&self) {
+        self.ep.close().await;
+    }
+}
+
 /// Serve `listen` on this computer and send everything to the server `peer`, over
 /// the same encrypted peer-to-peer connection as tallystone:// links. Neither side
 /// needs port forwarding. Runs until the program is stopped.
 pub fn connect(peer: iroh::EndpointId, listen: SocketAddr, ready: impl FnOnce(SocketAddr) + Send + 'static) -> Result<(), String> {
-    use iroh::endpoint::Connection;
     let rt = tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build().map_err(|e| e.to_string())?;
     rt.block_on(async move {
         let listener = tokio::net::TcpListener::bind(listen).await.map_err(|e| format!("Couldn't use {listen}: {e}. Pick another with --port."))?;
         let addr = listener.local_addr().map_err(|e| e.to_string())?;
-        let ep = Endpoint::bind(presets::N0).await.map_err(|e| format!("Couldn't start peer-to-peer networking: {e}"))?;
-        let dial = move |ep: Endpoint| async move { tokio::time::timeout(Duration::from_secs(20), ep.connect(peer, ALPN)).await.ok()?.ok() };
+        let server = Arc::new(Dialer::new(peer).await?);
         // Connect once up front, so a wrong id or an offline server shows at once.
-        let first = dial(ep.clone()).await.ok_or("Couldn't reach that server. Check the id, and that the server is running with peer-to-peer links on.")?;
-        let conn: Arc<tokio::sync::Mutex<Option<Connection>>> = Arc::new(tokio::sync::Mutex::new(Some(first)));
+        server.connection().await.ok_or("Couldn't reach that server. Check the id, and that the server is running with peer-to-peer links on.")?;
         ready(addr);
         loop {
             let (tcp, _) = listener.accept().await.map_err(|e| e.to_string())?;
-            let (ep, conn) = (ep.clone(), conn.clone());
+            let server = server.clone();
             tokio::spawn(async move {
-                let c = {
-                    let mut guard = conn.lock().await;
-                    if !guard.as_ref().is_some_and(|c| c.close_reason().is_none()) {
-                        *guard = dial(ep).await; // the server came back, or the network changed
-                    }
-                    guard.clone()
-                };
-                let Some(c) = c else { return };
-                match c.open_bi().await {
-                    Ok((send, recv)) => pipe(tcp, send, recv).await,
-                    Err(_) => {
-                        conn.lock().await.take();
-                    }
+                if let Some((send, recv)) = server.open().await {
+                    pipe(tcp, send, recv).await;
                 }
             });
         }

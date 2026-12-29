@@ -779,10 +779,98 @@ fn server_api_keys() {
 }
 
 #[test]
+fn mcp_tools_for_ai_apps() {
+    let (s, code, _dir) = server();
+    let owner = tok(&s.join(&code, "Olive"));
+    let (b, todo) = ("b".repeat(32), "1".repeat(32));
+    let put = |kind: &str, uid: &str, data: Value| json!({ "kind": kind, "uid": uid, "boardUid": b, "data": data, "updatedAt": 1 });
+    s.sync(&owner, json!({}), json!([put("board", &b, json!({ "name": "Ops" })), put("list", &todo, json!({ "name": "To do", "position": 0 }))]));
+    let make = |access: &str| s.call("POST", "/api/v1/server/api-keys", Some(json!({ "name": access, "access": access })), Some(&owner)).1["key"].as_str().unwrap().to_string();
+    let (read, write) = (make("read"), make("write"));
+    let url = "/api/ext/v1/mcp";
+    let rpc = |key: &str, method: &str, params: Value| s.call("POST", url, Some(json!({ "jsonrpc": "2.0", "id": 7, "method": method, "params": params })), Some(key));
+    // A tool's answer, or its error message.
+    let tool = |key: &str, name: &str, args: Value| -> Result<Value, String> {
+        let (st, r) = rpc(key, "tools/call", json!({ "name": name, "arguments": args }));
+        assert_eq!((st, &r["id"]), (200, &json!(7)), "{r}");
+        let text = r["result"]["content"][0]["text"].as_str().unwrap().to_string();
+        if r["result"]["isError"] == true { Err(text) } else { Ok(serde_json::from_str(&text).unwrap()) }
+    };
+
+    // Keys are needed, and members' own tokens don't do.
+    let hello = json!({ "jsonrpc": "2.0", "id": 1, "method": "ping" });
+    assert_eq!(s.call("POST", url, Some(hello.clone()), None).0, 401);
+    assert_eq!(s.call("POST", url, Some(hello), Some(&owner)).0, 401);
+    assert_eq!(s.call("GET", url, None, Some(&read)).0, 405);
+
+    // Apps from before 2026-07-28 start with a handshake.
+    let init = |v: &str| rpc(&read, "initialize", json!({ "protocolVersion": v, "capabilities": {}, "clientInfo": { "name": "t", "version": "1" } })).1["result"].clone();
+    assert_eq!(init("2025-06-18")["protocolVersion"], "2025-06-18");
+    assert_eq!(init("1999-01-01")["protocolVersion"], "2025-11-25");
+    assert!(init("2025-06-18")["resultType"].is_null());
+    let (st, empty) = s.raw("POST", url, Some(json!({ "jsonrpc": "2.0", "method": "notifications/initialized" }).to_string()), Some(&read), &[]);
+    assert_eq!((st, empty.as_str()), (202, ""));
+
+    // Newer ones name the version in each request.
+    let meta = |v: &str| json!({ "_meta": { "io.modelcontextprotocol/protocolVersion": v, "io.modelcontextprotocol/clientCapabilities": {} } });
+    let found = rpc(&read, "server/discover", meta("2026-07-28")).1["result"].clone();
+    assert_eq!((&found["resultType"], &found["supportedVersions"][0], &found["cacheScope"]), (&json!("complete"), &json!("2026-07-28"), &json!("private")));
+    let (st, bad) = rpc(&read, "tools/list", meta("2099-01-01"));
+    assert_eq!((st, &bad["error"]["code"]), (400, &json!(-32022)));
+    let listed = json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/list", "params": meta("2026-07-28") }).to_string();
+    let sent = |method: &str| s.raw("POST", url, Some(listed.clone()), Some(&read), &[("MCP-Protocol-Version", "2026-07-28"), ("Mcp-Method", method)]);
+    assert_eq!((sent("tools/list").0, sent("tools/call").0), (200, 400));
+    assert_eq!(rpc(&read, "nope", meta("2026-07-28")).0, 404);
+
+    // Malformed messages are answered, not dropped.
+    for body in ["{", "[]", "{}", r#"{"jsonrpc":"2.0","id":null,"method":"ping"}"#] {
+        let (st, r) = s.raw("POST", url, Some(body.into()), Some(&read), &[]);
+        assert!(st == 400 && r.contains("\"error\""), "{body}: {st} {r}");
+    }
+    assert_eq!(rpc(&read, "tools/call", json!({ "name": "drop_everything" })).1["error"]["code"], -32602);
+
+    // Read keys see and use only the tools that read.
+    let names = |key: &str| rpc(key, "tools/list", json!({})).1["result"]["tools"].as_array().unwrap().iter().map(|t| t["name"].as_str().unwrap().to_string()).collect::<Vec<_>>();
+    assert!(!names(&read).contains(&"create_card".to_string()) && names(&write).contains(&"delete_card".to_string()));
+    assert_eq!(tool(&read, "list_boards", json!({})).unwrap()["boards"][0]["name"], "Ops");
+    for (t, a) in [("create_card", json!({ "boardId": b, "title": "x" })), ("delete_card", json!({ "cardId": "x" }))] {
+        assert!(tool(&read, t, a).unwrap_err().contains("only read"));
+    }
+
+    // Members only sync when something changed, not each time an AI looks.
+    let version = || s.call("GET", "/api/v1/wait?since=0", None, Some(&owner)).1["version"].as_u64().unwrap();
+    let before = version();
+    tool(&read, "get_board", json!({ "boardId": b })).unwrap();
+    assert_eq!(version(), before);
+    let card = tool(&write, "create_card", json!({ "boardId": b, "title": "Disk & \"quotes\" \u{e9}", "description": "\u{e9}".repeat(400) })).unwrap();
+    assert!(version() > before);
+    let id = card["id"].as_str().unwrap();
+
+    let board = tool(&read, "get_board", json!({ "boardId": b })).unwrap();
+    let short = &board["lists"][0]["cards"][0];
+    assert_eq!((short["description"].as_str().unwrap().chars().count(), &short["descriptionCut"]), (301, &json!(true)));
+    tool(&write, "add_comment", json!({ "cardId": id, "body": "On it" })).unwrap();
+    let full = tool(&read, "get_card", json!({ "cardId": id })).unwrap();
+    assert_eq!((full["description"].as_str().unwrap().chars().count(), &full["comments"][0]["body"]), (400, &json!("On it")));
+    assert_eq!(tool(&write, "update_card", json!({ "cardId": id, "completed": true })).unwrap()["completed"], true);
+    let find = |a: Value| tool(&read, "find_cards", a).unwrap()["cards"].as_array().unwrap().len();
+    assert_eq!((find(json!({ "boardId": b, "text": "disk &", "completed": true })), find(json!({ "boardId": b, "completed": false }))), (1, 0));
+
+    // Mistakes come back as something the AI can act on.
+    assert_eq!(tool(&write, "update_card", json!({ "completed": true })).unwrap_err(), "cardId is required");
+    assert!(tool(&write, "update_card", json!({ "cardId": id, "dueDate": "tomorrow" })).unwrap_err().contains("dueDate"));
+    assert_eq!(tool(&write, "delete_card", json!({ "cardId": id })).unwrap()["deleted"], true);
+    assert!(tool(&read, "get_card", json!({ "cardId": id })).is_err());
+}
+
+#[test]
 fn server_api_rate_limit() {
     let (s, code, _dir) = server();
     let owner = tok(&s.join(&code, "Olive"));
-    let key = s.call("POST", "/api/v1/server/api-keys", Some(json!({ "name": "busy" })), Some(&owner)).1["key"].as_str().unwrap().to_string();
+    // Requests are counted per key id for the whole process, and the other tests' servers
+    // use the first few ids at the same time: take one they don't.
+    let make = || s.call("POST", "/api/v1/server/api-keys", Some(json!({ "name": "busy" })), Some(&owner)).1["key"].as_str().unwrap().to_string();
+    let key = (0..20).map(|_| make()).last().unwrap();
     let codes: Vec<u16> = (0..245).map(|_| s.call("GET", "/api/ext/v1", None, Some(&key)).0).collect();
     assert!(codes[..230].iter().all(|c| *c == 200));
     assert_eq!(*codes.last().unwrap(), 429);
